@@ -4,7 +4,40 @@ Lookout will watch websites on a schedule and tell you when they change. It is a
 
 It is inspired by [changedetection.io](https://github.com/dgtlmoon/changedetection.io).
 
-**Status: planning.** There is no code yet. The work is broken into epics: see the [epic issues](https://github.com/jusso-dev/lookout/issues?q=is%3Aissue+label%3Aepic).
+**Status: planning.** There is no code yet. See the [roadmap](#roadmap) for the epics and milestones.
+
+## Roadmap
+
+The plan is tracked in GitHub issues. There are 18 epics and 192 child tasks. Each task has a priority label (p0, p1, p2) and sits in one milestone:
+
+- [MVP](https://github.com/jusso-dev/lookout/milestone/1): 64 tasks. Watch, detect, store, show, alert, and run in Docker.
+- [v0.2](https://github.com/jusso-dev/lookout/milestone/2): 88 tasks. Hardening, AI analysis, accounts, API spec, retention and import.
+- [v1.0](https://github.com/jusso-dev/lookout/milestone/3): 40 tasks. Documentation, optional extras and long-tail features.
+
+Task counts per milestone for each epic:
+
+| Epic | Title | MVP | v0.2 | v1.0 |
+| --- | --- | --- | --- | --- |
+| [#1](https://github.com/jusso-dev/lookout/issues/1) | Core watch engine (fetch, hash, snapshots, schedules, retries) | 9 | 3 | 0 |
+| [#2](https://github.com/jusso-dev/lookout/issues/2) | Change history and diff UI | 6 | 4 | 0 |
+| [#3](https://github.com/jusso-dev/lookout/issues/3) | Alerting (webhook, email, Slack-ready webhook) | 6 | 5 | 1 |
+| [#4](https://github.com/jusso-dev/lookout/issues/4) | Defacement signals without AI (baselines and heuristics) | 6 | 4 | 0 |
+| [#5](https://github.com/jusso-dev/lookout/issues/5) | AI change analysis (provider-agnostic, BYO key) | 0 | 9 | 2 |
+| [#6](https://github.com/jusso-dev/lookout/issues/6) | Auth, multi-user and API tokens | 0 | 9 | 3 |
+| [#7](https://github.com/jusso-dev/lookout/issues/7) | Hardening and operations | 3 | 6 | 1 |
+| [#8](https://github.com/jusso-dev/lookout/issues/8) | Visual and screenshot comparison (optional browser sidecar) | 0 | 0 | 9 |
+| [#9](https://github.com/jusso-dev/lookout/issues/9) | Frontend app shell and design system | 10 | 2 | 1 |
+| [#10](https://github.com/jusso-dev/lookout/issues/10) | Public REST API, OpenAPI spec and CLI | 1 | 5 | 5 |
+| [#11](https://github.com/jusso-dev/lookout/issues/11) | CI/CD and release (GitHub Actions, GHCR, SBOM, signing, semver) | 6 | 6 | 0 |
+| [#12](https://github.com/jusso-dev/lookout/issues/12) | Testing strategy and fixtures | 4 | 6 | 2 |
+| [#13](https://github.com/jusso-dev/lookout/issues/13) | Documentation (self-hosting, configuration reference, contributing, security policy) | 4 | 3 | 3 |
+| [#14](https://github.com/jusso-dev/lookout/issues/14) | Data retention and storage management | 0 | 6 | 2 |
+| [#15](https://github.com/jusso-dev/lookout/issues/15) | Import and export (including changedetection.io import) | 0 | 8 | 1 |
+| [#16](https://github.com/jusso-dev/lookout/issues/16) | Helm chart and Kubernetes deployment (optional) | 0 | 0 | 8 |
+| [#17](https://github.com/jusso-dev/lookout/issues/17) | Container images and Docker Compose packaging | 7 | 4 | 0 |
+| [#18](https://github.com/jusso-dev/lookout/issues/18) | Watch configuration and content filters | 2 | 8 | 2 |
+
+All epics: [label:epic](https://github.com/jusso-dev/lookout/issues?q=is%3Aissue+label%3Aepic). Each epic links its tasks in a checklist.
 
 ## Planned stack
 
