@@ -842,13 +842,15 @@ async fn export_then_import_round_trip_without_secrets() {
             .unwrap()
             .contains("attachment")
     );
-    for secret in [
+    // Assert by index so a failure never prints the secret value itself.
+    let secrets = [
         "hunter2",
         "super-secret-signing-key",
         "secret_ciphertext",
         "request_secret",
-    ] {
-        assert!(!r.text.contains(secret), "export leaks {secret}");
+    ];
+    for (i, secret) in secrets.iter().enumerate() {
+        assert!(!r.text.contains(secret), "export leaks test secret #{i}");
     }
     let doc = r.json;
     assert_eq!(doc["format"], "lookout-export");
