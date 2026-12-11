@@ -21,7 +21,7 @@ use lookout::db::{channels, deliveries};
 use lookout::fetch::Fetcher;
 use lookout::fetch::retry::RetryPolicy;
 use lookout::net::SsrfPolicy;
-use lookout::worker::check::{self, Outcome};
+use lookout::worker::check::{self, Context, Outcome};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::fixture::{FixtureServer, Received, Step};
@@ -279,7 +279,7 @@ async fn check_pipeline_enqueues_in_the_change_transaction() {
                 .await
                 .unwrap()
                 .remove(0);
-            check::run(&pool, &fetcher, &AnalysisConfig::default(), &claimed)
+            check::run(&pool, &fetcher, &Context::default(), &claimed)
                 .await
                 .unwrap()
         }
@@ -608,6 +608,7 @@ fn app(pool: PgPool, ssrf: SsrfPolicy) -> Router {
             max_page_size: 200,
             previewer: Previewer::new(fetcher(), AnalysisConfig::default()),
             alerting: alerting(ssrf),
+            data: Default::default(),
         },
         Vec::new(),
     )
@@ -789,6 +790,7 @@ async fn secret_endpoints_need_the_key() {
                 default_user_agent(),
             )
             .unwrap(),
+            data: Default::default(),
         },
         Vec::new(),
     );

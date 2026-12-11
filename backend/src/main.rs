@@ -125,6 +125,7 @@ async fn serve(config: Config) -> Result<(), BoxError> {
         max_page_size: config.api_max_page_size,
         previewer: api::preview::Previewer::new(preview_fetcher, config.analysis.clone()),
         alerting: Alerting::from_config(&config)?,
+        data: config.data.clone(),
     };
     let app = api::router(state, config.cors_origins.clone());
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
@@ -148,11 +149,17 @@ async fn run_worker(config: Config) -> Result<(), BoxError> {
     let wait = |mut rx: tokio::sync::watch::Receiver<()>| async move {
         let _ = rx.changed().await;
     };
+    let pruner =
+        worker::Worker::run_pruner(pool.clone(), config.data.clone(), wait(stopped.clone()));
     let checks = worker::Worker::new(
         pool,
         fetcher,
         config.worker.clone(),
-        config.analysis.clone(),
+        worker::check::Context {
+            analysis: config.analysis.clone(),
+            data: config.data.clone(),
+            keys: config.secret_keys.clone(),
+        },
     )
     .run(wait(stopped.clone()));
     let alerts = dispatcher.run(wait(stopped));
@@ -160,7 +167,7 @@ async fn run_worker(config: Config) -> Result<(), BoxError> {
         shutdown_signal().await;
         let _ = stop.send(());
     };
-    tokio::join!(checks, alerts, signal);
+    tokio::join!(checks, alerts, pruner, signal);
     Ok(())
 }
 

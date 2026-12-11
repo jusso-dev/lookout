@@ -11,11 +11,17 @@ use super::AppState;
 use super::changes::ChangeList;
 use super::error::{ApiError, FieldErrors};
 use super::extract::{Json, Path, Query, page_size, parse_cursor};
+use crate::config::DataConfig;
+use crate::crypto::Keyring;
 use crate::db::changes::ListFilter;
 use crate::db::snapshots::{self, Snapshot};
-use crate::db::watches::{self, NewWatch, Watch, WatchPatch};
-use crate::filter;
+use crate::db::tags::{self, SetTagsError};
+use crate::db::watches::{self, Watch, WatchConfig};
+use crate::request::{self, RequestOptions, RequestSecret};
+use crate::schedule::{Schedule, ScheduleSpec};
 use crate::signals::{self, Overrides, Severity};
+use crate::trigger::TriggerRules;
+use crate::{filter, pattern, pipeline, retention};
 
 pub const MIN_INTERVAL_SECS: i64 = 60;
 /// One week.
@@ -24,33 +30,188 @@ pub const MAX_URL_LEN: usize = 2048;
 pub const MAX_NAME_LEN: usize = 200;
 pub const MAX_SELECTORS: usize = 50;
 pub const MAX_SELECTOR_LEN: usize = 500;
+pub const MAX_TAGS_PER_WATCH: usize = 20;
 
 /// POST and PATCH body. Fields are raw JSON so a wrong type gets a per-field
 /// message instead of a generic parse error. An absent field is `None`; an
 /// explicit `null` is `Some(Value::Null)`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WatchBody {
     #[serde(default, deserialize_with = "present")]
-    name: Option<Value>,
+    pub name: Option<Value>,
     #[serde(default, deserialize_with = "present")]
-    url: Option<Value>,
+    pub url: Option<Value>,
     #[serde(default, deserialize_with = "present")]
-    interval_secs: Option<Value>,
+    pub interval_secs: Option<Value>,
     #[serde(default, deserialize_with = "present")]
-    enabled: Option<Value>,
+    pub enabled: Option<Value>,
     #[serde(default, deserialize_with = "present")]
-    include_selectors: Option<Value>,
+    pub include_selectors: Option<Value>,
     #[serde(default, deserialize_with = "present")]
-    exclude_selectors: Option<Value>,
+    pub exclude_selectors: Option<Value>,
     #[serde(default, deserialize_with = "present")]
-    ignore_selectors: Option<Value>,
+    pub ignore_selectors: Option<Value>,
     #[serde(default, deserialize_with = "present")]
-    severity_overrides: Option<Value>,
+    pub severity_overrides: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub extract_mode: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub json_path: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub ignore_text: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub ignore_regex: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub ignore_whitespace: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub ignore_case: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub trigger_rules: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub request: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub schedule: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub retention_days: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub retention_snapshots: Option<Value>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
+}
+
+/// Instance settings that validation depends on.
+#[derive(Clone, Copy)]
+pub struct Rules<'a> {
+    pub data: &'a DataConfig,
+    /// Seals request headers and bodies; `None` when `LOOKOUT_SECRET_KEY`
+    /// is unset.
+    pub keys: Option<&'a Keyring>,
+}
+
+impl<'a> Rules<'a> {
+    pub fn new(state: &'a AppState) -> Self {
+        Self {
+            data: &state.data,
+            keys: state.alerting.keys.as_ref(),
+        }
+    }
+}
+
+/// Validate a new watch. `url` and `interval_secs` are required.
+pub fn validate_new(
+    body: &WatchBody,
+    id: Uuid,
+    rules: Rules<'_>,
+) -> Result<WatchConfig, FieldErrors> {
+    let mut errors = FieldErrors::default();
+    if matches!(body.url, None | Some(Value::Null)) {
+        errors.add("url", "is required");
+    }
+    if matches!(body.interval_secs, None | Some(Value::Null)) {
+        errors.add("interval_secs", "is required");
+    }
+    let mut config = WatchConfig::default();
+    apply(body, &mut config, id, rules, &mut errors);
+    if matches!(body.name, None | Some(Value::Null)) {
+        config.name = default_name(&config.url);
+    }
+    if errors.is_empty() {
+        Ok(config)
+    } else {
+        Err(errors)
+    }
+}
+
+/// Validate every field present in `body` and write it into `config`.
+/// Absent fields keep their value.
+pub fn apply(
+    body: &WatchBody,
+    config: &mut WatchConfig,
+    id: Uuid,
+    rules: Rules<'_>,
+    errors: &mut FieldErrors,
+) {
+    macro_rules! set {
+        ($field:ident, $validate:expr) => {
+            if let Some(v) = optional(errors, stringify!($field), &body.$field, $validate) {
+                config.$field = v;
+            }
+        };
+        ($field:ident, nullable $validate:expr) => {
+            match &body.$field {
+                None => {}
+                Some(Value::Null) => config.$field = None,
+                Some(v) => {
+                    if let Some(v) = errors.check(stringify!($field), $validate(v)) {
+                        config.$field = Some(v);
+                    }
+                }
+            }
+        };
+    }
+    set!(name, validate_name);
+    set!(url, validate_url);
+    set!(interval_secs, validate_interval);
+    set!(enabled, validate_bool);
+    set!(include_selectors, validate_selectors);
+    set!(exclude_selectors, validate_selectors);
+    set!(ignore_selectors, validate_selectors);
+    if let Some(v) = optional(
+        errors,
+        "severity_overrides",
+        &body.severity_overrides,
+        validate_overrides,
+    ) {
+        config.severity_overrides = sqlx::types::Json(v);
+    }
+    set!(extract_mode, validate_extract_mode);
+    set!(json_path, nullable validate_json_path);
+    set!(ignore_text, validate_ignore_text);
+    set!(ignore_regex, validate_ignore_regex);
+    set!(ignore_whitespace, validate_bool);
+    set!(ignore_case, validate_bool);
+    if let Some(v) = optional(
+        errors,
+        "trigger_rules",
+        &body.trigger_rules,
+        TriggerRules::validate,
+    ) {
+        config.trigger_rules = sqlx::types::Json(v);
+    }
+    set!(retention_days, nullable validate_retention_days);
+    set!(retention_snapshots, nullable validate_retention_snapshots);
+    match &body.schedule {
+        None => {}
+        Some(Value::Null) => config.schedule = sqlx::types::Json::default(),
+        Some(v) => {
+            if let Some(spec) =
+                errors.check("schedule", validate_schedule(v, &rules.data.default_tz))
+            {
+                config.schedule = sqlx::types::Json(spec);
+            }
+        }
+    }
+    match &body.request {
+        None => {}
+        Some(Value::Null) => {
+            config.request = sqlx::types::Json::default();
+            config.request_secret = None;
+        }
+        Some(v) => {
+            if let Some((options, sealed)) =
+                errors.check("request", validate_request(v, config, id, rules))
+            {
+                config.request = sqlx::types::Json(options);
+                config.request_secret = sealed;
+            }
+        }
+    }
+    if config.json_path.is_some() && config.extract_mode != "json" {
+        errors.add("json_path", "is only used when extract_mode is json");
+    }
 }
 
 #[derive(Serialize)]
@@ -63,6 +224,8 @@ pub struct WatchList {
 pub struct ListParams {
     limit: Option<u32>,
     offset: Option<u32>,
+    /// Only watches carrying this tag.
+    tag: Option<Uuid>,
 }
 
 pub async fn list(
@@ -71,7 +234,8 @@ pub async fn list(
 ) -> Result<Json<WatchList>, ApiError> {
     let limit = page_size(params.limit, state.max_page_size)?;
     let offset = params.offset.unwrap_or(0);
-    let (items, total) = watches::list(&state.pool, limit.into(), offset.into()).await?;
+    let filter = watches::ListFilter { tag_id: params.tag };
+    let (items, total) = watches::list(&state.pool, filter, limit.into(), offset.into()).await?;
     Ok(Json(WatchList { items, total }))
 }
 
@@ -79,69 +243,38 @@ pub async fn create(
     State(state): State<AppState>,
     Json(body): Json<WatchBody>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let mut errors = FieldErrors::default();
-    let url = match &body.url {
-        None | Some(Value::Null) => {
-            errors.add("url", "is required");
-            None
-        }
-        Some(v) => errors.check("url", validate_url(v)),
-    };
-    let name = match &body.name {
-        None | Some(Value::Null) => url.as_ref().map(|u| default_name(u)),
-        Some(v) => errors.check("name", validate_name(v)),
-    };
-    let interval_secs = match &body.interval_secs {
-        None | Some(Value::Null) => {
-            errors.add("interval_secs", "is required");
-            None
-        }
-        Some(v) => errors.check("interval_secs", validate_interval(v)),
-    };
-    let enabled = optional(&mut errors, "enabled", &body.enabled, validate_bool);
-    let include = optional(
-        &mut errors,
-        "include_selectors",
-        &body.include_selectors,
-        validate_selectors,
-    );
-    let exclude = optional(
-        &mut errors,
-        "exclude_selectors",
-        &body.exclude_selectors,
-        validate_selectors,
-    );
-    let ignore = optional(
-        &mut errors,
-        "ignore_selectors",
-        &body.ignore_selectors,
-        validate_selectors,
-    );
-    let overrides = optional(
-        &mut errors,
-        "severity_overrides",
-        &body.severity_overrides,
-        validate_overrides,
-    );
-    errors.into_result()?;
-
-    let new = NewWatch {
-        name: name.unwrap_or_default(),
-        url: url.unwrap_or_default(),
-        interval_secs: interval_secs.unwrap_or_default(),
-        enabled: enabled.unwrap_or(true),
-        include_selectors: include.unwrap_or_default(),
-        exclude_selectors: exclude.unwrap_or_default(),
-        ignore_selectors: ignore.unwrap_or_default(),
-        severity_overrides: overrides.unwrap_or_default(),
-    };
-    let watch = watches::create(&state.pool, &new).await?;
+    let id = Uuid::new_v4();
+    let config = validate_new(&body, id, Rules::new(&state)).map_err(ApiError::validation)?;
+    let first = first_run(&config, &state.data.default_tz, None);
+    watches::create(&state.pool, id, &config, first).await?;
+    let watch = watches::get(&state.pool, id)
+        .await?
+        .ok_or_else(ApiError::internal)?;
     let location = format!("/api/v1/watches/{}", watch.id);
     Ok((
         StatusCode::CREATED,
         [(axum::http::header::LOCATION, location)],
         Json(watch),
     ))
+}
+
+/// When a watch should next run after its schedule changed: from the last
+/// check if there was one, else as soon as the schedule allows.
+pub fn first_run(
+    config: &WatchConfig,
+    default_tz: &jiff::tz::TimeZone,
+    last_checked_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> chrono::DateTime<chrono::Utc> {
+    let interval = chrono::Duration::seconds(config.interval_secs.into());
+    let now = chrono::Utc::now();
+    // Validated on save, so this only fails for rows written before.
+    let Ok(schedule) = Schedule::compile(&config.schedule, default_tz) else {
+        return now;
+    };
+    match last_checked_at {
+        None => schedule.first_run(now, interval),
+        Some(last) => schedule.next_after(last, interval),
+    }
 }
 
 pub async fn get(
@@ -159,57 +292,41 @@ pub async fn update(
     Path(id): Path<Uuid>,
     Json(body): Json<WatchBody>,
 ) -> Result<Json<Watch>, ApiError> {
+    let mut tx = state.pool.begin().await?;
+    let stored = watches::lock_config(&mut tx, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("watch"))?;
+    let mut config = stored.config.clone();
     let mut errors = FieldErrors::default();
-    let patch = WatchPatch {
-        name: optional(&mut errors, "name", &body.name, validate_name),
-        url: optional(&mut errors, "url", &body.url, validate_url),
-        interval_secs: optional(
-            &mut errors,
-            "interval_secs",
-            &body.interval_secs,
-            validate_interval,
-        ),
-        enabled: optional(&mut errors, "enabled", &body.enabled, validate_bool),
-        include_selectors: optional(
-            &mut errors,
-            "include_selectors",
-            &body.include_selectors,
-            validate_selectors,
-        ),
-        exclude_selectors: optional(
-            &mut errors,
-            "exclude_selectors",
-            &body.exclude_selectors,
-            validate_selectors,
-        ),
-        ignore_selectors: optional(
-            &mut errors,
-            "ignore_selectors",
-            &body.ignore_selectors,
-            validate_selectors,
-        ),
-        severity_overrides: optional(
-            &mut errors,
-            "severity_overrides",
-            &body.severity_overrides,
-            validate_overrides,
-        ),
-    };
+    apply(&body, &mut config, id, Rules::new(&state), &mut errors);
     errors.into_result()?;
-    watches::update(&state.pool, id, &patch)
+    // A new interval or schedule reschedules from the last check (or now),
+    // so shortening it takes effect without waiting out the old one.
+    let rescheduled = config.interval_secs != stored.config.interval_secs
+        || config.schedule != stored.config.schedule;
+    let next =
+        rescheduled.then(|| first_run(&config, &state.data.default_tz, stored.last_checked_at));
+    watches::write_config(&mut *tx, id, &config, next).await?;
+    tx.commit().await?;
+    watches::get(&state.pool, id)
         .await?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("watch"))
 }
 
+/// Hard delete: the watch, its snapshots, changes and deliveries, and its
+/// channel and tag mappings. Audit logged with the counts removed.
 pub async fn delete(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    if watches::delete(&state.pool, id).await? {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError::not_found("watch"))
+    match watches::delete(&state.pool, id).await? {
+        Some(deleted) => {
+            tracing::info!(watch_id = %id, snapshots = deleted.snapshots, changes = deleted.changes,
+                bytes = deleted.bytes, "watch deleted");
+            Ok(StatusCode::NO_CONTENT)
+        }
+        None => Err(ApiError::not_found("watch")),
     }
 }
 
@@ -223,6 +340,87 @@ pub async fn check_now(
     } else {
         Err(ApiError::not_found("watch"))
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetTags {
+    tag_ids: Vec<Uuid>,
+}
+
+/// Replace a watch's tags.
+pub async fn set_tags(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<SetTags>,
+) -> Result<Json<Watch>, ApiError> {
+    let invalid = |message: String| {
+        let mut errors = FieldErrors::default();
+        errors.add("tag_ids", message);
+        ApiError::validation(errors)
+    };
+    if body.tag_ids.len() > MAX_TAGS_PER_WATCH {
+        return Err(invalid(format!(
+            "must have at most {MAX_TAGS_PER_WATCH} tags"
+        )));
+    }
+    match tags::set_for_watch(&state.pool, id, &body.tag_ids).await? {
+        Ok(()) => {}
+        Err(SetTagsError::WatchNotFound) => return Err(ApiError::not_found("watch")),
+        Err(SetTagsError::UnknownTags(ids)) => {
+            let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+            return Err(invalid(format!("unknown tag ids: {}", ids.join(", "))));
+        }
+    }
+    get(State(state), Path(id)).await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SchedulePreviewBody {
+    schedule: Option<Value>,
+    interval_secs: Option<Value>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SchedulePreview {
+    /// The schedule as it would be stored (time zone filled in).
+    schedule: ScheduleSpec,
+    /// Human-readable cron summary, if a cron schedule.
+    description: Option<String>,
+    /// The next five runs from now, in UTC.
+    next_runs: Vec<chrono::DateTime<chrono::Utc>>,
+}
+
+/// `POST /api/v1/schedules/preview`: validate a schedule and list its next
+/// five runs, for the schedule editor.
+pub async fn schedule_preview(
+    State(state): State<AppState>,
+    Json(body): Json<SchedulePreviewBody>,
+) -> Result<Json<SchedulePreview>, ApiError> {
+    let mut errors = FieldErrors::default();
+    let interval = match &body.interval_secs {
+        None | Some(Value::Null) => Some(3600),
+        Some(v) => errors.check("interval_secs", validate_interval(v)),
+    };
+    let tz = &state.data.default_tz;
+    let schedule = match &body.schedule {
+        None | Some(Value::Null) => Some(ScheduleSpec::default()),
+        Some(v) => errors.check("schedule", validate_schedule(v, tz)),
+    };
+    errors.into_result()?;
+    let (spec, interval) = (schedule.unwrap_or_default(), interval.unwrap_or(3600));
+    let compiled = Schedule::compile(&spec, tz).map_err(|_| ApiError::internal())?;
+    let next_runs = compiled.upcoming(
+        chrono::Utc::now(),
+        chrono::Duration::seconds(interval.into()),
+        5,
+    );
+    Ok(Json(SchedulePreview {
+        description: compiled.describe(),
+        schedule: spec,
+        next_runs,
+    }))
 }
 
 #[derive(Serialize)]
@@ -302,7 +500,7 @@ fn optional<T>(
     }
 }
 
-fn default_name(url: &str) -> String {
+pub fn default_name(url: &str) -> String {
     url::Url::parse(url)
         .ok()
         .and_then(|u| u.host_str().map(str::to_owned))
@@ -407,6 +605,110 @@ pub fn validate_overrides(value: &Value) -> Result<Overrides, String> {
             Ok((rule.clone(), severity))
         })
         .collect()
+}
+
+/// A schedule object, normalised with the default time zone.
+fn validate_schedule(
+    value: &Value,
+    default_tz: &jiff::tz::TimeZone,
+) -> Result<ScheduleSpec, String> {
+    if !value.is_object() {
+        return Err("must be a schedule object".into());
+    }
+    let spec = serde_json::from_value::<ScheduleSpec>(value.clone())
+        .map_err(|e| format!("must be a schedule object: {e}"))?;
+    Schedule::normalise(&spec, default_tz)
+}
+
+pub fn validate_extract_mode(value: &Value) -> Result<String, String> {
+    let mode = value.as_str().ok_or("must be a string")?;
+    if pipeline::EXTRACT_MODES.contains(&mode) {
+        Ok(mode.to_owned())
+    } else {
+        Err("must be html, text or json".into())
+    }
+}
+
+fn validate_json_path(value: &Value) -> Result<String, String> {
+    let path = value.as_str().ok_or("must be a string or null")?.trim();
+    pipeline::parse_json_path(path)?;
+    Ok(path.to_owned())
+}
+
+fn string_list(value: &Value, max_len: usize) -> Result<Vec<String>, String> {
+    let items = value.as_array().ok_or("must be an array of strings")?;
+    if items.len() > pattern::MAX_PATTERNS {
+        return Err(format!(
+            "must have at most {} entries",
+            pattern::MAX_PATTERNS
+        ));
+    }
+    items
+        .iter()
+        .map(|item| {
+            let s = item.as_str().ok_or("must be an array of strings")?;
+            if s.trim().is_empty() || s.chars().count() > max_len {
+                return Err(format!("entries must be 1 to {max_len} characters"));
+            }
+            Ok(s.to_owned())
+        })
+        .collect()
+}
+
+fn validate_ignore_text(value: &Value) -> Result<Vec<String>, String> {
+    string_list(value, pipeline::MAX_IGNORE_TEXT_LEN)
+}
+
+/// Each pattern compiles with the bounded engine in [`crate::pattern`].
+pub fn validate_ignore_regex(value: &Value) -> Result<Vec<String>, String> {
+    let patterns = string_list(value, pattern::MAX_PATTERN_LEN)?;
+    for p in &patterns {
+        pattern::compile(p)?;
+    }
+    Ok(patterns)
+}
+
+fn validate_count(value: &Value, max: u32) -> Result<i32, String> {
+    match value.as_u64() {
+        Some(n) if n <= u64::from(max) => Ok(n as i32),
+        _ => Err(format!(
+            "must be a whole number from 0 to {max}, or null to inherit"
+        )),
+    }
+}
+
+fn validate_retention_days(value: &Value) -> Result<i32, String> {
+    validate_count(value, retention::MAX_DAYS)
+}
+
+fn validate_retention_snapshots(value: &Value) -> Result<i32, String> {
+    validate_count(value, retention::MAX_SNAPSHOTS)
+}
+
+/// Validate `request`, merging with the stored secret and sealing the
+/// result. Header values and the body never appear in messages.
+fn validate_request(
+    value: &Value,
+    config: &WatchConfig,
+    id: Uuid,
+    rules: Rules<'_>,
+) -> Result<(RequestOptions, Option<Vec<u8>>), String> {
+    const NO_KEY: &str =
+        "header values and bodies are stored encrypted; set LOOKOUT_SECRET_KEY first";
+    let stored = match (&config.request_secret, rules.keys) {
+        (None, _) => RequestSecret::default(),
+        (Some(_), None) => return Err(NO_KEY.into()),
+        (Some(sealed), Some(keys)) => {
+            RequestSecret::open(keys, sealed, id).map_err(|e| e.to_string())?
+        }
+    };
+    let validated = request::validate(value, &stored, &rules.data.allowed_methods)?;
+    let sealed = if validated.secret.is_empty() {
+        None
+    } else {
+        Some(validated.secret.seal(rules.keys.ok_or(NO_KEY)?, id))
+    };
+    Ok((validated.options, sealed))
 }
 
 #[cfg(test)]

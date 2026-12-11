@@ -24,6 +24,7 @@ Then open <http://localhost:8080>. Only the web UI is published; Postgres and th
 
 - [Self-hosting guide](docs/self-hosting.md): install, configuration, TLS, upgrades, backups, uninstall
 - [Configuration reference](docs/configuration.md): every environment variable, generated from the code
+- [Watch filters and options](docs/filters.md), [retention and storage](docs/retention.md), [import and export](docs/export-format.md)
 - [Architecture](docs/architecture.md) and [decision records](docs/adr/)
 - [Threat model](docs/threat-model.md)
 - [Releasing and verifying images](docs/releasing.md): tags, signatures, SBOMs, rollback

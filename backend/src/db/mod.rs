@@ -1,11 +1,15 @@
 //! Postgres access. Runtime queries only (no compile-time `query!` macros),
 //! so building never needs a database.
 
+pub mod audit;
 pub mod changes;
 pub mod channels;
 pub mod cursor;
 pub mod deliveries;
+pub mod settings;
 pub mod snapshots;
+pub mod storage;
+pub mod tags;
 pub mod watches;
 
 use std::time::Duration;

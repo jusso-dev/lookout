@@ -123,6 +123,15 @@ impl FieldErrors {
         result.map_err(|m| self.add(field, m)).ok()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// `field: message` lines, for import reports.
+    pub fn messages(&self) -> Vec<String> {
+        self.0.iter().map(|(f, m)| format!("{f}: {m}")).collect()
+    }
+
     pub fn into_result(self) -> Result<(), ApiError> {
         if self.0.is_empty() {
             Ok(())

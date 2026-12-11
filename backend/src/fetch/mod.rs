@@ -9,8 +9,9 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, RETRY_AFTER};
 use url::Url;
 
 use crate::config::FetchConfig;
-use crate::net::client::{find_blocked, find_too_many_redirects};
+use crate::net::client::{find_blocked, find_cross_origin, find_too_many_redirects};
 use crate::net::{ClientOptions, GuardedClient, SsrfPolicy};
+use crate::request::Request;
 use retry::{RetryPolicy, is_retryable_status, parse_retry_after};
 
 /// A successfully fetched, decoded page.
@@ -78,6 +79,12 @@ impl FetchError {
         }
     }
 
+    /// The request could not be built (for example its sealed headers
+    /// could not be decrypted).
+    pub fn not_sent(message: String) -> Self {
+        Self::new(FetchErrorKind::Unusable(message))
+    }
+
     pub fn invalid_url(err: url::ParseError) -> Self {
         Self::new(FetchErrorKind::InvalidUrl(err.to_string()))
     }
@@ -103,6 +110,9 @@ pub struct FetchResult {
 #[derive(Debug, Clone)]
 pub struct Fetcher {
     client: GuardedClient,
+    /// For requests with custom headers or a body: never leaves the origin.
+    same_origin: GuardedClient,
+    timeout: Duration,
     max_body_bytes: usize,
     retry: RetryPolicy,
 }
@@ -115,7 +125,9 @@ impl Fetcher {
             user_agent: config.user_agent.clone(),
         };
         Ok(Self {
-            client: GuardedClient::new(&options, policy)?,
+            client: GuardedClient::new(&options, policy.clone())?,
+            same_origin: GuardedClient::same_origin(&options, policy)?,
+            timeout: config.timeout,
             max_body_bytes: config.max_body_bytes,
             retry: RetryPolicy::new(config.attempts),
         })
@@ -127,13 +139,22 @@ impl Fetcher {
         self
     }
 
-    /// Fetch with retries for timeouts, connection errors, 5xx, 408 and 429.
+    /// GET with retries for timeouts, connection errors, 5xx, 408 and 429.
     pub async fn fetch(&self, url: &Url) -> FetchResult {
+        self.fetch_with(url, &Request::default()).await
+    }
+
+    /// Fetch with a watch's request options. The SSRF guard applies as for
+    /// any fetch. A request with custom headers or a body only follows
+    /// redirects within its origin, so credentials never reach another site.
+    /// A per-watch timeout can shorten `LOOKOUT_FETCH_TIMEOUT_SECS`, never
+    /// lengthen it, so checks stay inside the worker's lease.
+    pub async fn fetch_with(&self, url: &Url, request: &Request) -> FetchResult {
         let started = Instant::now();
         let mut waited = Duration::ZERO;
         let mut attempt = 1;
         loop {
-            let outcome = self.fetch_once(url).await;
+            let outcome = self.fetch_once(url, request).await;
             let delay = match &outcome {
                 Err(e) if e.is_retryable() => self.retry.next_delay(attempt, e.retry_after, waited),
                 _ => None,
@@ -156,11 +177,29 @@ impl Fetcher {
         }
     }
 
-    async fn fetch_once(&self, url: &Url) -> Result<Page, FetchError> {
-        let request = self
-            .client
-            .get(url.clone())
+    async fn fetch_once(&self, url: &Url, options: &Request) -> Result<Page, FetchError> {
+        let method =
+            reqwest::Method::from_bytes(options.method.as_bytes()).unwrap_or(reqwest::Method::GET);
+        let client = if options.headers.is_empty() && options.body.is_none() {
+            &self.client
+        } else {
+            &self.same_origin
+        };
+        let mut request = client
+            .request(method, url.clone())
             .map_err(|b| FetchError::new(FetchErrorKind::Blocked(b.to_string())))?;
+        for (name, value) in &options.headers {
+            request = request.header(name.as_str(), value.expose());
+        }
+        if let Some(ua) = &options.user_agent {
+            request = request.header(reqwest::header::USER_AGENT, ua);
+        }
+        if let Some(body) = &options.body {
+            request = request.body(body.expose().to_owned());
+        }
+        if let Some(timeout) = options.timeout {
+            request = request.timeout(timeout.min(self.timeout));
+        }
         let response = request.send().await.map_err(classify)?;
 
         let status = response.status();
@@ -228,6 +267,9 @@ async fn read_limited(response: reqwest::Response, max: usize) -> reqwest::Resul
 fn classify(err: reqwest::Error) -> FetchError {
     if let Some(blocked) = find_blocked(&err) {
         return FetchError::new(FetchErrorKind::Blocked(blocked.to_string()));
+    }
+    if let Some(e) = find_cross_origin(&err) {
+        return FetchError::new(FetchErrorKind::Blocked(e.to_string()));
     }
     if find_too_many_redirects(&err).is_some() {
         return FetchError::new(FetchErrorKind::TooManyRedirects);
