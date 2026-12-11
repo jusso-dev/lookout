@@ -1,0 +1,1281 @@
+//! Accounts, sessions, CSRF, API tokens, roles, lockout and workspace
+//! isolation, through the real router.
+
+mod support;
+
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use lookout::api::access::POLICY;
+use lookout::api::preview::Previewer;
+use lookout::api::{AppState, router};
+use lookout::auth::{AuthConfig, AuthMode};
+use lookout::config::{AnalysisConfig, FetchConfig, default_user_agent};
+use lookout::fetch::Fetcher;
+use lookout::net::SsrfPolicy;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const PASSWORD: &str = "correct horse battery";
+
+fn app_with(pool: PgPool, auth: AuthConfig) -> Router {
+    let fetcher = Fetcher::new(
+        &FetchConfig {
+            timeout: Duration::from_secs(2),
+            max_body_bytes: 1024 * 1024,
+            max_redirects: 0,
+            attempts: 1,
+            user_agent: default_user_agent(),
+        },
+        SsrfPolicy::default(),
+    )
+    .unwrap();
+    let state = AppState {
+        pool,
+        max_page_size: 200,
+        previewer: Previewer::new(fetcher, AnalysisConfig::default()),
+        alerting: support::alerting(SsrfPolicy::default()),
+        auth,
+    };
+    router(state, Vec::new())
+}
+
+fn app(pool: PgPool) -> Router {
+    app_with(pool, AuthConfig::default())
+}
+
+/// How a request authenticates.
+#[derive(Clone, Default)]
+struct Who {
+    cookie: Option<String>,
+    csrf: Option<String>,
+    bearer: Option<String>,
+}
+
+impl Who {
+    fn token(t: &str) -> Self {
+        Self {
+            bearer: Some(t.to_owned()),
+            ..Self::default()
+        }
+    }
+}
+
+struct Resp {
+    status: StatusCode,
+    headers: axum::http::HeaderMap,
+    json: Value,
+}
+
+async fn send(app: &Router, who: &Who, method: &str, uri: &str, body: Option<Value>) -> Resp {
+    let mut req = Request::builder().method(method).uri(uri);
+    if let Some(c) = &who.cookie {
+        req = req.header(header::COOKIE, format!("lookout_session={c}"));
+    }
+    if let Some(c) = &who.csrf {
+        req = req.header("x-csrf-token", c);
+    }
+    if let Some(t) = &who.bearer {
+        req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    let body = match body {
+        Some(v) => {
+            req = req.header(header::CONTENT_TYPE, "application/json");
+            Body::from(v.to_string())
+        }
+        None => Body::empty(),
+    };
+    let response = app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Resp {
+        status,
+        headers,
+        json,
+    }
+}
+
+fn session_cookie(r: &Resp) -> String {
+    let set = r.headers[header::SET_COOKIE].to_str().unwrap();
+    set.strip_prefix("lookout_session=")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+/// A signed-in browser: cookie plus CSRF token.
+fn browser(r: &Resp) -> Who {
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+    Who {
+        cookie: Some(session_cookie(r)),
+        csrf: Some(r.json["csrf_token"].as_str().unwrap().to_owned()),
+        bearer: None,
+    }
+}
+
+async fn setup_owner(app: &Router, email: &str) -> Who {
+    let r = send(
+        app,
+        &Who::default(),
+        "POST",
+        "/api/v1/auth/setup",
+        Some(json!({ "email": email, "password": PASSWORD, "display_name": "Owner" })),
+    )
+    .await;
+    browser(&r)
+}
+
+async fn login(app: &Router, email: &str, password: &str) -> Resp {
+    send(
+        app,
+        &Who::default(),
+        "POST",
+        "/api/v1/auth/login",
+        Some(json!({ "email": email, "password": password })),
+    )
+    .await
+}
+
+async fn token(app: &Router, who: &Who, role: Option<&str>) -> String {
+    let r = send(
+        app,
+        who,
+        "POST",
+        "/api/v1/tokens",
+        Some(json!({ "name": "script", "role": role })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.json);
+    r.json["secret"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn setup_only_works_once_and_signs_in() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let anon = Who::default();
+
+    let r = send(&app, &anon, "GET", "/api/v1/auth/session", None).await;
+    assert_eq!(r.json["authenticated"], false);
+    assert_eq!(r.json["setup_required"], true);
+    assert_eq!(r.json["auth_mode"], "password");
+
+    let r = send(
+        &app,
+        &anon,
+        "POST",
+        "/api/v1/auth/setup",
+        Some(json!({ "email": "nope", "password": "short" })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.json["error"]["details"]["fields"]["email"].is_string());
+    assert!(r.json["error"]["details"]["fields"]["password"].is_string());
+
+    let r = send(
+        &app,
+        &anon,
+        "POST",
+        "/api/v1/auth/setup",
+        Some(
+            json!({ "email": "Owner@Example.com", "password": PASSWORD, "workspace_name": "Acme" }),
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+    let cookie = r.headers[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Lax"));
+    assert!(cookie.contains("Max-Age=604800"), "{cookie}");
+    assert!(!cookie.contains("Secure"), "http public URL by default");
+    assert_eq!(r.json["role"], "owner");
+    assert_eq!(r.json["workspace"]["name"], "Acme");
+    let owner = browser(&r);
+
+    let r = send(&app, &owner, "GET", "/api/v1/auth/session", None).await;
+    assert_eq!(r.json["authenticated"], true);
+    assert_eq!(r.json["user"]["email"], "Owner@Example.com");
+    assert_eq!(r.json["csrf_token"], owner.csrf.clone().unwrap());
+
+    let again = send(
+        &app,
+        &anon,
+        "POST",
+        "/api/v1/auth/setup",
+        Some(json!({ "email": "evil@example.com", "password": PASSWORD })),
+    )
+    .await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
+    assert_eq!(again.json["error"]["code"], "setup_complete");
+
+    // Emails are case-insensitive.
+    assert_eq!(
+        login(&app, "owner@example.com", PASSWORD).await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn secure_cookie_when_configured() {
+    let db = test_db!();
+    let app = app_with(
+        db.pool.clone(),
+        AuthConfig {
+            cookie_secure: true,
+            ..AuthConfig::default()
+        },
+    );
+    let r = send(
+        &app,
+        &Who::default(),
+        "POST",
+        "/api/v1/auth/setup",
+        Some(json!({ "email": "o@example.com", "password": PASSWORD })),
+    )
+    .await;
+    assert!(
+        r.headers[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("; Secure")
+    );
+}
+
+#[tokio::test]
+async fn api_needs_authentication() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    for (method, uri) in [
+        ("GET", "/api/v1/watches"),
+        ("GET", "/api/v1/me"),
+        ("POST", "/api/v1/tokens"),
+    ] {
+        let r = send(&app, &Who::default(), method, uri, Some(json!({}))).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+        assert_eq!(r.json["error"]["code"], "unauthenticated");
+    }
+    let r = send(
+        &app,
+        &Who {
+            cookie: Some("forged".into()),
+            ..Who::default()
+        },
+        "GET",
+        "/api/v1/watches",
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    // Health endpoints stay open.
+    let r = send(&app, &Who::default(), "GET", "/healthz", None).await;
+    assert_eq!(r.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn logout_and_expiry_end_the_session() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let owner = setup_owner(&app, "o@example.com").await;
+    assert_eq!(
+        send(&app, &owner, "GET", "/api/v1/watches", None)
+            .await
+            .status,
+        StatusCode::OK
+    );
+
+    let r = send(&app, &owner, "POST", "/api/v1/auth/logout", None).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert!(
+        r.headers[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=0")
+    );
+    let r = send(&app, &owner, "GET", "/api/v1/watches", None).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+
+    let again = browser(&login(&app, "o@example.com", PASSWORD).await);
+    sqlx::query("UPDATE sessions SET expires_at = now() - interval '1 second'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let r = send(&app, &again, "GET", "/api/v1/watches", None).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn login_rotates_session_and_stores_only_hashes() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let first = setup_owner(&app, "o@example.com").await;
+    // Signing in again from the same browser ends the old session.
+    let r = send(
+        &app,
+        &first,
+        "POST",
+        "/api/v1/auth/login",
+        Some(json!({ "email": "o@example.com", "password": PASSWORD })),
+    )
+    .await;
+    let second = browser(&r);
+    assert_ne!(first.cookie, second.cookie);
+    assert_eq!(
+        send(&app, &first, "GET", "/api/v1/me", None).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let secret = second.cookie.clone().unwrap();
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sessions WHERE token_hash = sha256(convert_to($1, 'UTF8'))",
+    )
+    .bind(&secret)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, 1, "the cookie value is stored as its SHA-256");
+    let hash: String = sqlx::query_scalar("SELECT password_hash FROM users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(hash.starts_with("$argon2id$"));
+}
+
+#[tokio::test]
+async fn csrf_is_required_for_cookie_writes_only() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let owner = setup_owner(&app, "o@example.com").await;
+    let body = json!({ "url": "https://example.com", "interval_secs": 300 });
+
+    let no_csrf = Who {
+        csrf: None,
+        ..owner.clone()
+    };
+    let wrong = Who {
+        csrf: Some("wrong".into()),
+        ..owner.clone()
+    };
+    for who in [&no_csrf, &wrong] {
+        let r = send(&app, who, "POST", "/api/v1/watches", Some(body.clone())).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN);
+        assert_eq!(r.json["error"]["code"], "csrf_failed");
+    }
+    // Reads do not need it.
+    let r = send(&app, &no_csrf, "GET", "/api/v1/watches", None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let r = send(&app, &owner, "POST", "/api/v1/watches", Some(body.clone())).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.json);
+
+    // Bearer tokens are exempt.
+    let t = token(&app, &owner, None).await;
+    let r = send(&app, &Who::token(&t), "POST", "/api/v1/watches", Some(body)).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.json);
+}
+
+#[tokio::test]
+async fn api_tokens_are_shown_once_and_revocable() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let owner = setup_owner(&app, "o@example.com").await;
+    let r = send(
+        &app,
+        &owner,
+        "POST",
+        "/api/v1/tokens",
+        Some(json!({ "name": "ci", "expires_in_days": 30 })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.json);
+    let secret = r.json["secret"].as_str().unwrap().to_owned();
+    let id = r.json["id"].as_str().unwrap().to_owned();
+    assert!(secret.starts_with("lk_") && secret.starts_with(r.json["prefix"].as_str().unwrap()));
+    assert_eq!(r.json["role"], "owner");
+    assert!(r.json["expires_at"].is_string());
+
+    let bearer = Who::token(&secret);
+    let r = send(&app, &bearer, "GET", "/api/v1/watches", None).await;
+    assert_eq!(r.status, StatusCode::OK);
+
+    let r = send(&app, &owner, "GET", "/api/v1/tokens", None).await;
+    let listed = &r.json["items"][0];
+    assert_eq!(listed["name"], "ci");
+    assert!(listed["last_used_at"].is_string(), "{listed}");
+    assert!(listed.get("secret").is_none() && listed.get("token_hash").is_none());
+    assert!(!r.json.to_string().contains(&secret));
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM api_tokens")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 32);
+
+    let r = send(
+        &app,
+        &owner,
+        "DELETE",
+        &format!("/api/v1/tokens/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let r = send(&app, &bearer, "GET", "/api/v1/watches", None).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+
+    // Expired tokens fail too.
+    let t = token(&app, &owner, None).await;
+    sqlx::query("UPDATE api_tokens SET expires_at = now() - interval '1 second'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let r = send(&app, &Who::token(&t), "GET", "/api/v1/watches", None).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+
+    for bad in ["", "lk_nope", "not-a-token"] {
+        let r = send(&app, &Who::token(bad), "GET", "/api/v1/watches", None).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{bad:?}");
+    }
+
+    let r = send(
+        &app,
+        &owner,
+        "POST",
+        "/api/v1/tokens",
+        Some(json!({ "name": " ", "expires_in_days": 0 })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn disabled_user_tokens_and_sessions_stop_working() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let owner = setup_owner(&app, "o@example.com").await;
+    let t = token(&app, &owner, None).await;
+    sqlx::query("UPDATE users SET disabled_at = now()")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    for who in [owner, Who::token(&t)] {
+        let r = send(&app, &who, "GET", "/api/v1/watches", None).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    }
+    let r = login(&app, "o@example.com", PASSWORD).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn login_failures_are_generic_and_lock_out() {
+    let db = test_db!();
+    let app = app_with(
+        db.pool.clone(),
+        AuthConfig {
+            login_max_attempts: 3,
+            ..AuthConfig::default()
+        },
+    );
+    setup_owner(&app, "o@example.com").await;
+
+    let wrong = login(&app, "o@example.com", "wrong password!").await;
+    let unknown = login(&app, "ghost@example.com", "wrong password!").await;
+    assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong.json, unknown.json, "no account enumeration");
+    assert_eq!(wrong.json["error"]["code"], "invalid_credentials");
+
+    login(&app, "O@example.com", "wrong password!").await;
+    login(&app, "o@example.com", "wrong password!").await;
+    // Locked now, even with the right password.
+    let r = login(&app, "o@example.com", PASSWORD).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(r.json["error"]["code"], "too_many_attempts");
+    // An unknown account locks the same way, so lockout reveals nothing.
+    for _ in 0..3 {
+        login(&app, "ghost@example.com", "wrong password!").await;
+    }
+    let r = login(&app, "ghost@example.com", PASSWORD).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+
+    sqlx::query("UPDATE login_throttle SET locked_until = now() - interval '1 second'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        login(&app, "o@example.com", PASSWORD).await.status,
+        StatusCode::OK
+    );
+    let left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM login_throttle WHERE key LIKE 'email:%' AND locked_until IS NULL",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(left, 0, "a successful sign-in clears its account counter");
+    let emails: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM login_throttle WHERE key LIKE '%example%'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(emails, 0, "addresses are stored hashed");
+}
+
+#[tokio::test]
+async fn password_change_ends_other_sessions() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let a = setup_owner(&app, "o@example.com").await;
+    let b = browser(&login(&app, "o@example.com", PASSWORD).await);
+    let r = send(
+        &app,
+        &a,
+        "POST",
+        "/api/v1/me/password",
+        Some(json!({ "current_password": "nope", "new_password": "short" })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let fields = &r.json["error"]["details"]["fields"];
+    assert!(fields["current_password"].is_string() && fields["new_password"].is_string());
+
+    let r = send(&app, &a, "GET", "/api/v1/me/sessions", None).await;
+    assert_eq!(r.json["items"].as_array().unwrap().len(), 2);
+
+    let r = send(
+        &app,
+        &a,
+        "POST",
+        "/api/v1/me/password",
+        Some(json!({ "current_password": PASSWORD, "new_password": "another long one" })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.json);
+    assert_eq!(
+        send(&app, &a, "GET", "/api/v1/me", None).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(&app, &b, "GET", "/api/v1/me", None).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        login(&app, "o@example.com", "another long one")
+            .await
+            .status,
+        StatusCode::OK
+    );
+}
+
+/// Owner signs in, adds `email` with `role` and that person signs in.
+async fn member(app: &Router, owner: &Who, email: &str, role: &str) -> Who {
+    let r = send(
+        app,
+        owner,
+        "POST",
+        "/api/v1/members",
+        Some(json!({ "email": email, "role": role, "password": PASSWORD })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.json);
+    browser(&login(app, email, PASSWORD).await)
+}
+
+#[tokio::test]
+async fn role_matrix_is_enforced() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let owner = setup_owner(&app, "o@example.com").await;
+    let editor = member(&app, &owner, "e@example.com", "editor").await;
+    let viewer = member(&app, &owner, "v@example.com", "viewer").await;
+    let watch = json!({ "url": "https://example.com", "interval_secs": 300 });
+
+    // Viewer reads but cannot mutate anything.
+    assert_eq!(
+        send(&app, &viewer, "GET", "/api/v1/watches", None)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    for (method, uri, body) in [
+        ("POST", "/api/v1/watches", Some(watch.clone())),
+        ("POST", "/api/v1/channels", Some(json!({}))),
+        ("POST", "/api/v1/filters/preview", Some(json!({}))),
+        ("POST", "/api/v1/members", Some(json!({}))),
+    ] {
+        let r = send(&app, &viewer, method, uri, body).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{method} {uri}");
+        assert_eq!(r.json["error"]["code"], "forbidden");
+    }
+    // A viewer may still manage their own tokens, capped at viewer.
+    let r = send(
+        &app,
+        &viewer,
+        "POST",
+        "/api/v1/tokens",
+        Some(json!({ "name": "x", "role": "editor" })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let viewer_token = token(&app, &viewer, None).await;
+    let r = send(
+        &app,
+        &Who::token(&viewer_token),
+        "POST",
+        "/api/v1/watches",
+        Some(watch.clone()),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+
+    // Editor edits workspace data but not members.
+    let r = send(
+        &app,
+        &editor,
+        "POST",
+        "/api/v1/watches",
+        Some(watch.clone()),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let r = send(&app, &editor, "POST", "/api/v1/members", Some(json!({}))).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+
+    // An owner's viewer-scoped token is a viewer.
+    let scoped = token(&app, &owner, Some("viewer")).await;
+    let r = send(
+        &app,
+        &Who::token(&scoped),
+        "POST",
+        "/api/v1/watches",
+        Some(watch),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn members_keep_an_owner_and_role_changes_apply_at_once() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let owner = setup_owner(&app, "o@example.com").await;
+    let me = send(&app, &owner, "GET", "/api/v1/me", None).await;
+    let owner_id = me.json["user"]["id"].as_str().unwrap().to_owned();
+
+    for (method, body) in [
+        ("PATCH", Some(json!({ "role": "viewer" }))),
+        ("DELETE", None),
+    ] {
+        let r = send(
+            &app,
+            &owner,
+            method,
+            &format!("/api/v1/members/{owner_id}"),
+            body,
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{method}");
+        assert_eq!(r.json["error"]["code"], "last_owner");
+    }
+
+    let editor = member(&app, &owner, "e@example.com", "editor").await;
+    let r = send(
+        &app,
+        &owner,
+        "POST",
+        "/api/v1/members",
+        Some(json!({ "email": "E@example.com", "role": "viewer" })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    let r = send(
+        &app,
+        &owner,
+        "POST",
+        "/api/v1/members",
+        Some(json!({ "email": "new@example.com", "role": "viewer" })),
+    )
+    .await;
+    assert_eq!(
+        r.status,
+        StatusCode::BAD_REQUEST,
+        "new accounts need a password"
+    );
+
+    let list = send(&app, &owner, "GET", "/api/v1/members", None).await;
+    let editor_id = list.json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["email"] == "e@example.com")
+        .unwrap()["user_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let editor_token = token(&app, &editor, None).await;
+
+    let r = send(
+        &app,
+        &owner,
+        "PATCH",
+        &format!("/api/v1/members/{editor_id}"),
+        Some(json!({ "role": "viewer" })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json["role"], "viewer");
+    let r = send(
+        &app,
+        &editor,
+        "POST",
+        "/api/v1/watches",
+        Some(json!({ "url": "https://example.com", "interval_secs": 300 })),
+    )
+    .await;
+    assert_eq!(
+        r.status,
+        StatusCode::FORBIDDEN,
+        "demotion applies to live sessions"
+    );
+
+    let r = send(
+        &app,
+        &owner,
+        "DELETE",
+        &format!("/api/v1/members/{editor_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    for who in [editor, Who::token(&editor_token)] {
+        let r = send(&app, &who, "GET", "/api/v1/watches", None).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    }
+}
+
+#[tokio::test]
+async fn auth_mode_none_is_open_and_says_so() {
+    let db = test_db!();
+    let app = app_with(db.pool.clone(), support::open_auth());
+    let anon = Who::default();
+    let r = send(&app, &anon, "GET", "/api/v1/auth/session", None).await;
+    assert_eq!(r.json["authenticated"], true);
+    assert_eq!(r.json["auth_mode"], "none");
+    assert_eq!(r.json["role"], "owner");
+    let r = send(
+        &app,
+        &anon,
+        "POST",
+        "/api/v1/watches",
+        Some(json!({ "url": "https://example.com", "interval_secs": 300 })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let r = send(
+        &app,
+        &anon,
+        "POST",
+        "/api/v1/auth/login",
+        Some(json!({"email":"a@b.co","password":"x"})),
+    )
+    .await;
+    assert_eq!(r.json["error"]["code"], "auth_disabled");
+    let r = send(&app, &anon, "GET", "/api/v1/tokens", None).await;
+    assert_eq!(r.json["error"]["code"], "auth_disabled");
+}
+
+#[tokio::test]
+async fn workspace_switching() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let owner = setup_owner(&app, "o@example.com").await;
+    send(
+        &app,
+        &owner,
+        "POST",
+        "/api/v1/watches",
+        Some(json!({ "url": "https://default.example", "interval_secs": 300 })),
+    )
+    .await;
+    let r = send(
+        &app,
+        &owner,
+        "POST",
+        "/api/v1/workspaces",
+        Some(json!({ "name": "Client B" })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let b = r.json["id"].as_str().unwrap().to_owned();
+
+    let r = send(
+        &app,
+        &owner,
+        "POST",
+        "/api/v1/me/workspace",
+        Some(json!({ "workspace_id": b })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+    assert_eq!(r.json["workspace"]["name"], "Client B");
+    let r = send(&app, &owner, "GET", "/api/v1/watches", None).await;
+    assert_eq!(r.json["total"], 0, "the new workspace is empty");
+    let r = send(&app, &owner, "GET", "/api/v1/me", None).await;
+    assert_eq!(r.json["workspaces"].as_array().unwrap().len(), 2);
+
+    let r = send(
+        &app,
+        &owner,
+        "POST",
+        "/api/v1/me/workspace",
+        Some(json!({ "workspace_id": Uuid::new_v4() })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
+// --- Isolation ---------------------------------------------------------------
+
+/// Objects in workspace A, created through the API and direct inserts.
+struct Fixture {
+    watch: String,
+    change: String,
+    channel: String,
+}
+
+async fn populate(app: &Router, pool: &PgPool, who: &Who) -> Fixture {
+    let r = send(
+        app,
+        who,
+        "POST",
+        "/api/v1/watches",
+        Some(json!({ "url": "https://a.example", "interval_secs": 300 })),
+    )
+    .await;
+    let watch = r.json["id"].as_str().unwrap().to_owned();
+    let r = send(
+        app,
+        who,
+        "POST",
+        "/api/v1/channels",
+        Some(json!({ "kind": "webhook", "url": "https://hooks.a.example/x", "secret": "0123456789abcdef" })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.json);
+    let channel = r.json["id"].as_str().unwrap().to_owned();
+    let r = send(
+        app,
+        who,
+        "PUT",
+        &format!("/api/v1/watches/{watch}/channels"),
+        Some(json!({ "channel_ids": [channel] })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+    let wid = Uuid::parse_str(&watch).unwrap();
+    let (s1, s2, change) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    for s in [s1, s2] {
+        sqlx::query(
+            "INSERT INTO snapshots (id, watch_id, content_hash, body) VALUES ($1, $2, 'h', 'b')",
+        )
+        .bind(s)
+        .bind(wid)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO changes (id, watch_id, from_snapshot_id, to_snapshot_id, diff) \
+         VALUES ($1, $2, $3, $4, 'd')",
+    )
+    .bind(change)
+    .bind(wid)
+    .bind(s1)
+    .bind(s2)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO alert_deliveries (id, change_id, channel_id) VALUES ($1, $2, $3)")
+        .bind(Uuid::new_v4())
+        .bind(change)
+        .bind(Uuid::parse_str(&channel).unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+    Fixture {
+        watch,
+        change: change.to_string(),
+        channel,
+    }
+}
+
+/// One request per `access::POLICY` route that touches an object, aimed at
+/// workspace A's objects. `isolation_suite_covers_every_route` fails when a
+/// route is added without an entry here.
+fn cross_workspace_requests(
+    a: &Fixture,
+) -> Vec<(&'static str, &'static str, String, Option<Value>)> {
+    let (w, c, ch) = (&a.watch, &a.change, &a.channel);
+    vec![
+        ("GET", "/watches/{id}", format!("/watches/{w}"), None),
+        (
+            "PATCH",
+            "/watches/{id}",
+            format!("/watches/{w}"),
+            Some(json!({ "name": "pwned" })),
+        ),
+        ("DELETE", "/watches/{id}", format!("/watches/{w}"), None),
+        (
+            "POST",
+            "/watches/{id}/check",
+            format!("/watches/{w}/check"),
+            None,
+        ),
+        (
+            "GET",
+            "/watches/{id}/snapshots",
+            format!("/watches/{w}/snapshots"),
+            None,
+        ),
+        (
+            "GET",
+            "/watches/{id}/changes",
+            format!("/watches/{w}/changes"),
+            None,
+        ),
+        (
+            "GET",
+            "/watches/{id}/channels",
+            format!("/watches/{w}/channels"),
+            None,
+        ),
+        (
+            "PUT",
+            "/watches/{id}/channels",
+            format!("/watches/{w}/channels"),
+            Some(json!({ "channel_ids": [] })),
+        ),
+        ("GET", "/channels/{id}", format!("/channels/{ch}"), None),
+        (
+            "PATCH",
+            "/channels/{id}",
+            format!("/channels/{ch}"),
+            Some(json!({ "name": "pwned" })),
+        ),
+        ("DELETE", "/channels/{id}", format!("/channels/{ch}"), None),
+        (
+            "POST",
+            "/channels/{id}/test",
+            format!("/channels/{ch}/test"),
+            None,
+        ),
+        ("GET", "/changes/{id}", format!("/changes/{c}"), None),
+        (
+            "POST",
+            "/changes/{id}/review",
+            format!("/changes/{c}/review"),
+            None,
+        ),
+        (
+            "DELETE",
+            "/changes/{id}/review",
+            format!("/changes/{c}/review"),
+            None,
+        ),
+        (
+            "GET",
+            "/changes/{id}/deliveries",
+            format!("/changes/{c}/deliveries"),
+            None,
+        ),
+    ]
+}
+
+/// Routes with no object id. List routes are checked for leaks separately;
+/// the rest act only on the caller's own account or workspace.
+const UNSCOPED_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/watches"),
+    ("POST", "/watches"),
+    ("GET", "/channels"),
+    ("POST", "/channels"),
+    ("GET", "/changes"),
+    ("GET", "/rules"),
+    ("POST", "/filters/preview"),
+    ("POST", "/auth/logout"),
+    ("GET", "/me"),
+    ("POST", "/me/password"),
+    ("GET", "/me/sessions"),
+    ("DELETE", "/me/sessions/{id}"),
+    ("POST", "/me/workspace"),
+    ("POST", "/workspaces"),
+    ("GET", "/tokens"),
+    ("POST", "/tokens"),
+    ("DELETE", "/tokens/{id}"),
+    ("GET", "/members"),
+    ("POST", "/members"),
+    ("PATCH", "/members/{id}"),
+    ("DELETE", "/members/{id}"),
+];
+
+#[test]
+fn isolation_suite_covers_every_route() {
+    let a = Fixture {
+        watch: String::new(),
+        change: String::new(),
+        channel: String::new(),
+    };
+    let covered: Vec<(&str, &str)> = cross_workspace_requests(&a)
+        .iter()
+        .map(|(m, r, _, _)| (*m, *r))
+        .chain(UNSCOPED_ROUTES.iter().copied())
+        .collect();
+    for (method, route, _) in POLICY {
+        assert!(
+            covered.contains(&(*method, *route)),
+            "{method} {route} has no isolation test entry: add it to \
+             cross_workspace_requests or UNSCOPED_ROUTES in tests/auth.rs"
+        );
+    }
+}
+
+#[tokio::test]
+async fn workspaces_cannot_see_or_change_each_other() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let owner_a = setup_owner(&app, "a@example.com").await;
+    let a = populate(&app, &db.pool, &owner_a).await;
+    let a_token = token(&app, &owner_a, None).await;
+
+    // B owns a separate workspace and is not a member of A's.
+    let ws_b = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO workspaces (id, name) VALUES (gen_random_uuid(), 'B') RETURNING id",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let r = send(
+        &app,
+        &owner_a,
+        "POST",
+        "/api/v1/members",
+        Some(json!({ "email": "b@example.com", "role": "owner", "password": PASSWORD })),
+    )
+    .await;
+    let b_id = Uuid::parse_str(r.json["user_id"].as_str().unwrap()).unwrap();
+    sqlx::query("UPDATE memberships SET workspace_id = $2 WHERE user_id = $1")
+        .bind(b_id)
+        .bind(ws_b)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let b = browser(&login(&app, "b@example.com", PASSWORD).await);
+    let b_token = Who::token(&token(&app, &b, None).await);
+    let b_fixture = populate(&app, &db.pool, &b).await;
+
+    for who in [&b, &b_token] {
+        for (method, _, path, body) in cross_workspace_requests(&a) {
+            let uri = format!("/api/v1{path}");
+            let r = send(&app, who, method, &uri, body).await;
+            assert_eq!(
+                r.status,
+                StatusCode::NOT_FOUND,
+                "{method} {uri} from workspace B: {}",
+                r.json
+            );
+        }
+        // Lists only show B's own objects.
+        for uri in ["/api/v1/watches", "/api/v1/channels", "/api/v1/changes"] {
+            let r = send(&app, who, "GET", uri, None).await;
+            let text = r.json.to_string();
+            assert!(
+                !text.contains(&a.watch) && !text.contains(&a.channel) && !text.contains(&a.change),
+                "{uri} leaks workspace A: {text}"
+            );
+            assert_eq!(r.json["items"].as_array().unwrap().len(), 1, "{uri}");
+        }
+        let r = send(
+            &app,
+            who,
+            "GET",
+            &format!("/api/v1/changes?watch_id={}", a.watch),
+            None,
+        )
+        .await;
+        assert_eq!(r.json["items"], json!([]));
+        // B cannot map A's channel onto its own watch.
+        let r = send(
+            &app,
+            who,
+            "PUT",
+            &format!("/api/v1/watches/{}/channels", b_fixture.watch),
+            Some(json!({ "channel_ids": [a.channel] })),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.json);
+        // Members and tokens are per workspace.
+        let r = send(&app, who, "GET", "/api/v1/members", None).await;
+        assert!(!r.json.to_string().contains("a@example.com"));
+        let r = send(&app, who, "GET", "/api/v1/tokens", None).await;
+        assert!(
+            r.json["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["name"] == "script")
+        );
+    }
+    // B cannot revoke A's token or change A's members.
+    let a_token_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM api_tokens WHERE token_hash = sha256(convert_to($1, 'UTF8'))",
+    )
+    .bind(&a_token)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let r = send(
+        &app,
+        &b,
+        "DELETE",
+        &format!("/api/v1/tokens/{a_token_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let a_user: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = 'a@example.com'")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    for (method, body) in [
+        ("PATCH", Some(json!({ "role": "viewer" }))),
+        ("DELETE", None),
+    ] {
+        let r = send(&app, &b, method, &format!("/api/v1/members/{a_user}"), body).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{method}");
+    }
+    // B cannot switch its session into A's workspace.
+    let r = send(
+        &app,
+        &b,
+        "POST",
+        "/api/v1/me/workspace",
+        Some(json!({ "workspace_id": "00000000-0000-0000-0000-000000000001" })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+
+    // A's data is untouched.
+    let r = send(
+        &app,
+        &Who::token(&a_token),
+        "GET",
+        &format!("/api/v1/watches/{}", a.watch),
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_ne!(r.json["name"], "pwned");
+    let r = send(
+        &app,
+        &owner_a,
+        "GET",
+        &format!("/api/v1/changes/{}", a.change),
+        None,
+    )
+    .await;
+    assert!(r.json["reviewed_at"].is_null());
+    let r = send(
+        &app,
+        &owner_a,
+        "GET",
+        &format!("/api/v1/watches/{}/channels", a.watch),
+        None,
+    )
+    .await;
+    assert_eq!(r.json["channel_ids"], json!([a.channel]));
+    let r = send(
+        &app,
+        &owner_a,
+        "GET",
+        &format!("/api/v1/changes/{}/deliveries", a.change),
+        None,
+    )
+    .await;
+    assert_eq!(r.json["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn reviews_record_the_reviewer() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let owner = setup_owner(&app, "o@example.com").await;
+    let a = populate(&app, &db.pool, &owner).await;
+    let r = send(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/changes/{}/review", a.change),
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+    let by: Option<Uuid> = sqlx::query_scalar("SELECT reviewed_by FROM changes")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(by.is_some());
+}
+
+#[tokio::test]
+async fn migration_backfills_existing_data_into_the_default_workspace() {
+    let Some(db) = support::db::TestDb::unmigrated().await else {
+        return;
+    };
+    let before: Vec<_> = lookout::db::MIGRATOR
+        .iter()
+        .filter(|m| m.version < 8)
+        .cloned()
+        .collect();
+    sqlx::migrate::Migrator::with_migrations(before)
+        .run(&db.pool)
+        .await
+        .unwrap();
+    let (watch, channel) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO watches (id, name, url, interval_secs) VALUES ($1, 'old', 'https://x.example', 60)")
+        .bind(watch)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO alert_channels (id, kind, name) VALUES ($1, 'webhook', 'old')")
+        .bind(channel)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    lookout::db::migrate(&db.pool).await.unwrap();
+    for table in ["watches", "alert_channels"] {
+        let ws: Uuid = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT workspace_id FROM {table}"
+        )))
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(ws, Uuid::from_u128(1), "{table}");
+    }
+    // The first account owns the backfilled data.
+    let app = app(db.pool.clone());
+    let owner = setup_owner(&app, "o@example.com").await;
+    let r = send(
+        &app,
+        &owner,
+        "GET",
+        &format!("/api/v1/watches/{watch}"),
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json["name"], "old");
+    assert_eq!(AuthMode::Password, AuthConfig::default().mode);
+}

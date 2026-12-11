@@ -45,6 +45,7 @@ fn state(pool: PgPool) -> AppState {
         max_page_size: 200,
         previewer: Previewer::new(fetcher, AnalysisConfig::default()),
         alerting: support::alerting(SsrfPolicy::default()),
+        auth: support::open_auth(),
     }
 }
 

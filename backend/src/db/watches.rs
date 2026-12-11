@@ -6,9 +6,10 @@ use sqlx::types::Json;
 use sqlx::{FromRow, PgExecutor, PgPool};
 use uuid::Uuid;
 
+use super::WorkspaceId;
 use crate::signals::Overrides;
 
-/// Columns returned to API clients (never `lease_until` or `owner_id`).
+/// Columns returned to API clients (never `lease_until` or `workspace_id`).
 macro_rules! columns {
     () => {
         "w.id, w.name, w.url, w.interval_secs, w.enabled, \
@@ -67,12 +68,13 @@ pub struct WatchPatch {
     pub severity_overrides: Option<Overrides>,
 }
 
-pub async fn create(pool: &PgPool, new: &NewWatch) -> sqlx::Result<Watch> {
+pub async fn create(pool: &PgPool, ws: WorkspaceId, new: &NewWatch) -> sqlx::Result<Watch> {
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO watches (id, name, url, interval_secs, enabled, \
-             include_selectors, exclude_selectors, ignore_selectors, severity_overrides) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+             include_selectors, exclude_selectors, ignore_selectors, severity_overrides, \
+             workspace_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(id)
     .bind(&new.name)
@@ -83,33 +85,47 @@ pub async fn create(pool: &PgPool, new: &NewWatch) -> sqlx::Result<Watch> {
     .bind(&new.exclude_selectors)
     .bind(&new.ignore_selectors)
     .bind(Json(&new.severity_overrides))
+    .bind(ws)
     .execute(pool)
     .await?;
-    get(pool, id).await?.ok_or(sqlx::Error::RowNotFound)
+    get(pool, ws, id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
-pub async fn get(db: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option<Watch>> {
+pub async fn get(
+    db: impl PgExecutor<'_>,
+    ws: WorkspaceId,
+    id: Uuid,
+) -> sqlx::Result<Option<Watch>> {
     sqlx::query_as(concat!(
         "SELECT ",
         columns!(),
-        " FROM watches w WHERE w.id = $1"
+        " FROM watches w WHERE w.id = $1 AND w.workspace_id = $2"
     ))
     .bind(id)
+    .bind(ws)
     .fetch_optional(db)
     .await
 }
 
-pub async fn list(pool: &PgPool, limit: i64, offset: i64) -> sqlx::Result<(Vec<Watch>, i64)> {
+pub async fn list(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    limit: i64,
+    offset: i64,
+) -> sqlx::Result<(Vec<Watch>, i64)> {
     let items = sqlx::query_as(concat!(
         "SELECT ",
         columns!(),
-        " FROM watches w ORDER BY w.created_at DESC, w.id DESC LIMIT $1 OFFSET $2"
+        " FROM watches w WHERE w.workspace_id = $3 \
+          ORDER BY w.created_at DESC, w.id DESC LIMIT $1 OFFSET $2"
     ))
     .bind(limit)
     .bind(offset)
+    .bind(ws)
     .fetch_all(pool)
     .await?;
-    let total = sqlx::query_scalar("SELECT count(*) FROM watches")
+    let total = sqlx::query_scalar("SELECT count(*) FROM watches WHERE workspace_id = $1")
+        .bind(ws)
         .fetch_one(pool)
         .await?;
     Ok((items, total))
@@ -117,7 +133,12 @@ pub async fn list(pool: &PgPool, limit: i64, offset: i64) -> sqlx::Result<(Vec<W
 
 /// Apply a patch. A new interval reschedules from the last check (or now),
 /// so shortening it takes effect without waiting out the old one.
-pub async fn update(pool: &PgPool, id: Uuid, patch: &WatchPatch) -> sqlx::Result<Option<Watch>> {
+pub async fn update(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    id: Uuid,
+    patch: &WatchPatch,
+) -> sqlx::Result<Option<Watch>> {
     let updated = sqlx::query(
         "UPDATE watches SET \
              name = COALESCE($2, name), \
@@ -133,7 +154,7 @@ pub async fn update(pool: &PgPool, id: Uuid, patch: &WatchPatch) -> sqlx::Result
                  ELSE next_check_at END, \
              interval_secs = COALESCE($4, interval_secs), \
              updated_at = now() \
-         WHERE id = $1",
+         WHERE id = $1 AND workspace_id = $10",
     )
     .bind(id)
     .bind(&patch.name)
@@ -144,29 +165,42 @@ pub async fn update(pool: &PgPool, id: Uuid, patch: &WatchPatch) -> sqlx::Result
     .bind(&patch.exclude_selectors)
     .bind(&patch.ignore_selectors)
     .bind(patch.severity_overrides.as_ref().map(Json))
+    .bind(ws)
     .execute(pool)
     .await?;
     if updated.rows_affected() == 0 {
         return Ok(None);
     }
-    get(pool, id).await
+    get(pool, ws, id).await
 }
 
 /// Delete a watch; snapshots and changes go with it (ON DELETE CASCADE).
-pub async fn delete(pool: &PgPool, id: Uuid) -> sqlx::Result<bool> {
-    let result = sqlx::query("DELETE FROM watches WHERE id = $1")
+pub async fn delete(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result<bool> {
+    let result = sqlx::query("DELETE FROM watches WHERE id = $1 AND workspace_id = $2")
         .bind(id)
+        .bind(ws)
         .execute(pool)
         .await?;
     Ok(result.rows_affected() > 0)
 }
 
-/// Make a watch due now. Returns false if it does not exist.
-pub async fn check_now(pool: &PgPool, id: Uuid) -> sqlx::Result<bool> {
-    let result = sqlx::query("UPDATE watches SET next_check_at = now() WHERE id = $1")
+/// Whether the watch exists in the workspace.
+pub async fn exists(db: impl PgExecutor<'_>, ws: WorkspaceId, id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM watches WHERE id = $1 AND workspace_id = $2)")
         .bind(id)
-        .execute(pool)
-        .await?;
+        .bind(ws)
+        .fetch_one(db)
+        .await
+}
+
+/// Make a watch due now. Returns false if it does not exist.
+pub async fn check_now(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result<bool> {
+    let result =
+        sqlx::query("UPDATE watches SET next_check_at = now() WHERE id = $1 AND workspace_id = $2")
+            .bind(id)
+            .bind(ws)
+            .execute(pool)
+            .await?;
     Ok(result.rows_affected() > 0)
 }
 

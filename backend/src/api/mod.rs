@@ -1,5 +1,7 @@
 //! HTTP API: health endpoints plus everything under `/api/v1`.
 
+pub mod access;
+pub mod auth;
 pub mod changes;
 pub mod channels;
 pub mod error;
@@ -31,6 +33,7 @@ pub struct AppState {
     pub max_page_size: u32,
     pub previewer: preview::Previewer,
     pub alerting: Alerting,
+    pub auth: crate::auth::AuthConfig,
 }
 
 pub fn router(state: AppState, cors_origins: Vec<axum::http::HeaderValue>) -> Router {
@@ -68,6 +71,15 @@ pub fn router(state: AppState, cors_origins: Vec<axum::http::HeaderValue>) -> Ro
         .route("/filters/preview", post(preview::preview))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed);
+    // Every route above and in `auth::protected` needs a session or token
+    // and an entry in `access::POLICY`; only `auth::public` is open.
+    let v1 = v1
+        .merge(auth::protected())
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            access::require,
+        ))
+        .merge(auth::public());
 
     Router::new()
         .route("/healthz", get(healthz))
@@ -92,7 +104,12 @@ fn cors(origins: Vec<axum::http::HeaderValue>) -> CorsLayer {
             Method::PATCH,
             Method::DELETE,
         ])
-        .allow_headers([header::CONTENT_TYPE, request_id::X_REQUEST_ID.clone()])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            request_id::X_REQUEST_ID.clone(),
+            access::X_CSRF_TOKEN.clone(),
+        ])
         .expose_headers([request_id::X_REQUEST_ID.clone(), header::LOCATION])
         .max_age(std::time::Duration::from_secs(600))
 }
@@ -119,7 +136,7 @@ async fn not_found() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such route")
 }
 
-async fn method_not_allowed() -> ApiError {
+pub(crate) async fn method_not_allowed() -> ApiError {
     ApiError::new(
         StatusCode::METHOD_NOT_ALLOWED,
         "method_not_allowed",

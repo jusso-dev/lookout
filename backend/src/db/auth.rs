@@ -1,0 +1,646 @@
+//! Users, workspaces, memberships, sessions, API tokens and the login
+//! throttle.
+
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use sqlx::{FromRow, PgPool};
+use uuid::Uuid;
+
+use super::WorkspaceId;
+use crate::auth::Role;
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct User {
+    pub id: Uuid,
+    pub email: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Workspace {
+    pub id: WorkspaceId,
+    pub name: String,
+    pub role: Role,
+}
+
+fn secs(d: Duration) -> f64 {
+    d.as_secs_f64()
+}
+
+pub async fn user_count(pool: &PgPool) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(pool)
+        .await
+}
+
+/// Create the first user as owner of the default workspace. Returns `None`
+/// if any user already exists; concurrent calls serialise on a table lock.
+pub async fn setup(
+    pool: &PgPool,
+    email: &str,
+    display_name: &str,
+    password_hash: &str,
+    workspace_name: Option<&str>,
+) -> sqlx::Result<Option<User>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("LOCK TABLE users IN EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
+        .fetch_one(&mut *tx)
+        .await?;
+    if exists {
+        return Ok(None);
+    }
+    let user = insert_user(&mut tx, email, display_name, password_hash).await?;
+    add_membership(&mut tx, user.id, WorkspaceId::DEFAULT, Role::Owner).await?;
+    if let Some(name) = workspace_name {
+        sqlx::query("UPDATE workspaces SET name = $2 WHERE id = $1")
+            .bind(WorkspaceId::DEFAULT)
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(Some(user))
+}
+
+async fn insert_user(
+    tx: &mut sqlx::PgTransaction<'_>,
+    email: &str,
+    display_name: &str,
+    password_hash: &str,
+) -> sqlx::Result<User> {
+    sqlx::query_as(
+        "INSERT INTO users (id, email, display_name, password_hash) VALUES ($1, $2, $3, $4) \
+         RETURNING id, email::text, display_name",
+    )
+    .bind(Uuid::new_v4())
+    .bind(email)
+    .bind(display_name)
+    .bind(password_hash)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+async fn add_membership(
+    tx: &mut sqlx::PgTransaction<'_>,
+    user_id: Uuid,
+    workspace: WorkspaceId,
+    role: Role,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "INSERT INTO memberships (user_id, workspace_id, role) VALUES ($1, $2, $3) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(user_id)
+    .bind(workspace)
+    .bind(role)
+    .execute(&mut **tx)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct Credentials {
+    pub id: Uuid,
+    pub password_hash: String,
+    pub disabled: bool,
+}
+
+pub async fn user(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<User>> {
+    sqlx::query_as("SELECT id, email::text, display_name FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn credentials_by_email(pool: &PgPool, email: &str) -> sqlx::Result<Option<Credentials>> {
+    sqlx::query_as(
+        "SELECT id, password_hash, disabled_at IS NOT NULL AS disabled FROM users WHERE email = $1::citext",
+    )
+    .bind(email)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn password_hash(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// Set a new password and end every other session of the user.
+pub async fn set_password(
+    pool: &PgPool,
+    user_id: Uuid,
+    hash: &str,
+    keep_session: Option<Uuid>,
+) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+        .bind(user_id)
+        .bind(hash)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND id IS DISTINCT FROM $2")
+        .bind(user_id)
+        .bind(keep_session)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
+}
+
+/// The user's workspaces, oldest membership first.
+pub async fn workspaces(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Vec<Workspace>> {
+    sqlx::query_as(
+        "SELECT w.id, w.name, m.role FROM memberships m JOIN workspaces w ON w.id = m.workspace_id \
+         WHERE m.user_id = $1 ORDER BY m.created_at, w.name",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn workspace_name(pool: &PgPool, ws: WorkspaceId) -> sqlx::Result<String> {
+    sqlx::query_scalar("SELECT name FROM workspaces WHERE id = $1")
+        .bind(ws)
+        .fetch_one(pool)
+        .await
+}
+
+/// A new workspace with `user_id` as its owner.
+pub async fn create_workspace(pool: &PgPool, user_id: Uuid, name: &str) -> sqlx::Result<Workspace> {
+    let mut tx = pool.begin().await?;
+    let id = WorkspaceId(Uuid::new_v4());
+    sqlx::query("INSERT INTO workspaces (id, name) VALUES ($1, $2)")
+        .bind(id)
+        .bind(name)
+        .execute(&mut *tx)
+        .await?;
+    add_membership(&mut tx, user_id, id, Role::Owner).await?;
+    tx.commit().await?;
+    Ok(Workspace {
+        id,
+        name: name.to_owned(),
+        role: Role::Owner,
+    })
+}
+
+// --- Sessions ----------------------------------------------------------------
+
+pub struct NewSession<'a> {
+    pub token_hash: &'a [u8],
+    pub user_id: Uuid,
+    pub workspace: WorkspaceId,
+    pub csrf_token: &'a str,
+    pub ip: Option<&'a str>,
+    pub user_agent: Option<&'a str>,
+    pub ttl: Duration,
+}
+
+pub async fn create_session(pool: &PgPool, s: &NewSession<'_>) -> sqlx::Result<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO sessions (id, token_hash, user_id, workspace_id, csrf_token, ip, user_agent, \
+             expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => $8))",
+    )
+    .bind(id)
+    .bind(s.token_hash)
+    .bind(s.user_id)
+    .bind(s.workspace)
+    .bind(s.csrf_token)
+    .bind(s.ip)
+    .bind(s.user_agent)
+    .bind(secs(s.ttl))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// Who a request is, from its session or token.
+#[derive(Debug, Clone, FromRow)]
+pub struct Principal {
+    /// Session or token id.
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub workspace_id: WorkspaceId,
+    pub role: Role,
+    /// Sessions only.
+    pub csrf_token: Option<String>,
+}
+
+/// A live session whose user is enabled and still a member of the session's
+/// workspace. The role is read on every request, so role changes and
+/// removals apply at once.
+pub async fn session(pool: &PgPool, token_hash: &[u8]) -> sqlx::Result<Option<Principal>> {
+    sqlx::query_as(
+        "UPDATE sessions s SET last_seen_at = now() \
+         FROM memberships m, users u \
+         WHERE s.token_hash = $1 AND s.expires_at > now() \
+           AND m.user_id = s.user_id AND m.workspace_id = s.workspace_id \
+           AND u.id = s.user_id AND u.disabled_at IS NULL \
+         RETURNING s.id, s.user_id, s.workspace_id, m.role, s.csrf_token",
+    )
+    .bind(token_hash)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn delete_session(pool: &PgPool, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM sessions WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn delete_session_by_hash(pool: &PgPool, token_hash: &[u8]) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+        .bind(token_hash)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Move a session to another workspace the user belongs to. Returns false
+/// if the user is not a member of it.
+pub async fn switch_workspace(
+    pool: &PgPool,
+    session_id: Uuid,
+    user_id: Uuid,
+    ws: WorkspaceId,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE sessions SET workspace_id = $3 WHERE id = $1 AND user_id = $2 \
+           AND EXISTS (SELECT 1 FROM memberships WHERE user_id = $2 AND workspace_id = $3)",
+    )
+    .bind(session_id)
+    .bind(user_id)
+    .bind(ws)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct SessionInfo {
+    pub id: Uuid,
+    pub ip: Option<String>,
+    pub user_agent: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+pub async fn list_sessions(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Vec<SessionInfo>> {
+    sqlx::query_as(
+        "SELECT id, ip, user_agent, created_at, last_seen_at, expires_at FROM sessions \
+         WHERE user_id = $1 AND expires_at > now() ORDER BY last_seen_at DESC",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn delete_user_session(pool: &PgPool, user_id: Uuid, id: Uuid) -> sqlx::Result<bool> {
+    let result = sqlx::query("DELETE FROM sessions WHERE id = $1 AND user_id = $2")
+        .bind(id)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+pub async fn delete_expired_sessions(pool: &PgPool) -> sqlx::Result<u64> {
+    let result = sqlx::query("DELETE FROM sessions WHERE expires_at <= now()")
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected())
+}
+
+// --- API tokens --------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct ApiToken {
+    pub id: Uuid,
+    pub name: String,
+    pub prefix: String,
+    pub role: Role,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<DateTime<Utc>>,
+}
+
+const TOKEN_COLUMNS: &str =
+    "id, name, prefix, role, created_at, last_used_at, expires_at, revoked_at";
+
+pub struct NewApiToken<'a> {
+    pub user_id: Uuid,
+    pub name: &'a str,
+    pub prefix: &'a str,
+    pub hash: &'a [u8],
+    pub role: Role,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+pub async fn create_token(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    t: &NewApiToken<'_>,
+) -> sqlx::Result<ApiToken> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO api_tokens (id, workspace_id, user_id, name, prefix, token_hash, role, \
+             expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING {TOKEN_COLUMNS}"
+    )))
+    .bind(Uuid::new_v4())
+    .bind(ws)
+    .bind(t.user_id)
+    .bind(t.name)
+    .bind(t.prefix)
+    .bind(t.hash)
+    .bind(t.role)
+    .bind(t.expires_at)
+    .fetch_one(pool)
+    .await
+}
+
+/// The user's tokens in this workspace, newest first, revoked ones included.
+pub async fn list_tokens(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    user_id: Uuid,
+) -> sqlx::Result<Vec<ApiToken>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {TOKEN_COLUMNS} FROM api_tokens WHERE workspace_id = $1 AND user_id = $2 \
+         ORDER BY created_at DESC, id DESC"
+    )))
+    .bind(ws)
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+}
+
+/// Revoke one of the user's tokens. Idempotent; false if there is no such token.
+pub async fn revoke_token(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    user_id: Uuid,
+    id: Uuid,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, now()) \
+         WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
+    )
+    .bind(id)
+    .bind(ws)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// A live token whose user is enabled and still a member of its workspace.
+/// Records the use. The role is the lower of the token's and the member's.
+pub async fn token(pool: &PgPool, token_hash: &[u8]) -> sqlx::Result<Option<Principal>> {
+    sqlx::query_as(
+        "UPDATE api_tokens t SET last_used_at = now() \
+         FROM memberships m, users u \
+         WHERE t.token_hash = $1 AND t.revoked_at IS NULL \
+           AND (t.expires_at IS NULL OR t.expires_at > now()) \
+           AND m.user_id = t.user_id AND m.workspace_id = t.workspace_id \
+           AND u.id = t.user_id AND u.disabled_at IS NULL \
+         RETURNING t.id, t.user_id, t.workspace_id, \
+             CASE WHEN array_position(ARRAY['viewer','editor','owner'], t.role) \
+                     < array_position(ARRAY['viewer','editor','owner'], m.role) \
+                  THEN t.role ELSE m.role END AS role, \
+             NULL::text AS csrf_token",
+    )
+    .bind(token_hash)
+    .fetch_optional(pool)
+    .await
+}
+
+// --- Members -----------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Member {
+    pub user_id: Uuid,
+    pub email: String,
+    pub display_name: String,
+    pub role: Role,
+    pub joined_at: DateTime<Utc>,
+}
+
+const MEMBER_SELECT: &str = "SELECT u.id AS user_id, u.email::text AS email, u.display_name, \
+     m.role, m.created_at AS joined_at \
+     FROM memberships m JOIN users u ON u.id = m.user_id";
+
+pub async fn list_members(pool: &PgPool, ws: WorkspaceId) -> sqlx::Result<Vec<Member>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{MEMBER_SELECT} WHERE m.workspace_id = $1 ORDER BY m.created_at, u.email"
+    )))
+    .bind(ws)
+    .fetch_all(pool)
+    .await
+}
+
+async fn member(
+    tx: &mut sqlx::PgTransaction<'_>,
+    ws: WorkspaceId,
+    user_id: Uuid,
+) -> sqlx::Result<Option<Member>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{MEMBER_SELECT} WHERE m.workspace_id = $1 AND m.user_id = $2"
+    )))
+    .bind(ws)
+    .bind(user_id)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum MemberError {
+    NotFound,
+    AlreadyMember,
+    /// A workspace always keeps at least one owner.
+    LastOwner,
+    /// A new user needs an initial password.
+    PasswordRequired,
+}
+
+/// Add a member. A new email creates the user with `password_hash`; an
+/// existing user is added as they are (their password is not changed).
+pub async fn add_member(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    email: &str,
+    display_name: &str,
+    password_hash: Option<&str>,
+    role: Role,
+) -> sqlx::Result<Result<Member, MemberError>> {
+    let mut tx = pool.begin().await?;
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM users WHERE email = $1::citext")
+            .bind(email)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let user_id = match (existing, password_hash) {
+        (Some(id), _) => id,
+        (None, Some(hash)) => insert_user(&mut tx, email, display_name, hash).await?.id,
+        (None, None) => return Ok(Err(MemberError::PasswordRequired)),
+    };
+    if !add_membership(&mut tx, user_id, ws, role).await? {
+        return Ok(Err(MemberError::AlreadyMember));
+    }
+    let added = member(&mut tx, ws, user_id).await?;
+    tx.commit().await?;
+    Ok(added.ok_or(MemberError::NotFound))
+}
+
+/// Lock the workspace's owners and refuse to leave it without one.
+async fn guard_last_owner(
+    tx: &mut sqlx::PgTransaction<'_>,
+    ws: WorkspaceId,
+    user_id: Uuid,
+) -> sqlx::Result<Result<(), MemberError>> {
+    let owners: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM memberships WHERE workspace_id = $1 AND role = 'owner' FOR UPDATE",
+    )
+    .bind(ws)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(if owners == [user_id] {
+        Err(MemberError::LastOwner)
+    } else {
+        Ok(())
+    })
+}
+
+pub async fn set_member_role(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    user_id: Uuid,
+    role: Role,
+) -> sqlx::Result<Result<Member, MemberError>> {
+    let mut tx = pool.begin().await?;
+    if role != Role::Owner
+        && let Err(e) = guard_last_owner(&mut tx, ws, user_id).await?
+    {
+        return Ok(Err(e));
+    }
+    let updated =
+        sqlx::query("UPDATE memberships SET role = $3 WHERE workspace_id = $1 AND user_id = $2")
+            .bind(ws)
+            .bind(user_id)
+            .bind(role)
+            .execute(&mut *tx)
+            .await?;
+    if updated.rows_affected() == 0 {
+        return Ok(Err(MemberError::NotFound));
+    }
+    let member = member(&mut tx, ws, user_id).await?;
+    tx.commit().await?;
+    Ok(member.ok_or(MemberError::NotFound))
+}
+
+/// Remove a member. Their sessions in the workspace end and their tokens
+/// for it are revoked.
+pub async fn remove_member(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    user_id: Uuid,
+) -> sqlx::Result<Result<(), MemberError>> {
+    let mut tx = pool.begin().await?;
+    if let Err(e) = guard_last_owner(&mut tx, ws, user_id).await? {
+        return Ok(Err(e));
+    }
+    let deleted = sqlx::query("DELETE FROM memberships WHERE workspace_id = $1 AND user_id = $2")
+        .bind(ws)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    if deleted.rows_affected() == 0 {
+        return Ok(Err(MemberError::NotFound));
+    }
+    sqlx::query("DELETE FROM sessions WHERE workspace_id = $1 AND user_id = $2")
+        .bind(ws)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, now()) \
+         WHERE workspace_id = $1 AND user_id = $2",
+    )
+    .bind(ws)
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Ok(()))
+}
+
+// --- Login throttle ----------------------------------------------------------
+
+/// True if any of `keys` is locked out now.
+pub async fn is_locked(pool: &PgPool, keys: &[&str]) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM login_throttle \
+         WHERE key = ANY($1) AND locked_until > now())",
+    )
+    .bind(keys)
+    .fetch_one(pool)
+    .await
+}
+
+/// Count a failed sign-in for `key`. Failures older than `window` are
+/// forgotten; reaching `max` locks the key for `window`. Returns true when
+/// this failure caused the lock.
+pub async fn record_failure(
+    pool: &PgPool,
+    key: &str,
+    max: u32,
+    window: Duration,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "INSERT INTO login_throttle AS t (key, failures, window_start) VALUES ($1, 1, now()) \
+         ON CONFLICT (key) DO UPDATE SET \
+             failures = CASE WHEN t.window_start <= now() - make_interval(secs => $3) \
+                 THEN 1 ELSE t.failures + 1 END, \
+             window_start = CASE WHEN t.window_start <= now() - make_interval(secs => $3) \
+                 THEN now() ELSE t.window_start END \
+         RETURNING failures = $2",
+    )
+    .bind(key)
+    .bind(i32::try_from(max).unwrap_or(i32::MAX))
+    .bind(secs(window))
+    .fetch_one(pool)
+    .await
+}
+
+/// Lock `key` for `window` from now and restart its count.
+pub async fn lock(pool: &PgPool, key: &str, window: Duration) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE login_throttle SET locked_until = now() + make_interval(secs => $2), \
+             failures = 0, window_start = now() WHERE key = $1",
+    )
+    .bind(key)
+    .bind(secs(window))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn clear_failures(pool: &PgPool, key: &str) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM login_throttle WHERE key = $1")
+        .bind(key)
+        .execute(pool)
+        .await?;
+    Ok(())
+}

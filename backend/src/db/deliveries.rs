@@ -7,6 +7,7 @@ use sqlx::types::Json;
 use sqlx::{FromRow, PgExecutor, PgPool};
 use uuid::Uuid;
 
+use super::WorkspaceId;
 use crate::signals::Signal;
 
 /// SQL expression ranking a severity column, for `min_severity` filtering.
@@ -28,8 +29,9 @@ pub async fn enqueue_for_snapshot(db: impl PgExecutor<'_>, snapshot_id: Uuid) ->
         "INSERT INTO alert_deliveries (id, change_id, channel_id) \
          SELECT gen_random_uuid(), c.id, ch.id \
          FROM changes c \
+         JOIN watches w ON w.id = c.watch_id \
          JOIN watch_channels wc ON wc.watch_id = c.watch_id \
-         JOIN alert_channels ch ON ch.id = wc.channel_id \
+         JOIN alert_channels ch ON ch.id = wc.channel_id AND ch.workspace_id = w.workspace_id \
          WHERE c.to_snapshot_id = $1 AND ch.enabled \
            AND ",
         rank!("c.severity"),
@@ -169,7 +171,11 @@ pub struct Delivery {
 }
 
 /// Deliveries for a change, oldest first.
-pub async fn for_change(pool: &PgPool, change_id: Uuid) -> sqlx::Result<Vec<Delivery>> {
+pub async fn for_change(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    change_id: Uuid,
+) -> sqlx::Result<Vec<Delivery>> {
     sqlx::query_as(
         "SELECT d.id, d.change_id, d.channel_id, ch.name AS channel_name, \
              ch.kind AS channel_kind, d.status, d.attempts, \
@@ -177,10 +183,11 @@ pub async fn for_change(pool: &PgPool, change_id: Uuid) -> sqlx::Result<Vec<Deli
                  AS next_attempt_at, \
              d.last_status_code, d.last_error, d.created_at, d.sent_at \
          FROM alert_deliveries d JOIN alert_channels ch ON ch.id = d.channel_id \
-         WHERE d.change_id = $1 \
+         WHERE d.change_id = $1 AND ch.workspace_id = $2 \
          ORDER BY d.created_at, ch.name, d.id",
     )
     .bind(change_id)
+    .bind(ws)
     .fetch_all(pool)
     .await
 }

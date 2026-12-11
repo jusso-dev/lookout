@@ -8,6 +8,7 @@ repository = "https://github.com/jusso-dev/lookout"
 publish = false
 
 [dependencies]
+argon2 = "0.6"
 aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
 axum = { version = "0.8.9", features = ["macros"] }
 base64 = "0.23.1"
@@ -42,3 +43,10 @@ flate2 = "1.1.11"
 http-body-util = "0.1"
 tempfile = "3"
 tower = { version = "0.5.3", features = ["util"] }
+
+# Argon2 is far too slow unoptimised; tests hash passwords.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

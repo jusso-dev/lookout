@@ -6,7 +6,7 @@ mod support;
 use std::time::Duration;
 
 use lookout::config::{AnalysisConfig, FetchConfig, default_user_agent};
-use lookout::db::{self, watches};
+use lookout::db::{self, WorkspaceId, watches};
 use lookout::fetch::Fetcher;
 use lookout::fetch::retry::RetryPolicy;
 use lookout::net::SsrfPolicy;
@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 async fn insert_watch(pool: &PgPool, url: &str, interval: i32) -> Uuid {
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO watches (id, name, url, interval_secs) VALUES ($1, 'w', $2, $3)")
+    sqlx::query("INSERT INTO watches (workspace_id, id, name, url, interval_secs) VALUES ('00000000-0000-0000-0000-000000000001', $1, 'w', $2, $3)")
         .bind(id)
         .bind(url)
         .bind(interval)
@@ -87,7 +87,7 @@ async fn migrations_are_idempotent() {
 async fn watches_table_enforces_interval_and_defaults() {
     let db = test_db!();
     let err = sqlx::query(
-        "INSERT INTO watches (id, name, url, interval_secs) VALUES ($1, 'x', 'https://e.com', 59)",
+        "INSERT INTO watches (workspace_id, id, name, url, interval_secs) VALUES ('00000000-0000-0000-0000-000000000001', $1, 'x', 'https://e.com', 59)",
     )
     .bind(Uuid::new_v4())
     .execute(&db.pool)
@@ -323,7 +323,10 @@ async fn next_check_is_scheduled_from_check_start() {
     watches::finish(&db.pool, id, started, finished, watches::Finish::Unchanged)
         .await
         .unwrap();
-    let w = watches::get(&db.pool, id).await.unwrap().unwrap();
+    let w = watches::get(&db.pool, WorkspaceId::DEFAULT, id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(w.next_check_at, started + chrono::Duration::seconds(600));
     assert_eq!(w.last_checked_at, Some(finished));
 }
@@ -375,7 +378,10 @@ async fn check_pipeline_baseline_unchanged_changed_and_error() {
         Outcome::Baseline
     );
     assert_eq!((snapshots().await, changes().await), (1, 0));
-    let w = watches::get(&db.pool, id).await.unwrap().unwrap();
+    let w = watches::get(&db.pool, WorkspaceId::DEFAULT, id)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(w.last_checked_at.is_some());
     assert!(w.last_changed_at.is_none());
 
@@ -397,7 +403,10 @@ async fn check_pipeline_baseline_unchanged_changed_and_error() {
         Outcome::Unchanged
     );
     assert_eq!((snapshots().await, changes().await), (1, 0));
-    let w = watches::get(&db.pool, id).await.unwrap().unwrap();
+    let w = watches::get(&db.pool, WorkspaceId::DEFAULT, id)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(w.last_checked_at > before);
 
     // 3. Error: stored as an error snapshot, baseline untouched.
@@ -414,7 +423,10 @@ async fn check_pipeline_baseline_unchanged_changed_and_error() {
         Outcome::Error
     );
     assert_eq!((snapshots().await, changes().await), (2, 0));
-    let w = watches::get(&db.pool, id).await.unwrap().unwrap();
+    let w = watches::get(&db.pool, WorkspaceId::DEFAULT, id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(w.consecutive_failures, 1);
     assert_eq!(w.last_error.as_deref(), Some("HTTP 404"));
     let (status, hash, error): (Option<i32>, Option<String>, Option<String>) = sqlx::query_as(
@@ -439,7 +451,7 @@ async fn check_pipeline_baseline_unchanged_changed_and_error() {
     .await
     .unwrap();
     assert_eq!(
-        watches::get(&db.pool, id)
+        watches::get(&db.pool, WorkspaceId::DEFAULT, id)
             .await
             .unwrap()
             .unwrap()
@@ -461,7 +473,10 @@ async fn check_pipeline_baseline_unchanged_changed_and_error() {
         .unwrap(),
         Outcome::Unchanged
     );
-    let w = watches::get(&db.pool, id).await.unwrap().unwrap();
+    let w = watches::get(&db.pool, WorkspaceId::DEFAULT, id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(w.consecutive_failures, 0);
     assert!(w.last_error.is_none());
 
@@ -498,7 +513,10 @@ async fn check_pipeline_baseline_unchanged_changed_and_error() {
     assert_eq!(signals[0]["rule_id"], "defacement_phrase");
     assert_eq!(severity, "high");
     assert_eq!((added, removed), (1, 1));
-    let w = watches::get(&db.pool, id).await.unwrap().unwrap();
+    let w = watches::get(&db.pool, WorkspaceId::DEFAULT, id)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(w.last_changed_at.is_some());
     assert_eq!(w.unreviewed_count, 1);
     assert!(w.next_check_at > chrono::Utc::now());
@@ -518,7 +536,10 @@ async fn ssrf_blocked_watch_is_recorded_as_error() {
             .unwrap(),
         Outcome::Error
     );
-    let w = watches::get(&db.pool, id).await.unwrap().unwrap();
+    let w = watches::get(&db.pool, WorkspaceId::DEFAULT, id)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(w.last_error.unwrap().contains("metadata"));
 }
 
@@ -695,7 +716,10 @@ async fn unfilterable_page_is_recorded_as_error() {
         .unwrap();
     server.script("/deep", [Step::html(&"<div>".repeat(1000))]);
     assert_eq!(check_once(&db.pool, &fetcher()).await, Outcome::Error);
-    let w = watches::get(&db.pool, id).await.unwrap().unwrap();
+    let w = watches::get(&db.pool, WorkspaceId::DEFAULT, id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         w.last_error.as_deref(),
         Some("could not apply filters: HTML is nested more than 512 elements deep")

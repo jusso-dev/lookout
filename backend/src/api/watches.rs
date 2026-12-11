@@ -11,6 +11,7 @@ use super::AppState;
 use super::changes::ChangeList;
 use super::error::{ApiError, FieldErrors};
 use super::extract::{Json, Path, Query, page_size, parse_cursor};
+use crate::db::WorkspaceId;
 use crate::db::changes::ListFilter;
 use crate::db::snapshots::{self, Snapshot};
 use crate::db::watches::{self, NewWatch, Watch, WatchPatch};
@@ -67,16 +68,18 @@ pub struct ListParams {
 
 pub async fn list(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Query(params): Query<ListParams>,
 ) -> Result<Json<WatchList>, ApiError> {
     let limit = page_size(params.limit, state.max_page_size)?;
     let offset = params.offset.unwrap_or(0);
-    let (items, total) = watches::list(&state.pool, limit.into(), offset.into()).await?;
+    let (items, total) = watches::list(&state.pool, ws, limit.into(), offset.into()).await?;
     Ok(Json(WatchList { items, total }))
 }
 
 pub async fn create(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Json(body): Json<WatchBody>,
 ) -> Result<impl IntoResponse, ApiError> {
     let mut errors = FieldErrors::default();
@@ -135,7 +138,7 @@ pub async fn create(
         ignore_selectors: ignore.unwrap_or_default(),
         severity_overrides: overrides.unwrap_or_default(),
     };
-    let watch = watches::create(&state.pool, &new).await?;
+    let watch = watches::create(&state.pool, ws, &new).await?;
     let location = format!("/api/v1/watches/{}", watch.id);
     Ok((
         StatusCode::CREATED,
@@ -146,9 +149,10 @@ pub async fn create(
 
 pub async fn get(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Watch>, ApiError> {
-    watches::get(&state.pool, id)
+    watches::get(&state.pool, ws, id)
         .await?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("watch"))
@@ -156,6 +160,7 @@ pub async fn get(
 
 pub async fn update(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
     Json(body): Json<WatchBody>,
 ) -> Result<Json<Watch>, ApiError> {
@@ -196,7 +201,7 @@ pub async fn update(
         ),
     };
     errors.into_result()?;
-    watches::update(&state.pool, id, &patch)
+    watches::update(&state.pool, ws, id, &patch)
         .await?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("watch"))
@@ -204,9 +209,10 @@ pub async fn update(
 
 pub async fn delete(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    if watches::delete(&state.pool, id).await? {
+    if watches::delete(&state.pool, ws, id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::not_found("watch"))
@@ -216,9 +222,10 @@ pub async fn delete(
 /// Queue a check: the watch becomes due now and the next worker tick runs it.
 pub async fn check_now(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    if watches::check_now(&state.pool, id).await? {
+    if watches::check_now(&state.pool, ws, id).await? {
         Ok(StatusCode::ACCEPTED)
     } else {
         Err(ApiError::not_found("watch"))
@@ -241,6 +248,7 @@ pub struct SnapshotParams {
 
 pub async fn snapshots(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
     Query(params): Query<SnapshotParams>,
 ) -> Result<Json<SnapshotList>, ApiError> {
@@ -248,8 +256,8 @@ pub async fn snapshots(
     let cursor = parse_cursor(params.cursor.as_deref())?;
     let errors_only =
         super::extract::optional_bool("errors", params.errors.as_deref())?.unwrap_or(false);
-    ensure_exists(&state, id).await?;
-    let page = snapshots::list(&state.pool, id, errors_only, cursor, limit).await?;
+    ensure_exists(&state, ws, id).await?;
+    let page = snapshots::list(&state.pool, ws, id, errors_only, cursor, limit).await?;
     Ok(Json(SnapshotList {
         items: page.items,
         next_cursor: page.next_cursor.map(|c| c.encode()),
@@ -258,12 +266,14 @@ pub async fn snapshots(
 
 pub async fn changes(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
     Query(params): Query<super::changes::ListParams>,
 ) -> Result<Json<ChangeList>, ApiError> {
-    ensure_exists(&state, id).await?;
+    ensure_exists(&state, ws, id).await?;
     super::changes::list_filtered(
         &state,
+        ws,
         params,
         ListFilter {
             watch_id: Some(id),
@@ -274,12 +284,8 @@ pub async fn changes(
     .map(Json)
 }
 
-async fn ensure_exists(state: &AppState, id: Uuid) -> Result<(), ApiError> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM watches WHERE id = $1)")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
-    if exists {
+async fn ensure_exists(state: &AppState, ws: WorkspaceId, id: Uuid) -> Result<(), ApiError> {
+    if watches::exists(&state.pool, ws, id).await? {
         Ok(())
     } else {
         Err(ApiError::not_found("watch"))

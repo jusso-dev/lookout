@@ -5,6 +5,7 @@ use serde::Serialize;
 use sqlx::{FromRow, PgExecutor};
 use uuid::Uuid;
 
+use super::WorkspaceId;
 use super::cursor::{Cursor, Page};
 
 /// Snapshot metadata. The body is never part of API responses.
@@ -84,8 +85,10 @@ pub async fn latest_good(
     .await
 }
 
+/// A watch's snapshots, newest first. Empty for a watch outside `ws`.
 pub async fn list(
     db: impl PgExecutor<'_>,
+    ws: WorkspaceId,
     watch_id: Uuid,
     errors_only: bool,
     cursor: Option<Cursor>,
@@ -95,7 +98,7 @@ pub async fn list(
         "SELECT id, watch_id, fetched_at, status_code, final_url, content_type, \
              content_hash, truncated, error, duration_ms \
          FROM snapshots \
-         WHERE watch_id = $1 \
+         WHERE watch_id = (SELECT id FROM watches WHERE id = $1 AND workspace_id = $6) \
            AND (NOT $2 OR error IS NOT NULL) \
            AND ($3::timestamptz IS NULL OR (fetched_at, id) < ($3, $4)) \
          ORDER BY fetched_at DESC, id DESC \
@@ -106,6 +109,7 @@ pub async fn list(
     .bind(cursor.map(|c| c.at))
     .bind(cursor.map(|c| c.id))
     .bind(i64::from(limit) + 1)
+    .bind(ws)
     .fetch_all(db)
     .await?;
     Ok(Page::from_rows(rows, limit, |s| Cursor {

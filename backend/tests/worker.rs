@@ -18,7 +18,7 @@ async fn worker_detects_a_change_within_two_ticks() {
     let server = FixtureServer::start().await;
     server.script("/site", [Step::html("<h1>Welcome</h1>")]);
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO watches (id, name, url, interval_secs) VALUES ($1, 'site', $2, 60)")
+    sqlx::query("INSERT INTO watches (workspace_id, id, name, url, interval_secs) VALUES ('00000000-0000-0000-0000-000000000001', $1, 'site', $2, 60)")
         .bind(id)
         .bind(server.url("/site").as_str())
         .execute(&db.pool)

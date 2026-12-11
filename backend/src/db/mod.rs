@@ -1,6 +1,7 @@
 //! Postgres access. Runtime queries only (no compile-time `query!` macros),
 //! so building never needs a database.
 
+pub mod auth;
 pub mod changes;
 pub mod channels;
 pub mod cursor;
@@ -14,7 +15,28 @@ use sqlx::PgPool;
 use sqlx::migrate::Migrator;
 use sqlx::postgres::PgPoolOptions;
 
+use serde::Serialize;
+use uuid::Uuid;
+
 use crate::config::Secret;
+
+/// The tenancy boundary. Every query that reads or writes workspace data
+/// takes one, and handlers get it from the authenticated request (see
+/// `api::access`), never from the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, sqlx::Type)]
+#[sqlx(transparent)]
+pub struct WorkspaceId(pub Uuid);
+
+impl WorkspaceId {
+    /// Created by migration 0008; existing data and `LOOKOUT_AUTH_MODE=none` use it.
+    pub const DEFAULT: Self = Self(Uuid::from_u128(1));
+}
+
+impl std::fmt::Display for WorkspaceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 pub static MIGRATOR: Migrator = sqlx::migrate!();
 

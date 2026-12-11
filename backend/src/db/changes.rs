@@ -6,6 +6,7 @@ use sqlx::types::Json;
 use sqlx::{FromRow, PgExecutor, PgPool};
 use uuid::Uuid;
 
+use super::WorkspaceId;
 use super::cursor::{Cursor, Page};
 use crate::signals::Signal;
 
@@ -94,6 +95,7 @@ pub struct ListFilter {
 /// Newest first, keyset paginated on `(created_at, id)`.
 pub async fn list(
     pool: &PgPool,
+    ws: WorkspaceId,
     filter: ListFilter,
     cursor: Option<Cursor>,
     limit: u32,
@@ -103,7 +105,8 @@ pub async fn list(
              c.severity, jsonb_array_length(c.signals) AS signal_count, \
              c.added_lines, c.removed_lines, c.reviewed_at \
          FROM changes c JOIN watches w ON w.id = c.watch_id \
-         WHERE ($1::uuid IS NULL OR c.watch_id = $1) \
+         WHERE w.workspace_id = $6 \
+           AND ($1::uuid IS NULL OR c.watch_id = $1) \
            AND ($2::bool IS NULL OR (c.reviewed_at IS NOT NULL) = $2) \
            AND ($3::timestamptz IS NULL OR (c.created_at, c.id) < ($3, $4)) \
          ORDER BY c.created_at DESC, c.id DESC \
@@ -114,6 +117,7 @@ pub async fn list(
     .bind(cursor.map(|c| c.at))
     .bind(cursor.map(|c| c.id))
     .bind(i64::from(limit) + 1)
+    .bind(ws)
     .fetch_all(pool)
     .await?;
     Ok(Page::from_rows(rows, limit, |c| Cursor {
@@ -122,7 +126,7 @@ pub async fn list(
     }))
 }
 
-pub async fn get(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<ChangeDetail>> {
+pub async fn get(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result<Option<ChangeDetail>> {
     sqlx::query_as(
         "SELECT c.id, c.watch_id, w.name AS watch_name, w.url AS watch_url, c.created_at, \
              c.from_snapshot_id, c.to_snapshot_id, \
@@ -139,30 +143,58 @@ pub async fn get(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<ChangeDetail>> 
          JOIN watches w ON w.id = c.watch_id \
          JOIN snapshots fs ON fs.id = c.from_snapshot_id \
          JOIN snapshots ts ON ts.id = c.to_snapshot_id \
-         WHERE c.id = $1",
+         WHERE c.id = $1 AND w.workspace_id = $2",
     )
     .bind(id)
+    .bind(ws)
     .fetch_optional(pool)
     .await
 }
 
-/// Mark reviewed. Idempotent: an already-reviewed change keeps its original
-/// `reviewed_at`. Returns false if the change does not exist.
-pub async fn mark_reviewed(pool: &PgPool, id: Uuid) -> sqlx::Result<bool> {
-    let result =
-        sqlx::query("UPDATE changes SET reviewed_at = COALESCE(reviewed_at, now()) WHERE id = $1")
-            .bind(id)
-            .execute(pool)
-            .await?;
+/// Mark reviewed by `user` (none when auth is off). Idempotent: an
+/// already-reviewed change keeps its original `reviewed_at` and reviewer.
+/// Returns false if the change does not exist in the workspace.
+pub async fn mark_reviewed(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    id: Uuid,
+    user: Option<Uuid>,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE changes c SET reviewed_by = CASE WHEN c.reviewed_at IS NULL \
+                 THEN $3 ELSE c.reviewed_by END, \
+             reviewed_at = COALESCE(c.reviewed_at, now()) \
+         FROM watches w WHERE c.id = $1 AND w.id = c.watch_id AND w.workspace_id = $2",
+    )
+    .bind(id)
+    .bind(ws)
+    .bind(user)
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected() > 0)
 }
 
 /// Clear review state. Idempotent. Returns false if the change does not exist.
-pub async fn clear_reviewed(pool: &PgPool, id: Uuid) -> sqlx::Result<bool> {
-    let result =
-        sqlx::query("UPDATE changes SET reviewed_at = NULL, reviewed_by = NULL WHERE id = $1")
-            .bind(id)
-            .execute(pool)
-            .await?;
+pub async fn clear_reviewed(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE changes c SET reviewed_at = NULL, reviewed_by = NULL \
+         FROM watches w WHERE c.id = $1 AND w.id = c.watch_id AND w.workspace_id = $2",
+    )
+    .bind(id)
+    .bind(ws)
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected() > 0)
+}
+
+/// Whether the change exists in the workspace.
+pub async fn exists(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM changes c JOIN watches w ON w.id = c.watch_id \
+         WHERE c.id = $1 AND w.workspace_id = $2)",
+    )
+    .bind(id)
+    .bind(ws)
+    .fetch_one(pool)
+    .await
 }

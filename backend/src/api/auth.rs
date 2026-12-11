@@ -1,0 +1,782 @@
+//! Sign-in, sessions, account, API tokens, members and workspaces.
+//!
+//! `/auth/session`, `/auth/setup` and `/auth/login` are public; everything
+//! else here goes through [`super::access::require`] like the rest of the API.
+
+use axum::Router;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, patch, post};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::AppState;
+use super::access::{self, Access, ClientIp, Via};
+use super::error::{ApiError, FieldErrors};
+use super::extract::{Json, Path};
+use crate::auth::{self, AuthMode, Role};
+use crate::db::WorkspaceId;
+use crate::db::auth::{self as store, ApiToken, Member, MemberError, NewSession, User, Workspace};
+
+const MAX_EMAIL_LEN: usize = 254;
+const MAX_NAME_LEN: usize = 200;
+const MAX_TOKEN_NAME_LEN: usize = 100;
+const MAX_TOKEN_DAYS: u32 = 3650;
+
+/// Routes anyone may call: they establish who the caller is.
+pub fn public() -> Router<AppState> {
+    Router::new()
+        .route("/auth/session", get(session))
+        .route("/auth/setup", post(setup))
+        .route("/auth/login", post(login))
+}
+
+/// Account, token and member routes. Each has an `access::POLICY` entry.
+pub fn protected() -> Router<AppState> {
+    Router::new()
+        .route("/auth/logout", post(logout))
+        .route("/me", get(me))
+        .route("/me/password", post(change_password))
+        .route("/me/sessions", get(sessions))
+        .route("/me/sessions/{id}", delete(end_session))
+        .route("/me/workspace", post(switch_workspace))
+        .route("/workspaces", post(create_workspace))
+        .route("/tokens", get(list_tokens).post(create_token))
+        .route("/tokens/{id}", delete(revoke_token))
+        .route("/members", get(list_members).post(add_member))
+        .route("/members/{id}", patch(update_member).delete(remove_member))
+}
+
+/// `GET /auth/session` and the body of setup, login and workspace switch.
+#[derive(Serialize)]
+pub struct SessionState {
+    authenticated: bool,
+    auth_mode: AuthMode,
+    /// No account exists yet: the UI should show first-run setup.
+    setup_required: bool,
+    user: Option<User>,
+    workspace: Option<WorkspaceRef>,
+    role: Option<Role>,
+    /// Echo this in `X-CSRF-Token` on POST, PUT, PATCH and DELETE.
+    csrf_token: Option<String>,
+}
+
+#[derive(Serialize)]
+struct WorkspaceRef {
+    id: WorkspaceId,
+    name: String,
+}
+
+impl SessionState {
+    fn signed_out(mode: AuthMode, setup_required: bool) -> Self {
+        Self {
+            authenticated: false,
+            auth_mode: mode,
+            setup_required,
+            user: None,
+            workspace: None,
+            role: None,
+            csrf_token: None,
+        }
+    }
+}
+
+async fn workspace_ref(state: &AppState, id: WorkspaceId) -> Result<WorkspaceRef, ApiError> {
+    Ok(WorkspaceRef {
+        id,
+        name: store::workspace_name(&state.pool, id).await?,
+    })
+}
+
+pub async fn session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<SessionState>, ApiError> {
+    if state.auth.mode == AuthMode::None {
+        return Ok(Json(SessionState {
+            authenticated: true,
+            auth_mode: AuthMode::None,
+            setup_required: false,
+            user: None,
+            workspace: Some(workspace_ref(&state, WorkspaceId::DEFAULT).await?),
+            role: Some(Role::Owner),
+            csrf_token: None,
+        }));
+    }
+    let principal = match access::session_cookie(&headers) {
+        Some(secret) => store::session(&state.pool, &auth::sha256(secret)).await?,
+        None => None,
+    };
+    let Some(p) = principal else {
+        let setup_required = store::user_count(&state.pool).await? == 0;
+        return Ok(Json(SessionState::signed_out(
+            state.auth.mode,
+            setup_required,
+        )));
+    };
+    Ok(Json(SessionState {
+        authenticated: true,
+        auth_mode: state.auth.mode,
+        setup_required: false,
+        user: store::user(&state.pool, p.user_id).await?,
+        workspace: Some(workspace_ref(&state, p.workspace_id).await?),
+        role: Some(p.role),
+        csrf_token: p.csrf_token,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupBody {
+    email: String,
+    password: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    workspace_name: Option<String>,
+}
+
+/// Create the first account. Only works while no user exists.
+pub async fn setup(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    headers: HeaderMap,
+    Json(body): Json<SetupBody>,
+) -> Result<Response, ApiError> {
+    password_mode(&state)?;
+    let mut errors = FieldErrors::default();
+    let email = errors.check("email", validate_email(&body.email));
+    errors.check("password", auth::validate_password(&body.password));
+    let display_name = errors.check("display_name", display_name(body.display_name.as_deref()));
+    let workspace_name = match body.workspace_name.as_deref() {
+        None => None,
+        Some(n) => errors.check("workspace_name", validate_name(n)),
+    };
+    errors.into_result()?;
+    let email = email.unwrap_or_default();
+    // Cheap check first, so a finished setup does not cost a hash.
+    if store::user_count(&state.pool).await? > 0 {
+        return Err(setup_complete());
+    }
+    let hash = auth::hash_password(&body.password).await;
+    let user = store::setup(
+        &state.pool,
+        &email,
+        &display_name.unwrap_or_default(),
+        &hash,
+        workspace_name.as_deref(),
+    )
+    .await?
+    .ok_or_else(setup_complete)?;
+    tracing::info!(user_id = %user.id, ip = ?ip, "first-run setup created the owner account");
+    start_session(
+        &state,
+        user,
+        WorkspaceId::DEFAULT,
+        Role::Owner,
+        ip,
+        &headers,
+    )
+    .await
+}
+
+fn setup_complete() -> ApiError {
+    ApiError::conflict(
+        "setup_complete",
+        "setup has already been completed; sign in",
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginBody {
+    email: String,
+    password: String,
+}
+
+// Hand-written so a password can never reach a log line.
+impl std::fmt::Debug for LoginBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginBody").finish_non_exhaustive()
+    }
+}
+
+/// Sign in. Unknown emails, wrong passwords and disabled accounts all get
+/// the same answer in about the same time. Failures are counted per email
+/// and per IP; too many lock both for `LOOKOUT_LOGIN_LOCKOUT_MINUTES`.
+pub async fn login(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    headers: HeaderMap,
+    Json(body): Json<LoginBody>,
+) -> Result<Response, ApiError> {
+    password_mode(&state)?;
+    let email_key = auth::email_key(&body.email);
+    let ip_key = ip.map(|ip| format!("ip:{ip}"));
+    let keys: Vec<&str> = [Some(email_key.as_str()), ip_key.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    if store::is_locked(&state.pool, &keys).await? {
+        tracing::warn!(ip = ?ip, outcome = "locked", "login");
+        return Err(too_many_attempts());
+    }
+    let email = body.email.trim();
+    let credentials =
+        match email.len() <= MAX_EMAIL_LEN && body.password.len() <= auth::MAX_PASSWORD_LEN {
+            true => store::credentials_by_email(&state.pool, email).await?,
+            false => None,
+        };
+    let valid = auth::verify_password(
+        &body.password,
+        credentials.as_ref().map(|c| c.password_hash.as_str()),
+    )
+    .await;
+    let user = credentials.filter(|c| valid && !c.disabled);
+    let Some(user) = user else {
+        let cfg = &state.auth;
+        let mut locked =
+            store::record_failure(&state.pool, &email_key, cfg.login_max_attempts, cfg.lockout)
+                .await?;
+        if locked {
+            store::lock(&state.pool, &email_key, cfg.lockout).await?;
+        }
+        if let Some(key) = &ip_key
+            && store::record_failure(&state.pool, key, cfg.ip_max_attempts(), cfg.lockout).await?
+        {
+            store::lock(&state.pool, key, cfg.lockout).await?;
+            locked = true;
+        }
+        tracing::warn!(ip = ?ip, outcome = if locked { "lockout" } else { "failed" }, "login");
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid_credentials",
+            "email or password is incorrect",
+        ));
+    };
+    store::clear_failures(&state.pool, &email_key).await?;
+    let Some(first) = store::workspaces(&state.pool, user.id)
+        .await?
+        .into_iter()
+        .next()
+    else {
+        tracing::warn!(user_id = %user.id, ip = ?ip, outcome = "no_workspace", "login");
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "no_workspace",
+            "this account is not a member of any workspace; ask an owner to add you",
+        ));
+    };
+    // Rotate: any session the browser already had ends here.
+    if let Some(old) = access::session_cookie(&headers) {
+        store::delete_session_by_hash(&state.pool, &auth::sha256(old)).await?;
+    }
+    store::delete_expired_sessions(&state.pool).await?;
+    let user = store::user(&state.pool, user.id)
+        .await?
+        .ok_or_else(ApiError::internal)?;
+    tracing::info!(user_id = %user.id, ip = ?ip, outcome = "success", "login");
+    start_session(&state, user, first.id, first.role, ip, &headers).await
+}
+
+fn too_many_attempts() -> ApiError {
+    ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too_many_attempts",
+        "too many failed sign-in attempts; try again later",
+    )
+}
+
+fn password_mode(state: &AppState) -> Result<(), ApiError> {
+    match state.auth.mode {
+        AuthMode::Password => Ok(()),
+        AuthMode::None => Err(ApiError::bad_request(
+            "auth_disabled",
+            "sign-in is off because LOOKOUT_AUTH_MODE=none",
+        )),
+    }
+}
+
+async fn start_session(
+    state: &AppState,
+    user: User,
+    ws: WorkspaceId,
+    role: Role,
+    ip: Option<std::net::IpAddr>,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
+    let secret = auth::random_secret();
+    let csrf = auth::random_secret();
+    let ip = ip.map(|ip| ip.to_string());
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(|ua| ua.chars().take(300).collect::<String>());
+    store::create_session(
+        &state.pool,
+        &NewSession {
+            token_hash: &auth::sha256(&secret),
+            user_id: user.id,
+            workspace: ws,
+            csrf_token: &csrf,
+            ip: ip.as_deref(),
+            user_agent: user_agent.as_deref(),
+            ttl: state.auth.session_ttl,
+        },
+    )
+    .await?;
+    let body = SessionState {
+        authenticated: true,
+        auth_mode: state.auth.mode,
+        setup_required: false,
+        user: Some(user),
+        workspace: Some(workspace_ref(state, ws).await?),
+        role: Some(role),
+        csrf_token: Some(csrf),
+    };
+    let cookie = access::session_set_cookie(state, Some(&secret));
+    Ok(([(header::SET_COOKIE, cookie)], Json(body)).into_response())
+}
+
+pub async fn logout(State(state): State<AppState>, access: Access) -> Result<Response, ApiError> {
+    if let Via::Session(id) = access.via {
+        store::delete_session(&state.pool, id).await?;
+    }
+    let cookie = access::session_set_cookie(&state, None);
+    Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response())
+}
+
+// --- Account -------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct Me {
+    auth_mode: AuthMode,
+    user: Option<User>,
+    workspace: WorkspaceRef,
+    role: Role,
+    /// Every workspace the user belongs to, for the switcher.
+    workspaces: Vec<Workspace>,
+}
+
+pub async fn me(State(state): State<AppState>, access: Access) -> Result<Json<Me>, ApiError> {
+    let (user, workspaces) = match access.user_id {
+        Some(id) => (
+            store::user(&state.pool, id).await?,
+            store::workspaces(&state.pool, id).await?,
+        ),
+        None => (None, Vec::new()),
+    };
+    Ok(Json(Me {
+        auth_mode: state.auth.mode,
+        user,
+        workspace: workspace_ref(&state, access.workspace).await?,
+        role: access.role,
+        workspaces,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordBody {
+    current_password: String,
+    new_password: String,
+}
+
+/// Change your own password. Your other sessions end.
+pub async fn change_password(
+    State(state): State<AppState>,
+    access: Access,
+    Json(body): Json<PasswordBody>,
+) -> Result<StatusCode, ApiError> {
+    let user_id = access.user()?;
+    let mut errors = FieldErrors::default();
+    errors.check("new_password", auth::validate_password(&body.new_password));
+    let hash = store::password_hash(&state.pool, user_id).await?;
+    if !auth::verify_password(&body.current_password, hash.as_deref()).await {
+        errors.add("current_password", "is incorrect");
+    }
+    errors.into_result()?;
+    let new_hash = auth::hash_password(&body.new_password).await;
+    let keep = match access.via {
+        Via::Session(id) => Some(id),
+        _ => None,
+    };
+    store::set_password(&state.pool, user_id, &new_hash, keep).await?;
+    tracing::info!(user_id = %user_id, "password changed");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize)]
+pub struct SessionItem {
+    #[serde(flatten)]
+    session: store::SessionInfo,
+    current: bool,
+}
+
+#[derive(Serialize)]
+pub struct SessionList {
+    items: Vec<SessionItem>,
+}
+
+pub async fn sessions(
+    State(state): State<AppState>,
+    access: Access,
+) -> Result<Json<SessionList>, ApiError> {
+    let items = store::list_sessions(&state.pool, access.user()?)
+        .await?
+        .into_iter()
+        .map(|session| SessionItem {
+            current: access.via == Via::Session(session.id),
+            session,
+        })
+        .collect();
+    Ok(Json(SessionList { items }))
+}
+
+pub async fn end_session(
+    State(state): State<AppState>,
+    access: Access,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    if store::delete_user_session(&state.pool, access.user()?, id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found("session"))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwitchBody {
+    workspace_id: Uuid,
+}
+
+/// Point this session at another of the user's workspaces.
+pub async fn switch_workspace(
+    State(state): State<AppState>,
+    access: Access,
+    headers: HeaderMap,
+    Json(body): Json<SwitchBody>,
+) -> Result<Json<SessionState>, ApiError> {
+    let user_id = access.user()?;
+    let Via::Session(session_id) = access.via else {
+        return Err(ApiError::bad_request(
+            "not_a_session",
+            "API tokens belong to one workspace and cannot switch",
+        ));
+    };
+    let ws = WorkspaceId(body.workspace_id);
+    if !store::switch_workspace(&state.pool, session_id, user_id, ws).await? {
+        return Err(ApiError::not_found("workspace"));
+    }
+    session(State(state), headers).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceBody {
+    name: String,
+}
+
+/// Create a workspace owned by the caller.
+pub async fn create_workspace(
+    State(state): State<AppState>,
+    access: Access,
+    Json(body): Json<WorkspaceBody>,
+) -> Result<(StatusCode, Json<Workspace>), ApiError> {
+    let user_id = access.user()?;
+    let mut errors = FieldErrors::default();
+    let name = errors.check("name", validate_name(&body.name));
+    errors.into_result()?;
+    let ws = store::create_workspace(&state.pool, user_id, &name.unwrap_or_default()).await?;
+    tracing::info!(user_id = %user_id, workspace_id = %ws.id, "workspace created");
+    Ok((StatusCode::CREATED, Json(ws)))
+}
+
+// --- API tokens ----------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct TokenList {
+    items: Vec<ApiToken>,
+}
+
+/// Your tokens in the current workspace.
+pub async fn list_tokens(
+    State(state): State<AppState>,
+    access: Access,
+) -> Result<Json<TokenList>, ApiError> {
+    let items = store::list_tokens(&state.pool, access.workspace, access.user()?).await?;
+    Ok(Json(TokenList { items }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TokenBody {
+    name: String,
+    /// At most your own role; defaults to it.
+    #[serde(default)]
+    role: Option<Role>,
+    /// Omit for a token that does not expire.
+    #[serde(default)]
+    expires_in_days: Option<u32>,
+}
+
+#[derive(Serialize)]
+pub struct CreatedToken {
+    #[serde(flatten)]
+    token: ApiToken,
+    /// The full token. Shown only in this response; only its hash is kept.
+    secret: String,
+}
+
+pub async fn create_token(
+    State(state): State<AppState>,
+    access: Access,
+    Json(body): Json<TokenBody>,
+) -> Result<(StatusCode, Json<CreatedToken>), ApiError> {
+    let user_id = access.user()?;
+    let mut errors = FieldErrors::default();
+    let name = body.name.trim();
+    if name.is_empty() || name.chars().count() > MAX_TOKEN_NAME_LEN {
+        errors.add(
+            "name",
+            format!("must be 1 to {MAX_TOKEN_NAME_LEN} characters"),
+        );
+    }
+    let role = body.role.unwrap_or(access.role);
+    if role > access.role {
+        errors.add("role", "cannot be higher than your own role");
+    }
+    if let Some(days) = body.expires_in_days
+        && !(1..=MAX_TOKEN_DAYS).contains(&days)
+    {
+        errors.add(
+            "expires_in_days",
+            format!("must be between 1 and {MAX_TOKEN_DAYS}"),
+        );
+    }
+    errors.into_result()?;
+    let new = auth::new_token();
+    let token = store::create_token(
+        &state.pool,
+        access.workspace,
+        &store::NewApiToken {
+            user_id,
+            name,
+            prefix: &new.prefix,
+            hash: &new.hash,
+            role,
+            expires_at: body
+                .expires_in_days
+                .map(|d| Utc::now() + chrono::Duration::days(i64::from(d))),
+        },
+    )
+    .await?;
+    tracing::info!(user_id = %user_id, token_id = %token.id, "api token created");
+    Ok((
+        StatusCode::CREATED,
+        Json(CreatedToken {
+            token,
+            secret: new.secret,
+        }),
+    ))
+}
+
+pub async fn revoke_token(
+    State(state): State<AppState>,
+    access: Access,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    let user_id = access.user()?;
+    if store::revoke_token(&state.pool, access.workspace, user_id, id).await? {
+        tracing::info!(user_id = %user_id, token_id = %id, "api token revoked");
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found("token"))
+    }
+}
+
+// --- Members -------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct MemberList {
+    items: Vec<Member>,
+}
+
+pub async fn list_members(
+    State(state): State<AppState>,
+    ws: WorkspaceId,
+) -> Result<Json<MemberList>, ApiError> {
+    let items = store::list_members(&state.pool, ws).await?;
+    Ok(Json(MemberList { items }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddMemberBody {
+    email: String,
+    role: Role,
+    #[serde(default)]
+    display_name: Option<String>,
+    /// Initial password, required when the email has no account yet.
+    #[serde(default)]
+    password: Option<String>,
+}
+
+/// Add someone to the workspace. A new email gets an account with the
+/// given initial password, which they should change after signing in.
+pub async fn add_member(
+    State(state): State<AppState>,
+    access: Access,
+    Json(body): Json<AddMemberBody>,
+) -> Result<(StatusCode, Json<Member>), ApiError> {
+    let mut errors = FieldErrors::default();
+    let email = errors.check("email", validate_email(&body.email));
+    let display_name = errors.check("display_name", display_name(body.display_name.as_deref()));
+    if let Some(p) = &body.password {
+        errors.check("password", auth::validate_password(p));
+    }
+    errors.into_result()?;
+    let hash = match &body.password {
+        Some(p) => Some(auth::hash_password(p).await),
+        None => None,
+    };
+    let member = store::add_member(
+        &state.pool,
+        access.workspace,
+        &email.unwrap_or_default(),
+        &display_name.unwrap_or_default(),
+        hash.as_deref(),
+        body.role,
+    )
+    .await?
+    .map_err(member_error)?;
+    tracing::info!(
+        actor_id = ?access.user_id,
+        user_id = %member.user_id,
+        workspace_id = %access.workspace,
+        role = member.role.as_str(),
+        "member added"
+    );
+    Ok((StatusCode::CREATED, Json(member)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleBody {
+    role: Role,
+}
+
+pub async fn update_member(
+    State(state): State<AppState>,
+    access: Access,
+    Path(user_id): Path<Uuid>,
+    Json(body): Json<RoleBody>,
+) -> Result<Json<Member>, ApiError> {
+    let member = store::set_member_role(&state.pool, access.workspace, user_id, body.role)
+        .await?
+        .map_err(member_error)?;
+    tracing::info!(
+        actor_id = ?access.user_id,
+        user_id = %user_id,
+        workspace_id = %access.workspace,
+        role = body.role.as_str(),
+        "member role changed"
+    );
+    Ok(Json(member))
+}
+
+pub async fn remove_member(
+    State(state): State<AppState>,
+    access: Access,
+    Path(user_id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    store::remove_member(&state.pool, access.workspace, user_id)
+        .await?
+        .map_err(member_error)?;
+    tracing::info!(
+        actor_id = ?access.user_id,
+        user_id = %user_id,
+        workspace_id = %access.workspace,
+        "member removed"
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn member_error(e: MemberError) -> ApiError {
+    match e {
+        MemberError::NotFound => ApiError::not_found("member"),
+        MemberError::AlreadyMember => {
+            ApiError::conflict("already_member", "that person is already a member")
+        }
+        MemberError::LastOwner => ApiError::conflict(
+            "last_owner",
+            "a workspace needs at least one owner; make someone else owner first",
+        ),
+        MemberError::PasswordRequired => {
+            let mut errors = FieldErrors::default();
+            errors.add("password", "is required for a new account");
+            errors.into_result().unwrap_err()
+        }
+    }
+}
+
+// --- Validation ----------------------------------------------------------------
+
+fn validate_email(raw: &str) -> Result<String, String> {
+    let email = raw.trim();
+    let valid = email.len() <= MAX_EMAIL_LEN
+        && !email.chars().any(|c| c.is_whitespace() || c.is_control())
+        && email
+            .split_once('@')
+            .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'));
+    if valid {
+        Ok(email.to_owned())
+    } else {
+        Err("must be an email address".into())
+    }
+}
+
+fn validate_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME_LEN {
+        return Err(format!("must be 1 to {MAX_NAME_LEN} characters"));
+    }
+    Ok(name.to_owned())
+}
+
+fn display_name(raw: Option<&str>) -> Result<String, String> {
+    match raw.map(str::trim) {
+        None | Some("") => Ok(String::new()),
+        Some(n) => validate_name(n),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn email_rules() {
+        assert_eq!(validate_email(" a@b.co ").unwrap(), "a@b.co");
+        for bad in [
+            "",
+            "a",
+            "a@b",
+            "@b.co",
+            "a b@c.co",
+            &format!("{}@b.co", "a".repeat(260)),
+        ] {
+            assert!(validate_email(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn login_body_debug_hides_password() {
+        let body: LoginBody =
+            serde_json::from_str(r#"{"email":"a@b.co","password":"hunter2-secret"}"#).unwrap();
+        assert!(!format!("{body:?}").contains("hunter2"));
+    }
+}

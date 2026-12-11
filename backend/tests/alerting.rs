@@ -17,7 +17,7 @@ use lookout::alert::{Alerting, ChangeEvent};
 use lookout::api::preview::Previewer;
 use lookout::api::{AppState, router};
 use lookout::config::{AnalysisConfig, FetchConfig, default_user_agent};
-use lookout::db::{channels, deliveries};
+use lookout::db::{WorkspaceId, channels, deliveries};
 use lookout::fetch::Fetcher;
 use lookout::fetch::retry::RetryPolicy;
 use lookout::net::SsrfPolicy;
@@ -33,7 +33,7 @@ const SECRET: &str = "whsec_test_0123456789abcdef";
 
 async fn insert_watch(pool: &PgPool, url: &str) -> Uuid {
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO watches (id, name, url, interval_secs) VALUES ($1, 'Home', $2, 60)")
+    sqlx::query("INSERT INTO watches (workspace_id, id, name, url, interval_secs) VALUES ('00000000-0000-0000-0000-000000000001', $1, 'Home', $2, 60)")
         .bind(id)
         .bind(url)
         .execute(pool)
@@ -47,8 +47,8 @@ async fn insert_watch(pool: &PgPool, url: &str) -> Uuid {
 async fn insert_channel(pool: &PgPool, url: &str, min_severity: &str, enabled: bool) -> Uuid {
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO alert_channels (id, kind, name, config, secret_ciphertext, min_severity, enabled) \
-         VALUES ($1, 'webhook', 'hook', $2, $3, $4, $5)",
+        "INSERT INTO alert_channels (workspace_id, id, kind, name, config, secret_ciphertext, min_severity, enabled) \
+         VALUES ('00000000-0000-0000-0000-000000000001', $1, 'webhook', 'hook', $2, $3, $4, $5)",
     )
     .bind(id)
     .bind(json!({ "url": url }))
@@ -172,9 +172,9 @@ async fn migration_constraints_and_cascades() {
     map(&db.pool, watch, channel).await;
 
     for bad in [
-        "INSERT INTO alert_channels (id, kind, name) VALUES (gen_random_uuid(), 'sms', 'x')",
-        "INSERT INTO alert_channels (id, kind, name, min_severity) VALUES (gen_random_uuid(), 'webhook', 'x', 'urgent')",
-        "INSERT INTO alert_channels (id, kind, name, config) VALUES (gen_random_uuid(), 'webhook', 'x', '[]')",
+        "INSERT INTO alert_channels (workspace_id, id, kind, name) VALUES ('00000000-0000-0000-0000-000000000001', gen_random_uuid(), 'sms', 'x')",
+        "INSERT INTO alert_channels (workspace_id, id, kind, name, min_severity) VALUES ('00000000-0000-0000-0000-000000000001', gen_random_uuid(), 'webhook', 'x', 'urgent')",
+        "INSERT INTO alert_channels (workspace_id, id, kind, name, config) VALUES ('00000000-0000-0000-0000-000000000001', gen_random_uuid(), 'webhook', 'x', '[]')",
     ] {
         assert!(sqlx::query(bad).execute(&db.pool).await.is_err(), "{bad}");
     }
@@ -190,7 +190,9 @@ async fn migration_constraints_and_cascades() {
     record_change(&db.pool, watch, "none").await;
     assert_eq!(rows(&db.pool).await.len(), 1);
     // Deleting the channel removes its mapping and unsent deliveries.
-    channels::delete(&db.pool, channel).await.unwrap();
+    channels::delete(&db.pool, WorkspaceId::DEFAULT, channel)
+        .await
+        .unwrap();
     assert!(rows(&db.pool).await.is_empty());
     let mappings: i64 = sqlx::query_scalar("SELECT count(*) FROM watch_channels")
         .fetch_one(&db.pool)
@@ -608,6 +610,7 @@ fn app(pool: PgPool, ssrf: SsrfPolicy) -> Router {
             max_page_size: 200,
             previewer: Previewer::new(fetcher(), AnalysisConfig::default()),
             alerting: alerting(ssrf),
+            auth: support::open_auth(),
         },
         Vec::new(),
     )
@@ -789,6 +792,7 @@ async fn secret_endpoints_need_the_key() {
                 default_user_agent(),
             )
             .unwrap(),
+            auth: support::open_auth(),
         },
         Vec::new(),
     );

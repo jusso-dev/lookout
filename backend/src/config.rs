@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use axum::http::HeaderValue;
 
+use crate::auth::{AuthConfig, AuthMode};
 use crate::crypto::{Keyring, SecretKey};
 use crate::html::HtmlLimits;
 use crate::net::ssrf::{AllowEntry, SsrfPolicy};
@@ -52,6 +53,12 @@ pub enum ConfigError {
          set LOOKOUT_SECRET_KEY (or LOOKOUT_SECRET_KEY_FILE) and restart"
     )]
     SecretKey { problem: &'static str },
+    #[error(
+        "refusing to start: LOOKOUT_AUTH_MODE=none lets anyone who can reach Lookout change it, \
+         and {reason}. Use LOOKOUT_AUTH_MODE=password, or if this instance is only reachable \
+         from a trusted network set LOOKOUT_ALLOW_INSECURE=true"
+    )]
+    InsecureAuth { reason: &'static str },
 }
 
 /// Source of raw environment values. Lets tests use a map instead of the
@@ -121,6 +128,10 @@ pub struct Config {
     /// features that need it report that it is missing.
     pub secret_keys: Option<Keyring>,
     pub alerts: AlertConfig,
+    pub auth: AuthConfig,
+    /// `LOOKOUT_ALLOW_INSECURE`: accept `LOOKOUT_AUTH_MODE=none` on a
+    /// public bind address or in production.
+    pub allow_insecure: bool,
 }
 
 /// Limits and settings for filtering pages and evaluating signals.
@@ -260,6 +271,12 @@ impl Config {
                 max_attempts: r.bounded("LOOKOUT_ALERT_MAX_ATTEMPTS", 6, 1, 20)?,
                 timeout: secs(r.bounded("LOOKOUT_ALERT_TIMEOUT_SECS", 10, 1, 60)?),
             },
+            auth: AuthConfig::default(),
+            allow_insecure: r.parse("LOOKOUT_ALLOW_INSECURE", false)?,
+        };
+        let config = Config {
+            auth: auth_config(&r, &config.alerts.public_url)?,
+            ..config
         };
         let config = match r.raw("LOOKOUT_PHRASES_FILE") {
             None => config,
@@ -274,8 +291,28 @@ impl Config {
                 config
             }
         };
+        config.check_auth()?;
         config.check_production()?;
         Ok(config)
+    }
+
+    /// `none` is for a trusted network only: refuse it on a public bind
+    /// address or in production unless explicitly acknowledged.
+    fn check_auth(&self) -> Result<(), ConfigError> {
+        if self.auth.mode != AuthMode::None || self.allow_insecure {
+            return Ok(());
+        }
+        if self.env == Environment::Production {
+            return Err(ConfigError::InsecureAuth {
+                reason: "LOOKOUT_ENV=production",
+            });
+        }
+        if !self.bind.ip().is_loopback() {
+            return Err(ConfigError::InsecureAuth {
+                reason: "LOOKOUT_BIND is not a loopback address",
+            });
+        }
+        Ok(())
     }
 
     /// Refuse example credentials and a missing or placeholder secret key
@@ -353,6 +390,28 @@ fn parse_origins(value: &str) -> Result<Vec<HeaderValue>, String> {
             HeaderValue::from_str(origin).map_err(|e| format!("{origin:?}: {e}"))
         })
         .collect()
+}
+
+/// `LOOKOUT_AUTH_MODE` and the session and sign-in settings. Cookies are
+/// `Secure` by default when the public URL is https.
+fn auth_config<E: Env>(
+    r: &Reader<'_, E>,
+    public_url: &url::Url,
+) -> Result<AuthConfig, ConfigError> {
+    let defaults = AuthConfig::default();
+    Ok(AuthConfig {
+        mode: r.parse_with("LOOKOUT_AUTH_MODE", defaults.mode, |v| match v {
+            "password" => Ok(AuthMode::Password),
+            "none" => Ok(AuthMode::None),
+            "oidc" => Err("oidc is not supported yet; use password or none".into()),
+            _ => Err("expected password or none".into()),
+        })?,
+        session_ttl: secs(3600 * r.bounded("LOOKOUT_SESSION_TTL_HOURS", 168, 1, 8760)?),
+        cookie_secure: r.parse("LOOKOUT_COOKIE_SECURE", public_url.scheme() == "https")?,
+        login_max_attempts: r.bounded("LOOKOUT_LOGIN_MAX_ATTEMPTS", 10, 1, 1000)?,
+        lockout: secs(60 * r.bounded("LOOKOUT_LOGIN_LOCKOUT_MINUTES", 15, 1, 1440)?),
+        trust_proxy: r.parse("LOOKOUT_TRUST_PROXY", false)?,
+    })
 }
 
 /// `LOOKOUT_SECRET_KEY` (required in production) and, during a rotation,
@@ -749,6 +808,66 @@ mod tests {
         for bad in ["ftp://x", "https://x/?a=b", "nope"] {
             assert!(Config::load(&env(&[DB, ("LOOKOUT_PUBLIC_URL", bad)])).is_err());
         }
+    }
+
+    #[test]
+    fn auth_settings_and_defaults() {
+        let c = Config::load(&env(&[DB])).unwrap();
+        assert_eq!(c.auth.mode, AuthMode::Password);
+        assert_eq!(c.auth.session_ttl, Duration::from_secs(168 * 3600));
+        assert_eq!(c.auth.login_max_attempts, 10);
+        assert_eq!(c.auth.lockout, Duration::from_secs(15 * 60));
+        assert!(!c.auth.cookie_secure, "http public URL");
+        assert!(!c.auth.trust_proxy);
+        let c = Config::load(&env(&[DB, ("LOOKOUT_PUBLIC_URL", "https://x.example")])).unwrap();
+        assert!(c.auth.cookie_secure, "https public URL");
+        let c = Config::load(&env(&[
+            DB,
+            ("LOOKOUT_PUBLIC_URL", "https://x.example"),
+            ("LOOKOUT_COOKIE_SECURE", "false"),
+            ("LOOKOUT_SESSION_TTL_HOURS", "1"),
+            ("LOOKOUT_LOGIN_MAX_ATTEMPTS", "3"),
+            ("LOOKOUT_LOGIN_LOCKOUT_MINUTES", "2"),
+        ]))
+        .unwrap();
+        assert!(!c.auth.cookie_secure);
+        assert_eq!(c.auth.session_ttl, Duration::from_secs(3600));
+        assert_eq!(c.auth.login_max_attempts, 3);
+        assert_eq!(c.auth.lockout, Duration::from_secs(120));
+        for (var, value) in [
+            ("LOOKOUT_AUTH_MODE", "oidc"),
+            ("LOOKOUT_AUTH_MODE", "off"),
+            ("LOOKOUT_LOGIN_MAX_ATTEMPTS", "0"),
+        ] {
+            let err = Config::load(&env(&[DB, (var, value)])).unwrap_err();
+            assert!(
+                matches!(&err, ConfigError::Invalid { var: v, .. } if v == var),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn auth_none_needs_loopback_or_acknowledgement() {
+        let none = ("LOOKOUT_AUTH_MODE", "none");
+        let loopback = ("LOOKOUT_BIND", "127.0.0.1:8080");
+        let ack = ("LOOKOUT_ALLOW_INSECURE", "true");
+        let err = Config::load(&env(&[DB, none])).unwrap_err();
+        assert!(matches!(err, ConfigError::InsecureAuth { .. }), "{err}");
+        assert!(err.to_string().contains("LOOKOUT_ALLOW_INSECURE=true"));
+        let c = Config::load(&env(&[DB, none, loopback])).unwrap();
+        assert_eq!(c.auth.mode, AuthMode::None);
+        Config::load(&env(&[DB, none, ack])).unwrap();
+
+        let prod = ("LOOKOUT_ENV", "production");
+        let err = Config::load(&env(&[prod, DB, KEY, none, loopback])).unwrap_err();
+        assert_eq!(
+            err,
+            ConfigError::InsecureAuth {
+                reason: "LOOKOUT_ENV=production"
+            }
+        );
+        Config::load(&env(&[prod, DB, KEY, none, ack])).unwrap();
     }
 
     #[test]

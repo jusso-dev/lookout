@@ -26,6 +26,12 @@ enum Command {
     Worker,
     /// Apply pending database migrations and exit. Safe to run repeatedly.
     Migrate,
+    /// Set a user's password from stdin, end their sessions and lift any
+    /// sign-in lockout. For when an owner is locked out.
+    ResetPassword {
+        #[arg(long)]
+        email: String,
+    },
     /// GET a URL and exit 0 on a 2xx response, 1 otherwise.
     Healthcheck {
         #[arg(long, default_value = healthcheck::DEFAULT_URL)]
@@ -84,6 +90,7 @@ async fn run(command: Command) -> Result<(), BoxError> {
             tracing::info!("migrations applied");
             Ok(())
         }
+        Command::ResetPassword { email } => reset_password(&config, &email).await,
         Command::Healthcheck { .. } => unreachable!("handled before config is loaded"),
     }
 }
@@ -112,14 +119,46 @@ async fn serve(config: Config) -> Result<(), BoxError> {
         max_page_size: config.api_max_page_size,
         previewer: api::preview::Previewer::new(preview_fetcher, config.analysis.clone()),
         alerting: Alerting::from_config(&config)?,
+        auth: config.auth.clone(),
     };
-    let app = api::router(state, config.cors_origins.clone());
+    warn_if_auth_off(&config);
+    tokio::task::spawn_blocking(lookout::auth::warm_up);
+    let app = api::router(state, config.cors_origins.clone())
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
     tracing::info!(bind = %config.bind, version = env!("CARGO_PKG_VERSION"), "api listening");
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
+}
+
+async fn reset_password(config: &Config, email: &str) -> Result<(), BoxError> {
+    let mut password = String::new();
+    std::io::stdin().read_line(&mut password)?;
+    let password = password.trim_end_matches(['\n', '\r']);
+    lookout::auth::validate_password(password).map_err(|e| format!("password {e}"))?;
+    let pool = connect(config, 2).await?;
+    let user = db::auth::credentials_by_email(&pool, email)
+        .await?
+        .ok_or_else(|| format!("no user with email {email}"))?;
+    let hash = lookout::auth::hash_password(password).await;
+    db::auth::set_password(&pool, user.id, &hash, None).await?;
+    db::auth::clear_failures(&pool, &lookout::auth::email_key(email)).await?;
+    tracing::info!(user_id = %user.id, "password reset from the command line");
+    Ok(())
+}
+
+fn warn_if_auth_off(config: &Config) {
+    if config.auth.mode == lookout::auth::AuthMode::None {
+        tracing::warn!(
+            bind = %config.bind,
+            allow_insecure = config.allow_insecure,
+            "AUTHENTICATION IS OFF (LOOKOUT_AUTH_MODE=none): anyone who can reach this \
+             instance can read and change everything. Only run it like this on localhost \
+             or a trusted network"
+        );
+    }
 }
 
 async fn run_worker(config: Config) -> Result<(), BoxError> {
