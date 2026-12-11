@@ -9,8 +9,8 @@
 //! batch its own short statement so checks are never blocked for long.
 //!
 //! Protection rules for successful snapshots:
-//! - the latest successful snapshot of a watch (the baseline the next check
-//!   compares against) is never pruned;
+//! - the latest successful snapshot of a watch (the version the next check
+//!   compares against) and its trusted baseline are never pruned;
 //! - a snapshot referenced by a remaining change is never pruned;
 //! - a change is only pruned once it is reviewed and its newer snapshot is
 //!   outside the policy, so unreviewed changes keep their evidence.
@@ -195,7 +195,7 @@ const EXPIRED: &str = "\
         JOIN watches w ON w.id = r.watch_id \
         CROSS JOIN LATERAL (SELECT COALESCE(w.retention_days, $1) AS days, \
                                    COALESCE(w.retention_snapshots, $2) AS keep) p \
-        WHERE r.rn > 1 \
+        WHERE r.rn > 1 AND w.baseline_snapshot_id IS DISTINCT FROM r.id \
           AND ((p.keep > 0 AND r.rn > p.keep) \
                OR (p.days > 0 AND r.fetched_at < now() - make_interval(days => p.days))))";
 

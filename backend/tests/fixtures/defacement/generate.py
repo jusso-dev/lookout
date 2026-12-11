@@ -201,6 +201,29 @@ defaced["club-data-uri-script"] = (
     page("Example Rovers FC", "<main><h1>Fixtures</h1>" + para(7) + '<script src="data:text/javascript;base64,ZG9jdW1lbnQud3JpdGUoJ2hhY2tlZCcp"></script></main>'),
 )
 
+# v0.2 rules: redirects and structure.
+defaced["uni-meta-refresh"] = (
+    page("Example University", "<main><h1>Study with us</h1>" + para(2) + "</main>"),
+    page("Example University", "<main><h1>Study with us</h1>" + para(2) + "</main>",
+         head_extra='<meta http-equiv="refresh" content="0; url=https://pills.spam.example/uni">\n'),
+)
+clean["blog-meta-refresh-same-site"] = (
+    page("Garden notes", "<main><h1>Moved</h1>" + para(5) + "</main>"),
+    page("Garden notes", "<main><h1>Moved</h1>" + para(5) + "</main>",
+         head_extra='<meta http-equiv="refresh" content="5; url=/2026/new-address">\n'),
+)
+clean["club-js-redirect-first-party"] = (
+    page("Example Rovers FC", "<main><h1>Fixtures</h1>" + para(7) + "</main>"
+         "<script>if (location.pathname === '/old') { location.href = '/fixtures'; }</script>"),
+    page("Example Rovers FC", "<main><h1>Fixtures</h1>" + para(7) + "</main>"
+         "<script>if (location.pathname === '/old') { location.href = 'https://shop.rovers.example/'; }</script>"),
+)
+clean["news-section-redesign"] = (
+    news("The Example Herald", HEADLINES),
+    news("The Example Herald", HEADLINES,
+         extra="<section class=\"newsletter\"><h2>Get the morning briefing</h2><form action=\"/subscribe\" method=\"post\"><label>Email <input type=\"email\" name=\"email\"></label><button>Subscribe</button></form></section>"),
+)
+
 SITES = {
     "council": "https://www.shireofexample.example/",
     "shop": "https://www.examplehomewares.example/",

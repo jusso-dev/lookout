@@ -31,6 +31,7 @@ pub const MAX_NAME_LEN: usize = 200;
 pub const MAX_SELECTORS: usize = 50;
 pub const MAX_SELECTOR_LEN: usize = 500;
 pub const MAX_TAGS_PER_WATCH: usize = 20;
+pub const MAX_ALLOWLIST: usize = 100;
 
 /// POST and PATCH body. Fields are raw JSON so a wrong type gets a per-field
 /// message instead of a generic parse error. An absent field is `None`; an
@@ -54,6 +55,14 @@ pub struct WatchBody {
     pub ignore_selectors: Option<Value>,
     #[serde(default, deserialize_with = "present")]
     pub severity_overrides: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub script_allowlist: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub ignore_robots: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub alert_min_severity: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub ai_enabled: Option<Value>,
     #[serde(default, deserialize_with = "present")]
     pub extract_mode: Option<Value>,
     #[serde(default, deserialize_with = "present")]
@@ -167,6 +176,10 @@ pub fn apply(
     ) {
         config.severity_overrides = sqlx::types::Json(v);
     }
+    set!(script_allowlist, validate_allowlist);
+    set!(ignore_robots, validate_bool);
+    set!(alert_min_severity, nullable validate_severity);
+    set!(ai_enabled, validate_bool);
     set!(extract_mode, validate_extract_mode);
     set!(json_path, nullable validate_json_path);
     set!(ignore_text, validate_ignore_text);
@@ -308,7 +321,48 @@ pub async fn update(
         rescheduled.then(|| first_run(&config, &state.data.default_tz, stored.last_checked_at));
     watches::write_config(&mut *tx, id, &config, next).await?;
     tx.commit().await?;
+    if config.script_allowlist != stored.config.script_allowlist {
+        // Until the audit log lands (Epic 6), allowlist edits go to the log.
+        tracing::info!(watch_id = %id, hosts = ?config.script_allowlist, "script allowlist changed");
+    }
     watches::get(&state.pool, id)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("watch"))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetBaseline {
+    snapshot_id: Uuid,
+}
+
+/// `PUT /watches/{id}/baseline`: trust a successful snapshot of this watch.
+pub async fn set_baseline(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<SetBaseline>,
+) -> Result<Json<Watch>, ApiError> {
+    match watches::set_baseline(&state.pool, id, body.snapshot_id).await? {
+        None => Err(ApiError::not_found("watch")),
+        Some(Ok(watch)) => {
+            tracing::info!(watch_id = %id, snapshot_id = %body.snapshot_id, "trusted baseline set");
+            Ok(Json(watch))
+        }
+        Some(Err(())) => {
+            let mut fields = FieldErrors::default();
+            fields.add("snapshot_id", "must be a successful snapshot of this watch");
+            Err(ApiError::validation(fields))
+        }
+    }
+}
+
+/// `DELETE /watches/{id}/baseline`: compare with the previous fetch only.
+pub async fn clear_baseline(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Watch>, ApiError> {
+    watches::clear_baseline(&state.pool, id)
         .await?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("watch"))
@@ -589,6 +643,45 @@ pub fn validate_selectors(value: &Value) -> Result<Vec<String>, String> {
         .collect()
 }
 
+pub fn validate_severity(value: &Value) -> Result<String, String> {
+    value
+        .as_str()
+        .and_then(Severity::parse)
+        .map(|s| s.as_str().to_owned())
+        .ok_or_else(|| "must be one of none, low, medium, high, critical".into())
+}
+
+/// Script hosts allowed for `new_script_src`: host names (their subdomains
+/// are allowed too), stored lowercase in IDNA (`xn--`) form, deduplicated.
+pub fn validate_allowlist(value: &Value) -> Result<Vec<String>, String> {
+    let items = value.as_array().ok_or("must be an array of host names")?;
+    if items.len() > MAX_ALLOWLIST {
+        return Err(format!("must have at most {MAX_ALLOWLIST} hosts"));
+    }
+    let mut hosts: Vec<String> = Vec::with_capacity(items.len());
+    for item in items {
+        let raw = item
+            .as_str()
+            .ok_or("must be an array of host names")?
+            .trim();
+        let host = match url::Host::parse(raw.trim_end_matches('.')) {
+            Ok(url::Host::Domain(d))
+                if !raw.is_empty()
+                    && raw.len() <= 253
+                    && d.contains('.')
+                    && !d.contains(['/', ':', '@', '*']) =>
+            {
+                d.to_ascii_lowercase()
+            }
+            _ => return Err(format!("\"{raw}\" is not a host name like cdn.example.com")),
+        };
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    Ok(hosts)
+}
+
 /// An object of rule id to severity. `none` turns a rule off.
 pub fn validate_overrides(value: &Value) -> Result<Overrides, String> {
     let map = value
@@ -797,6 +890,32 @@ mod tests {
         );
         assert!(validate_overrides(&json!({"title_changed": "urgent"})).is_err());
         assert!(validate_overrides(&json!({"title_changed": 3})).is_err());
+    }
+
+    #[test]
+    fn allowlist_rules() {
+        assert_eq!(
+            validate_allowlist(&json!([
+                " CDN.Example.com ",
+                "cdn.example.com",
+                "bücher.example"
+            ]))
+            .unwrap(),
+            vec!["cdn.example.com", "xn--bcher-kva.example"]
+        );
+        for bad in [
+            json!(["https://cdn.example.com/x"]),
+            json!(["*.example.com"]),
+            json!(["localhost"]),
+            json!(["10.0.0.1"]),
+            json!([""]),
+            json!("cdn.example.com"),
+            json!([1]),
+        ] {
+            assert!(validate_allowlist(&bad).is_err(), "{bad}");
+        }
+        let many: Vec<_> = (0..101).map(|i| format!("h{i}.example")).collect();
+        assert!(validate_allowlist(&json!(many)).is_err());
     }
 
     #[test]

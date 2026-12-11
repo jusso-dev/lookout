@@ -12,6 +12,13 @@ import "./styles/components.css";
 const rootEl = document.getElementById("root");
 if (!rootEl) throw new Error("Missing #root element");
 
+// The e2e build swaps the network for an in-browser mock API. The constant
+// is replaced at build time, so production bundles never include MSW.
+if (import.meta.env.MODE === "e2e") {
+  const { startMockApi } = await import("./mocks/browser");
+  await startMockApi();
+}
+
 // Config is read before first render; loadConfig never rejects.
 const config = await loadConfig();
 const router = createBrowserRouter(routes);

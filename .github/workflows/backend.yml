@@ -39,8 +39,16 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # Real SMTP server for the email notifier test (tests/mailpit.rs).
+      mailpit:
+        image: docker.io/axllent/mailpit:v1.35.0@sha256:e8e223dffcee725fc0e54371980e4c640a8994bcc38426a381f71988ef0749ec
+        ports:
+          - 1025:1025
+          - 8025:8025
     env:
       DATABASE_URL: postgres://lookout:ci-only-not-a-secret@localhost:5432/lookout
+      MAILPIT_SMTP: smtp://127.0.0.1:1025
+      MAILPIT_API: http://127.0.0.1:8025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -31,6 +31,12 @@ x-backend-env: &backend-env
   LOOKOUT_LOG_FORMAT: ${LOOKOUT_LOG_FORMAT:-json}
   # Encrypts alert channel secrets. Required when LOOKOUT_ENV=production.
   LOOKOUT_SECRET_KEY: ${LOOKOUT_SECRET_KEY:-}
+  # Optional AI analysis, off by default. See docs/ai.md for what is sent.
+  LOOKOUT_AI_PROVIDER: ${LOOKOUT_AI_PROVIDER:-none}
+  LOOKOUT_AI_BASE_URL: ${LOOKOUT_AI_BASE_URL:-}
+  LOOKOUT_AI_MODEL: ${LOOKOUT_AI_MODEL:-}
+  LOOKOUT_AI_API_KEY: ${LOOKOUT_AI_API_KEY:-}
+  LOOKOUT_AI_DAILY_CALL_BUDGET: ${LOOKOUT_AI_DAILY_CALL_BUDGET:-200}
   RUST_LOG: ${RUST_LOG:-info}
 
 services:
@@ -64,6 +70,8 @@ services:
       context: ./backend
     command: ["serve"]
     <<: *hardening
+    # Longer than LOOKOUT_SHUTDOWN_GRACE_SECS so requests can drain.
+    stop_grace_period: 30s
     environment:
       <<: *backend-env
       LOOKOUT_BIND: 0.0.0.0:8080
@@ -91,6 +99,9 @@ services:
     image: ${LOOKOUT_BACKEND_IMAGE:-ghcr.io/jusso-dev/lookout-backend}:${LOOKOUT_VERSION:-edge}
     command: ["worker"]
     <<: *hardening
+    # Longer than LOOKOUT_SHUTDOWN_GRACE_SECS so checks can finish and
+    # unfinished claims are released.
+    stop_grace_period: 30s
     environment:
       <<: *backend-env
     tmpfs:

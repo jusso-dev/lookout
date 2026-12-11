@@ -16,7 +16,7 @@ macro_rules! config_columns {
     () => {
         "w.name, w.url, w.interval_secs, w.enabled, \
     w.include_selectors, w.exclude_selectors, w.ignore_selectors, w.severity_overrides, \
-    w.extract_mode, w.json_path, w.ignore_text, w.ignore_regex, w.ignore_whitespace, \
+    w.script_allowlist, w.ignore_robots, w.alert_min_severity, w.ai_enabled, w.extract_mode, w.json_path, w.ignore_text, w.ignore_regex, w.ignore_whitespace, \
     w.ignore_case, w.trigger_rules, w.request, w.request_secret, w.schedule, \
     w.retention_days, w.retention_snapshots"
     };
@@ -28,7 +28,7 @@ macro_rules! columns {
         concat!(
             "w.id, ",
             config_columns!(),
-            ", w.last_checked_at, w.next_check_at, w.last_changed_at, \
+            ", w.baseline_snapshot_id, w.last_checked_at, w.next_check_at, w.last_changed_at, \
     w.consecutive_failures, w.last_error, w.created_at, w.updated_at, w.include_empty_checks, \
     w.include_empty_checks >= 3 AS selector_warning, \
     (SELECT count(*) FROM changes c WHERE c.watch_id = w.id AND c.reviewed_at IS NULL) \
@@ -53,6 +53,11 @@ pub struct WatchConfig {
     pub exclude_selectors: Vec<String>,
     pub ignore_selectors: Vec<String>,
     pub severity_overrides: Json<Overrides>,
+    pub script_allowlist: Vec<String>,
+    pub ignore_robots: bool,
+    /// Overrides each mapped channel's `min_severity` when set.
+    pub alert_min_severity: Option<String>,
+    pub ai_enabled: bool,
     pub extract_mode: String,
     pub json_path: Option<String>,
     pub ignore_text: Vec<String>,
@@ -79,6 +84,10 @@ impl Default for WatchConfig {
             exclude_selectors: Vec::new(),
             ignore_selectors: Vec::new(),
             severity_overrides: Json::default(),
+            script_allowlist: Vec::new(),
+            ignore_robots: false,
+            alert_min_severity: None,
+            ai_enabled: false,
             extract_mode: "html".into(),
             json_path: None,
             ignore_text: Vec::new(),
@@ -108,6 +117,8 @@ pub struct Watch {
     #[sqlx(flatten)]
     #[serde(flatten)]
     pub config: WatchConfig,
+    /// Trusted snapshot every change is also compared against.
+    pub baseline_snapshot_id: Option<Uuid>,
     pub last_checked_at: Option<DateTime<Utc>>,
     pub next_check_at: DateTime<Utc>,
     pub last_changed_at: Option<DateTime<Utc>>,
@@ -135,9 +146,10 @@ pub async fn create(
              include_selectors, exclude_selectors, ignore_selectors, severity_overrides, \
              extract_mode, json_path, ignore_text, ignore_regex, ignore_whitespace, ignore_case, \
              trigger_rules, request, request_secret, schedule, retention_days, \
-             retention_snapshots, next_check_at) \
+             retention_snapshots, next_check_at, script_allowlist, ignore_robots, \
+             alert_min_severity, ai_enabled) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
-             $18, $19, $20, $21, $22)",
+             $18, $19, $20, $21, $22, $23, $24, $25, $26)",
     )
     .bind(id)
     .bind(&c.name)
@@ -161,6 +173,10 @@ pub async fn create(
     .bind(c.retention_days)
     .bind(c.retention_snapshots)
     .bind(next_check_at)
+    .bind(&c.script_allowlist)
+    .bind(c.ignore_robots)
+    .bind(&c.alert_min_severity)
+    .bind(c.ai_enabled)
     .execute(db)
     .await?;
     Ok(())
@@ -248,6 +264,8 @@ pub async fn write_config(
              trigger_rules = $16, request = $17, request_secret = $18, schedule = $19, \
              retention_days = $20, retention_snapshots = $21, \
              next_check_at = COALESCE($22, next_check_at), \
+             script_allowlist = $23, ignore_robots = $24, alert_min_severity = $25, \
+             ai_enabled = $26, \
              include_empty_checks = CASE WHEN include_selectors = $6 \
                  THEN include_empty_checks ELSE 0 END, \
              updated_at = now() \
@@ -275,9 +293,56 @@ pub async fn write_config(
     .bind(c.retention_days)
     .bind(c.retention_snapshots)
     .bind(next_check_at)
+    .bind(&c.script_allowlist)
+    .bind(c.ignore_robots)
+    .bind(&c.alert_min_severity)
+    .bind(c.ai_enabled)
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// Set the trusted baseline to one of the watch's successful snapshots.
+/// `Ok(None)` if the watch does not exist; `Err(())` if the snapshot is not
+/// a successful snapshot of this watch.
+pub async fn set_baseline(
+    pool: &PgPool,
+    id: Uuid,
+    snapshot_id: Uuid,
+) -> sqlx::Result<Option<Result<Watch, ()>>> {
+    let mut tx = pool.begin().await?;
+    if get(&mut *tx, id).await?.is_none() {
+        return Ok(None);
+    }
+    let updated = sqlx::query(
+        "UPDATE watches SET baseline_snapshot_id = $2, updated_at = now() \
+         WHERE id = $1 AND EXISTS (SELECT 1 FROM snapshots s \
+             WHERE s.id = $2 AND s.watch_id = $1 AND s.error IS NULL)",
+    )
+    .bind(id)
+    .bind(snapshot_id)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Ok(Some(Err(())));
+    }
+    let watch = get(&mut *tx, id).await?.ok_or(sqlx::Error::RowNotFound)?;
+    tx.commit().await?;
+    Ok(Some(Ok(watch)))
+}
+
+/// Clear the trusted baseline. `None` if the watch does not exist.
+pub async fn clear_baseline(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<Watch>> {
+    let updated = sqlx::query(
+        "UPDATE watches SET baseline_snapshot_id = NULL, updated_at = now() WHERE id = $1",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Ok(None);
+    }
+    get(pool, id).await
 }
 
 /// A watch as exported: its configuration plus tag and channel names.
@@ -373,10 +438,18 @@ pub struct Claimed {
     pub id: Uuid,
     #[sqlx(flatten)]
     pub config: WatchConfig,
+    pub baseline_snapshot_id: Option<Uuid>,
     pub consecutive_failures: i32,
     pub include_empty_checks: i32,
+    /// Last edit to the watch. Validators are only sent once a check has
+    /// finished since then, so a filter change is never answered with
+    /// "not modified".
+    pub updated_at: DateTime<Utc>,
+    pub last_checked_at: Option<DateTime<Utc>>,
     /// Database time when the claim was made; the check's start time.
     pub claimed_at: DateTime<Utc>,
+    /// Seconds between becoming due and being claimed.
+    pub lag_secs: f64,
 }
 
 /// Claim up to `batch` due watches for `lease_secs`.
@@ -400,13 +473,25 @@ pub async fn claim_due(pool: &PgPool, batch: i64, lease_secs: i64) -> sqlx::Resu
              RETURNING w.*) \
          SELECT w.id, ",
         config_columns!(),
-        ", w.consecutive_failures, w.include_empty_checks, now() AS claimed_at \
+        ", w.baseline_snapshot_id, w.consecutive_failures, w.include_empty_checks, \
+             w.updated_at, w.last_checked_at, now() AS claimed_at, \
+             GREATEST(EXTRACT(EPOCH FROM now() - w.next_check_at), 0)::float8 AS lag_secs \
          FROM claimed w ORDER BY w.next_check_at"
     ))
     .bind(batch)
     .bind(lease_secs as f64)
     .fetch_all(pool)
     .await
+}
+
+/// Give back claims that will not finish (a worker shutting down), so the
+/// watches run again straight away instead of after the lease.
+pub async fn release(pool: &PgPool, ids: &[Uuid]) -> sqlx::Result<u64> {
+    let result = sqlx::query("UPDATE watches SET lease_until = NULL WHERE id = ANY($1)")
+        .bind(ids)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected())
 }
 
 /// How a check ended, for updating the watch row.

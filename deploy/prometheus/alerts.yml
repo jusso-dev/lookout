@@ -1,0 +1,33 @@
+# Example Prometheus alert rules for Lookout. See docs/metrics.md.
+groups:
+  - name: lookout
+    rules:
+      - alert: LookoutChecksFailing
+        expr: sum(rate(lookout_checks_total{outcome="error"}[15m])) / clamp_min(sum(rate(lookout_checks_total[15m])), 1e-9) > 0.5
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: More than half of Lookout's checks are failing.
+      - alert: LookoutQueueLagging
+        expr: histogram_quantile(0.9, sum by (le) (rate(lookout_queue_lag_seconds_bucket[10m]))) > 300
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: Watches are being checked more than 5 minutes late; add workers or raise LOOKOUT_WORKER_CONCURRENCY.
+      - alert: LookoutAlertsDead
+        expr: increase(lookout_alerts_total{result="dead"}[1h]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: Lookout gave up delivering an alert; see the delivery log.
+      - alert: LookoutOutboxBacklog
+        expr: lookout_outbox_depth > 100
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: More than 100 alerts are waiting to be sent.
+      - alert: LookoutNoChecks
+        expr: sum(rate(lookout_checks_total[30m])) == 0
+        for: 30m
+        labels: { severity: critical }
+        annotations:
+          summary: No checks have run for 30 minutes; is the worker up?

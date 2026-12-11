@@ -99,6 +99,7 @@ Settings live in `.env`, which compose reads automatically. The most common ones
 | `LOOKOUT_PUBLIC_URL` | `http://localhost:8080` | External URL, used in alert links |
 | `LOOKOUT_CORS_ORIGIN` | empty | Only when the UI is served from a different origin than the api |
 | `LOOKOUT_LOG_FORMAT` | `json` | `json` or `text` |
+| `LOOKOUT_AI_PROVIDER` | `none` | `none`, `openai-compatible` or `mock` (tests and demos). Optional AI summaries and verdicts; see [AI change analysis](ai.md) for the other `LOOKOUT_AI_*` variables and exactly what is sent |
 | `RUST_LOG` | `info` | Log filter for api and worker |
 | `LOOKOUT_VERSION` | `edge` | Image tag |
 
@@ -114,6 +115,48 @@ The web container renders `/config.json` and its nginx config from these at star
 | `NGINX_RESOLVER` | from `/etc/resolv.conf` | DNS server nginx uses to find the api |
 
 Invalid values stop the web container with a clear error in `docker compose logs web`.
+
+Operations settings added in v0.2 (set them on `api` and `worker`):
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `LOOKOUT_SHUTDOWN_GRACE_SECS` | `25` | On SIGTERM the api stops accepting connections and the worker stops claiming watches; open requests and running checks get this long to finish. Checks still running after it are cut short and their claims released, so they run again straight away rather than after the lease. The compose file gives both containers a `stop_grace_period` of 30s so Docker does not kill them first. |
+| `LOOKOUT_RATE_LIMIT_PER_MIN` | `600` | API requests per minute per client IP, and per bearer token when one is sent. Over the limit the api answers `429 rate_limited` with `Retry-After`. 0 turns it off. Health checks are never limited. |
+| `LOOKOUT_TRUSTED_PROXIES` | empty | CIDRs or addresses whose `X-Forwarded-For` is believed. Only entries appended by trusted proxies are used, so a client cannot spoof its address. Empty means the TCP peer is the client. |
+| `LOOKOUT_MAX_REQUEST_BYTES` | `65536` | Largest request body; bigger ones get `413 payload_too_large`. |
+| `LOOKOUT_HOST_MIN_GAP_MS` | `1000` | Minimum time between requests to one site (scheme, host and port), shared by all workers through the database. |
+| `LOOKOUT_RESPECT_ROBOTS` | `true` | Honour robots.txt. A watch with `ignore_robots: true` overrides it, for sites you run yourself. |
+| `LOOKOUT_METRICS_BIND`, `LOOKOUT_METRICS_TOKEN` | off | Prometheus endpoint on its own port; see [metrics.md](metrics.md). |
+
+Behind the bundled web container every API request reaches the api from
+nginx, so set `LOOKOUT_TRUSTED_PROXIES` to the compose `frontend` network's
+range (`docker network inspect` shows it; `172.16.0.0/12` covers Docker's
+defaults). Otherwise the rate limit is shared by all clients.
+
+### Being polite to watched sites
+
+Lookout identifies itself with the user agent
+`Lookout/<version> (+https://github.com/jusso-dev/lookout)`, which
+`LOOKOUT_USER_AGENT` overrides. robots.txt is matched on the product token,
+the part before the first `/` (`lookout` by default), falling back to the
+`*` group, following RFC 9309 (longest match wins; `*` and `$` work).
+
+robots.txt is fetched once per site and cached for a day. A missing file
+(4xx) allows everything. A file that cannot be read (5xx, timeout) also
+allows everything and is asked for again after an hour, so a monitor does
+not go quiet exactly when a site is failing. A URL that robots.txt
+disallows is recorded as a failed check, "disallowed by robots.txt"; set
+`ignore_robots` on the watch to monitor it anyway.
+
+Requests to one site are spaced at least `LOOKOUT_HOST_MIN_GAP_MS` apart
+across all workers, and at most `LOOKOUT_PER_HOST_CONCURRENCY` (default 2)
+run at once in each worker, out of `LOOKOUT_WORKER_CONCURRENCY` (default 8)
+in total; the worker logs these limits when it starts. When the last fetch
+had an `ETag` or `Last-Modified`, Lookout sends `If-None-Match` and
+`If-Modified-Since`, so an unchanged page costs the site a `304` and no
+body. A `304` whose `ETag` does not match the one sent is not trusted and
+the page is fetched again in full; after a watch is edited, the next fetch
+is a full one.
 
 Every other variable (worker tuning, fetch limits, the SSRF allowlist and more) is in the [configuration reference](configuration.md), which is generated from the code. To set one, add it to the `environment` of `api` and `worker` in a `docker-compose.override.yml`.
 

@@ -5,7 +5,8 @@ use clap::{Parser, Subcommand};
 use lookout::alert::Alerting;
 use lookout::alert::dispatch::Dispatcher;
 use lookout::config::{self, Config, ProcessEnv};
-use lookout::{api, config_reference, db, fetch, healthcheck, logging, worker};
+use lookout::{ai, api, config_reference, db, fetch, healthcheck, logging, metrics, worker};
+use tokio::sync::watch;
 
 #[derive(Parser)]
 #[command(
@@ -125,15 +126,52 @@ async fn serve(config: Config) -> Result<(), BoxError> {
         max_page_size: config.api_max_page_size,
         previewer: api::preview::Previewer::new(preview_fetcher, config.analysis.clone()),
         alerting: Alerting::from_config(&config)?,
+        ai: api::ai::AiInfo::from_config(&config.ai),
         data: config.data.clone(),
     };
-    let app = api::router(state, config.cors_origins.clone());
+    let metrics_pool = state.pool.clone();
+    let app = api::router_with_limits(state, config.cors_origins.clone(), &config.api);
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
-    tracing::info!(bind = %config.bind, version = env!("CARGO_PKG_VERSION"), "api listening");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    tracing::info!(
+        bind = %config.bind,
+        version = env!("CARGO_PKG_VERSION"),
+        rate_limit_per_min = config.api.rate_limit_per_min,
+        max_request_bytes = config.api.max_request_bytes,
+        trusted_proxies = config.api.trusted_proxies.len(),
+        "api listening"
+    );
+    let (stop, stopped) = watch::channel(false);
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(wait(stopped.clone()));
+    let metrics = metrics::serve(&config.metrics, metrics_pool, wait(stopped.clone()));
+    // Stop accepting on SIGTERM, then give open requests the grace period.
+    let grace = config.shutdown_grace;
+    let deadline = async move {
+        wait(stopped).await;
+        tokio::time::sleep(grace).await;
+        tracing::warn!("requests still open after the grace period; exiting");
+    };
+    let signal = async move {
+        shutdown_signal().await;
+        let _ = stop.send(true);
+        std::future::pending::<()>().await
+    };
+    let server = async { server.await.map_err(BoxError::from) };
+    let metrics = async { metrics.await.map_err(BoxError::from) };
+    tokio::select! {
+        result = async { tokio::try_join!(server, metrics) } => { result?; }
+        () = deadline => {}
+        () = signal => {}
+    }
     Ok(())
+}
+
+/// Resolves once `rx` has seen `true` (or the sender is gone).
+async fn wait(mut rx: watch::Receiver<bool>) {
+    let _ = rx.wait_for(|stop| *stop).await;
 }
 
 async fn run_worker(config: Config) -> Result<(), BoxError> {
@@ -144,10 +182,22 @@ async fn run_worker(config: Config) -> Result<(), BoxError> {
         Alerting::from_config(&config)?,
         config.alerts.clone(),
     );
-    // One shutdown signal stops both loops; each finishes its work in flight.
-    let (stop, stopped) = tokio::sync::watch::channel(());
-    let wait = |mut rx: tokio::sync::watch::Receiver<()>| async move {
-        let _ = rx.changed().await;
+    // One shutdown signal stops every loop; each finishes its work in flight
+    // (checks within LOOKOUT_SHUTDOWN_GRACE_SECS).
+    let (stop, stopped) = watch::channel(false);
+    let metrics = metrics::serve(&config.metrics, pool.clone(), wait(stopped.clone()));
+    let runner = if config.ai.enabled() {
+        let analyser = ai::from_config(&config.ai, &config.fetch.user_agent)?;
+        Some(ai::runner::Runner::new(
+            pool.clone(),
+            analyser,
+            config.ai.clone(),
+            config.worker.tick,
+        ))
+    } else {
+        // Nothing would ever pick these up.
+        db::ai::cancel_pending(&pool, false).await?;
+        None
     };
     let pruner =
         worker::Worker::run_pruner(pool.clone(), config.data.clone(), wait(stopped.clone()));
@@ -162,12 +212,23 @@ async fn run_worker(config: Config) -> Result<(), BoxError> {
         },
     )
     .run(wait(stopped.clone()));
+    // AI runs on its own task so a slow provider (or a large diff being
+    // redacted) never delays checks or alerts, and a panic there stays there.
+    let analysis = runner.map(|r| tokio::spawn(r.run(wait(stopped.clone()))));
+    let analysis = async move {
+        if let Some(task) = analysis
+            && let Err(e) = task.await
+        {
+            tracing::error!(error = %e, "AI analysis task failed");
+        }
+    };
     let alerts = dispatcher.run(wait(stopped));
     let signal = async move {
         shutdown_signal().await;
-        let _ = stop.send(());
+        let _ = stop.send(true);
     };
-    tokio::join!(checks, alerts, pruner, signal);
+    let (_, _, _, _, _, metrics) = tokio::join!(checks, alerts, analysis, pruner, signal, metrics);
+    metrics?;
     Ok(())
 }
 

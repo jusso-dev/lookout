@@ -453,7 +453,7 @@ async fn concurrent_dispatchers_never_claim_the_same_delivery() {
     for _ in 0..30 {
         record_change(&db.pool, watch, "none").await;
     }
-    let claims = (0..6).map(|_| deliveries::claim_due(&db.pool, 10, 300));
+    let claims = (0..6).map(|_| deliveries::claim_due(&db.pool, 10, 300, 0));
     let mut ids: Vec<Uuid> = futures_util::future::join_all(claims)
         .await
         .into_iter()
@@ -482,7 +482,7 @@ async fn restart_loses_no_alerts() {
     record_change(&db.pool, watch, "none").await;
 
     // "Crashed" worker: claims both with a lease, then vanishes.
-    let claimed = deliveries::claim_due(&db.pool, 10, 300).await.unwrap();
+    let claimed = deliveries::claim_due(&db.pool, 10, 300, 0).await.unwrap();
     assert_eq!(claimed.len(), 2);
     let d = dispatcher(&db.pool);
     assert_eq!(d.run_once().await.unwrap(), 0, "leased rows are not stolen");
@@ -608,6 +608,7 @@ fn app(pool: PgPool, ssrf: SsrfPolicy) -> Router {
             max_page_size: 200,
             previewer: Previewer::new(fetcher(), AnalysisConfig::default()),
             alerting: alerting(ssrf),
+            ai: Default::default(),
             data: Default::default(),
         },
         Vec::new(),
@@ -734,8 +735,17 @@ async fn channel_validation_is_per_field() {
     let r = send(&app, "POST", "/api/v1/channels", Some(json!({}))).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.json["error"]["code"], "validation_failed");
+    assert_eq!(r.json["error"]["details"]["fields"]["kind"], "is required");
+
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/channels",
+        Some(json!({ "kind": "webhook" })),
+    )
+    .await;
     let fields = &r.json["error"]["details"]["fields"];
-    for f in ["kind", "url", "secret"] {
+    for f in ["url", "secret"] {
         assert_eq!(fields[f], "is required", "{f}: {}", r.json);
     }
 
@@ -744,26 +754,66 @@ async fn channel_validation_is_per_field() {
         "POST",
         "/api/v1/channels",
         Some(json!({
-            "kind": "slack",
+            "kind": "webhook",
             "url": "ftp://x",
             "secret": "short-pw",
             "min_severity": "urgent",
-            "enabled": "yes"
+            "enabled": "yes",
+            "to": ["a@example.com"]
         })),
     )
     .await;
     let fields = &r.json["error"]["details"]["fields"];
-    assert!(
-        fields["kind"]
-            .as_str()
-            .unwrap()
-            .contains("not supported yet")
-    );
     assert_eq!(fields["url"], "must be http or https");
     assert!(fields["secret"].as_str().unwrap().contains("between 16"));
     assert!(fields["min_severity"].is_string());
     assert!(fields["enabled"].is_string());
+    assert!(
+        fields["to"]
+            .as_str()
+            .unwrap()
+            .contains("not used by webhook")
+    );
     assert!(!r.json.to_string().contains("short-pw"));
+
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/channels",
+        Some(json!({ "kind": "sms" })),
+    )
+    .await;
+    assert!(
+        r.json["error"]["details"]["fields"]["kind"]
+            .as_str()
+            .unwrap()
+            .contains("webhook, slack or email")
+    );
+    // No SMTP server configured: email channels are refused up front.
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/channels",
+        Some(json!({ "kind": "email", "to": ["ops@example.com"] })),
+    )
+    .await;
+    assert!(
+        r.json["error"]["details"]["fields"]["kind"]
+            .as_str()
+            .unwrap()
+            .contains("LOOKOUT_SMTP_URL")
+    );
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/channels",
+        Some(json!({ "kind": "slack", "url": "http://hooks.example/x" })),
+    )
+    .await;
+    assert_eq!(
+        r.json["error"]["details"]["fields"]["url"],
+        "must be an https URL"
+    );
 
     let r = send(
         &app,
@@ -790,6 +840,7 @@ async fn secret_endpoints_need_the_key() {
                 default_user_agent(),
             )
             .unwrap(),
+            ai: Default::default(),
             data: Default::default(),
         },
         Vec::new(),

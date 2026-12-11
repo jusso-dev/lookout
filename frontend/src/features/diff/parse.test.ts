@@ -1,4 +1,11 @@
-import { collapseContext, parseUnifiedDiff, type DiffLine } from "./parse";
+import {
+  buildRows,
+  collapseContext,
+  firstChangedLine,
+  parseUnifiedDiff,
+  rowAt,
+  type DiffLine,
+} from "./parse";
 
 describe("parseUnifiedDiff", () => {
   it("parses headers, hunks, line numbers and counts", () => {
@@ -69,5 +76,66 @@ describe("collapseContext", () => {
   it("does not collapse short runs", () => {
     const lines = [ctx(1), ctx(2), add, ctx(3)];
     expect(collapseContext(lines).every((r) => r.type === "line")).toBe(true);
+  });
+});
+
+describe("buildRows", () => {
+  const diff = ["@@ -1,3 +1,4 @@", " a", "-b", "-c", "+B", "+C", "+D", " e"].join("\n");
+
+  it("pairs removals with additions in split mode", () => {
+    const rows = buildRows(parseUnifiedDiff(diff), "split", new Set());
+    const pairs = rows.filter((r) => r.type === "pair");
+    expect(pairs.map((p) => [p.left?.text ?? null, p.right?.text ?? null])).toEqual([
+      ["a", "a"],
+      ["b", "B"],
+      ["c", "C"],
+      [null, "D"],
+      ["e", "e"],
+    ]);
+  });
+
+  it("keeps one row per line in inline mode with unique keys", () => {
+    const rows = buildRows(parseUnifiedDiff(diff), "inline", new Set());
+    expect(rows.map((r) => r.type)).toEqual([
+      "hunk",
+      "line",
+      "line",
+      "line",
+      "line",
+      "line",
+      "line",
+      "line",
+    ]);
+    expect(new Set(rows.map((r) => r.key)).size).toBe(rows.length);
+  });
+
+  it("collapses long context and expands by key", () => {
+    const ctx = Array.from({ length: 20 }, (_, i) => ` l${i}`);
+    const p = parseUnifiedDiff(["@@ -1,21 +1,21 @@", ...ctx, "-x", "+y"].join("\n"));
+    const rows = buildRows(p, "split", new Set());
+    const collapsed = rows.find((r) => r.type === "collapsed");
+    expect(collapsed).toMatchObject({ count: 17 });
+    const open = buildRows(p, "split", new Set([collapsed!.key]));
+    expect(open.some((r) => r.type === "collapsed")).toBe(false);
+    expect(open.filter((r) => r.type === "pair")).toHaveLength(21);
+  });
+});
+
+describe("rowAt", () => {
+  it("binary-searches row starts", () => {
+    const offsets = [0, 10, 20, 50, 60];
+    expect(rowAt(offsets, 0)).toBe(0);
+    expect(rowAt(offsets, 15)).toBe(1);
+    expect(rowAt(offsets, 49)).toBe(2);
+    expect(rowAt(offsets, 1000)).toBe(4);
+    expect(rowAt([], 5)).toBe(0);
+  });
+});
+
+describe("firstChangedLine", () => {
+  it("prefers the first added line, else the first removed", () => {
+    expect(firstChangedLine("@@ -1 +1 @@\n-old\n+new\n")).toBe("new");
+    expect(firstChangedLine("@@ -1 +0,0 @@\n-gone\n")).toBe("gone");
+    expect(firstChangedLine("")).toBe("");
   });
 });

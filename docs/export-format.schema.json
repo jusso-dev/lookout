@@ -38,6 +38,10 @@
           "type": "object",
           "additionalProperties": { "enum": ["none", "low", "medium", "high", "critical"] }
         },
+        "script_allowlist": { "$ref": "#/$defs/stringList", "maxItems": 100 },
+        "ignore_robots": { "type": "boolean" },
+        "alert_min_severity": { "enum": ["none", "low", "medium", "high", "critical"] },
+        "ai_enabled": { "type": "boolean" },
         "extract_mode": { "enum": ["html", "text", "json"] },
         "json_path": { "type": "string", "maxLength": 500 },
         "ignore_text": { "$ref": "#/$defs/stringList", "maxItems": 20 },

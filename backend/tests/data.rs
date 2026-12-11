@@ -50,6 +50,7 @@ fn app(pool: PgPool) -> Router {
             max_page_size: 200,
             previewer: Previewer::new(fetcher(), AnalysisConfig::default()),
             alerting: support::alerting(support::loopback_only()),
+            ai: Default::default(),
             data: data(),
         },
         Vec::new(),
@@ -255,6 +256,7 @@ async fn watch_options_round_trip_and_validate() {
                 default_user_agent(),
             )
             .unwrap(),
+            ai: Default::default(),
             data: data(),
         },
         Vec::new(),
@@ -624,7 +626,15 @@ async fn prune_protects_baselines_and_unreviewed_evidence() {
     .await
     .unwrap();
 
-    // Keep 2 days, any count: 4 old snapshots of `reviewed` expire.
+    // The oldest snapshot is the trusted baseline, so it stays too.
+    sqlx::query("UPDATE watches SET baseline_snapshot_id = $2 WHERE id = $1")
+        .bind(rid)
+        .bind(r_snaps[0])
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    // Keep 2 days, any count: 3 old snapshots of `reviewed` expire.
     let r = send(
         &app,
         "PUT",
@@ -649,8 +659,8 @@ async fn prune_protects_baselines_and_unreviewed_evidence() {
     let after = count(&db.pool, "SELECT count(*) FROM snapshots").await;
     assert_eq!(before - after, real.json["snapshots"].as_i64().unwrap() + 1);
 
-    // Reviewed watch: the latest (baseline) and the one before it (inside 2
-    // days) remain; older ones and their reviewed changes are gone.
+    // Reviewed watch: the trusted baseline, the latest and the one before it
+    // (inside 2 days) remain; others and their reviewed changes are gone.
     let left: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM snapshots WHERE watch_id = $1 AND error IS NULL ORDER BY fetched_at",
     )
@@ -658,7 +668,7 @@ async fn prune_protects_baselines_and_unreviewed_evidence() {
     .fetch_all(&db.pool)
     .await
     .unwrap();
-    assert_eq!(left, r_snaps[4..]);
+    assert_eq!(left, [&r_snaps[..1], &r_snaps[4..]].concat());
     // Unreviewed changes keep every snapshot they point at.
     let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM snapshots WHERE watch_id = $1")
         .bind(pid)
@@ -892,12 +902,10 @@ async fn export_then_import_round_trip_without_secrets() {
         .iter()
         .find(|i| i["kind"] == "watch")
         .unwrap();
-    assert_eq!(watch_item["status"], "mapped_with_changes");
-    assert!(
-        watch_item["reasons"][0]
-            .as_str()
-            .unwrap()
-            .contains("re-enter: cookie")
+    assert_eq!(watch_item["status"], "mapped_with_changes", "{watch_item}");
+    assert_eq!(
+        watch_item["reasons"],
+        json!(["header values are not exported; re-enter: cookie"])
     );
 
     let list = send(&app2, "GET", "/api/v1/watches", None).await;
@@ -1083,6 +1091,7 @@ async fn import_rejects_bad_files_and_blocked_urls() {
             max_page_size: 200,
             previewer: Previewer::new(fetcher(), AnalysisConfig::default()),
             alerting: support::alerting(support::loopback_only()),
+            ai: Default::default(),
             data: DataConfig {
                 max_import_bytes: 1024,
                 ..data()

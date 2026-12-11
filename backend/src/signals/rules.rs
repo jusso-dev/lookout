@@ -19,6 +19,11 @@ pub static RULES: &[&dyn Rule] = &[
     &FormActionExternal,
     &ContentShrank,
     &DefacementPhrase,
+    &DomStructureShift,
+    &MetaRefreshExternal,
+    &JsRedirectExternal,
+    &StatusRegressed,
+    &FinalHostChanged,
 ];
 
 /// Most values listed in a signal's details.
@@ -35,6 +40,7 @@ static SCRIPT: LazyLock<Selector> = LazyLock::new(|| selector("script"));
 static IFRAME: LazyLock<Selector> = LazyLock::new(|| selector("iframe, frame"));
 static FORM: LazyLock<Selector> = LazyLock::new(|| selector("form[action]"));
 static BASE: LazyLock<Selector> = LazyLock::new(|| selector("base[href]"));
+static META_REFRESH: LazyLock<Selector> = LazyLock::new(|| selector("meta[http-equiv][content]"));
 
 pub struct TitleChanged;
 
@@ -95,7 +101,7 @@ impl Rule for NewScriptSrc {
         meta: &Meta<'_>,
         _: &Config,
     ) -> Option<Hit> {
-        new_third_party(before, after, meta, &SCRIPT, "src").map(|found| {
+        new_third_party(before, after, meta, &SCRIPT, "src", meta.script_allowlist).map(|found| {
             let message = match found.hosts.as_slice() {
                 [host] => format!("New script from {host} ({})", found.urls[0]),
                 hosts => format!("New scripts from {}", list(hosts)),
@@ -127,7 +133,7 @@ impl Rule for NewIframe {
         meta: &Meta<'_>,
         _: &Config,
     ) -> Option<Hit> {
-        new_third_party(before, after, meta, &IFRAME, "src").map(|found| {
+        new_third_party(before, after, meta, &IFRAME, "src", &[]).map(|found| {
             let hidden = if found.hidden { "hidden " } else { "" };
             let message = match found.hosts.as_slice() {
                 [host] => format!("New {hidden}frame from {host} ({})", found.urls[0]),
@@ -160,7 +166,7 @@ impl Rule for FormActionExternal {
         meta: &Meta<'_>,
         _: &Config,
     ) -> Option<Hit> {
-        new_third_party(before, after, meta, &FORM, "action").map(|found| {
+        new_third_party(before, after, meta, &FORM, "action", &[]).map(|found| {
             let message = match found.hosts.as_slice() {
                 [host] => format!("A form now submits to {host} ({})", found.urls[0]),
                 hosts => format!("Forms now submit to {}", list(hosts)),
@@ -189,6 +195,7 @@ fn new_third_party(
     meta: &Meta<'_>,
     selector: &Selector,
     attr: &str,
+    allowed: &[String],
 ) -> Option<NewHosts> {
     let (before, after) = (before.html.as_ref()?, after.html.as_ref()?);
     let page_host = meta.url.and_then(host);
@@ -205,7 +212,7 @@ fn new_third_party(
         let first_party = host(&url)
             .zip(page_host.as_deref())
             .is_some_and(|(h, page)| same_site(&h, page));
-        if first_party || seen.contains(&key) {
+        if first_party || seen.contains(&key) || allowed.iter().any(|a| same_site(&key, a)) {
             continue;
         }
         found.hidden |= is_hidden(&element);
@@ -471,6 +478,289 @@ fn surrounding(text: &str, at: usize, len: usize) -> String {
     out
 }
 
+/// Element names in document order, capped so huge pages stay cheap.
+const MAX_TAGS: usize = 5000;
+/// Pages with fewer elements than this (on both sides) are too small for a
+/// structure distance to mean much.
+const MIN_TAGS: usize = 20;
+
+pub struct DomStructureShift;
+
+impl Rule for DomStructureShift {
+    fn id(&self) -> &'static str {
+        "dom_structure_shift"
+    }
+    fn description(&self) -> &'static str {
+        "The page's element structure changed far more than routine edits do."
+    }
+    fn default_severity(&self) -> Severity {
+        Severity::Medium
+    }
+    fn check(
+        &self,
+        before: &Document,
+        after: &Document,
+        _: &Meta<'_>,
+        config: &Config,
+    ) -> Option<Hit> {
+        let (old, new) = (tags(before.html.as_ref()?), tags(after.html.as_ref()?));
+        if old.len().max(new.len()) < MIN_TAGS {
+            return None;
+        }
+        let distance = tag_distance(&old, &new);
+        if distance < config.dom_distance_threshold {
+            return None;
+        }
+        Some(Hit {
+            message: format!(
+                "Page structure changed by {:.0}% ({} elements before, {} after)",
+                distance * 100.0,
+                old.len(),
+                new.len()
+            ),
+            details: json!({
+                "distance": distance,
+                "threshold": config.dom_distance_threshold,
+                "before_elements": old.len(),
+                "after_elements": new.len(),
+            }),
+        })
+    }
+}
+
+fn tags(html: &Html) -> Vec<&str> {
+    html.root_element()
+        .descendent_elements()
+        .map(|e| e.value().name())
+        .take(MAX_TAGS)
+        .collect()
+}
+
+/// 0 when the tag sequences are identical, 1 when they share nothing:
+/// one minus the share of tags a minimal diff keeps. The diff gives up after
+/// a short deadline on pathological input and reports what it has.
+pub fn tag_distance(old: &[&str], new: &[&str]) -> f64 {
+    if old.is_empty() && new.is_empty() {
+        return 0.0;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+    let ops =
+        similar::capture_diff_slices_deadline(similar::Algorithm::Myers, old, new, Some(deadline));
+    1.0 - f64::from(similar::diff_ratio(&ops, old.len(), new.len()))
+}
+
+pub struct MetaRefreshExternal;
+
+impl Rule for MetaRefreshExternal {
+    fn id(&self) -> &'static str {
+        "meta_refresh_external"
+    }
+    fn description(&self) -> &'static str {
+        "A <meta http-equiv=\"refresh\"> now sends visitors to a third-party host."
+    }
+    fn default_severity(&self) -> Severity {
+        Severity::High
+    }
+    fn check(
+        &self,
+        before: &Document,
+        after: &Document,
+        meta: &Meta<'_>,
+        _: &Config,
+    ) -> Option<Hit> {
+        let targets = |doc: &Document| -> Option<Vec<String>> {
+            let html = doc.html.as_ref()?;
+            Some(
+                html.select(&META_REFRESH)
+                    .filter(|m| {
+                        m.attr("http-equiv")
+                            .is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh"))
+                    })
+                    .filter_map(|m| refresh_target(m.attr("content")?))
+                    .collect(),
+            )
+        };
+        new_redirects(targets(before)?, targets(after)?, meta).map(|found| Hit {
+            message: format!(
+                "Meta refresh now redirects to {} ({})",
+                found.hosts[0], found.urls[0]
+            ),
+            details: json!({ "hosts": found.hosts, "urls": found.urls }),
+        })
+    }
+}
+
+/// The URL in a refresh `content` such as `0; url='https://x.example/'`.
+fn refresh_target(content: &str) -> Option<String> {
+    let (_, rest) = content
+        .split_once(';')
+        .or_else(|| content.split_once(','))?;
+    let rest = rest.trim_start();
+    let url = if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("url=") {
+        &rest[4..]
+    } else {
+        rest
+    };
+    let url = url.trim().trim_matches(|c| c == '\'' || c == '"').trim();
+    (!url.is_empty()).then(|| url.to_owned())
+}
+
+pub struct JsRedirectExternal;
+
+impl Rule for JsRedirectExternal {
+    fn id(&self) -> &'static str {
+        "js_redirect_external"
+    }
+    fn description(&self) -> &'static str {
+        "An inline script now sets location to a third-party host."
+    }
+    fn default_severity(&self) -> Severity {
+        Severity::High
+    }
+    fn check(
+        &self,
+        before: &Document,
+        after: &Document,
+        meta: &Meta<'_>,
+        _: &Config,
+    ) -> Option<Hit> {
+        let targets = |doc: &Document| -> Option<Vec<String>> {
+            let scripts = inline_scripts(doc.html.as_ref()?);
+            Some(scripts.iter().flat_map(|s| js_redirects(s)).collect())
+        };
+        new_redirects(targets(before)?, targets(after)?, meta).map(|found| Hit {
+            message: format!(
+                "A script now redirects to {} ({})",
+                found.hosts[0], found.urls[0]
+            ),
+            details: json!({ "hosts": found.hosts, "urls": found.urls }),
+        })
+    }
+}
+
+/// String literals assigned to `location`, `location.href` or passed to
+/// `location.replace()` / `location.assign()`. A simple scan, not a parser:
+/// it catches the usual injected one-liners, not obfuscated code.
+pub fn js_redirects(code: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for (at, _) in code.match_indices("location") {
+        let rest = &code[at + "location".len()..];
+        let rest = rest.strip_prefix(".href").unwrap_or(rest).trim_start();
+        let rest = if let Some(r) = rest.strip_prefix('=') {
+            if r.starts_with('=') {
+                continue;
+            }
+            r
+        } else if let Some(r) = rest
+            .strip_prefix(".replace(")
+            .or_else(|| rest.strip_prefix(".assign("))
+        {
+            r
+        } else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(quote) = rest
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '\'' | '"' | '`'))
+        else {
+            continue;
+        };
+        if let Some(end) = rest[1..].find(quote) {
+            found.push(rest[1..=end].to_owned());
+        }
+    }
+    found
+}
+
+/// Redirect targets in `after` on third-party hosts that `before` did not
+/// already redirect to.
+fn new_redirects(before: Vec<String>, after: Vec<String>, meta: &Meta<'_>) -> Option<NewHosts> {
+    let page_host = meta.url.and_then(host);
+    let resolve_host = |raw: &str| {
+        let url = resolve(meta.url, raw)?;
+        matches!(url.scheme(), "http" | "https").then_some(())?;
+        Some((host(&url)?, url))
+    };
+    let seen: BTreeSet<String> = before
+        .iter()
+        .filter_map(|r| resolve_host(r))
+        .map(|(h, _)| h)
+        .collect();
+    let mut found = NewHosts {
+        hosts: Vec::new(),
+        urls: Vec::new(),
+        hidden: false,
+    };
+    for (h, url) in after.iter().filter_map(|r| resolve_host(r)) {
+        let first_party = page_host.as_deref().is_some_and(|p| same_site(&h, p));
+        if first_party || seen.contains(&h) || found.hosts.contains(&h) {
+            continue;
+        }
+        if found.hosts.len() < MAX_LISTED {
+            found.hosts.push(h);
+            found.urls.push(excerpt(url.as_str(), MAX_QUOTE));
+        }
+    }
+    (!found.hosts.is_empty()).then_some(found)
+}
+
+pub struct StatusRegressed;
+
+impl Rule for StatusRegressed {
+    fn id(&self) -> &'static str {
+        "status_regressed"
+    }
+    fn description(&self) -> &'static str {
+        "The page answered with a non-2xx status after a 2xx one."
+    }
+    fn default_severity(&self) -> Severity {
+        Severity::Medium
+    }
+    fn check(&self, _: &Document, _: &Document, meta: &Meta<'_>, _: &Config) -> Option<Hit> {
+        let (old, new) = (meta.before_status?, meta.status?);
+        if !(200..300).contains(&old) || (200..300).contains(&new) {
+            return None;
+        }
+        Some(Hit {
+            message: format!("Status went from {old} to {new}"),
+            details: json!({ "before": old, "after": new }),
+        })
+    }
+}
+
+pub struct FinalHostChanged;
+
+impl Rule for FinalHostChanged {
+    fn id(&self) -> &'static str {
+        "final_host_changed"
+    }
+    fn description(&self) -> &'static str {
+        "After redirects, the page now ends up on a different site than before."
+    }
+    fn default_severity(&self) -> Severity {
+        Severity::Medium
+    }
+    fn check(&self, _: &Document, _: &Document, meta: &Meta<'_>, _: &Config) -> Option<Hit> {
+        let (old, new) = (host(meta.before_url?)?, host(meta.url?)?);
+        // Moving within a site, or onto the host the watch now points at
+        // (its URL was edited), is not a hijack.
+        let related = |h: &str| same_site(&new, h) || same_site(h, &new);
+        if related(&old) || meta.watch_url.and_then(host).is_some_and(|w| related(&w)) {
+            return None;
+        }
+        Some(Hit {
+            message: format!("The page now ends up on {new} instead of {old}"),
+            details: json!({
+                "before": old,
+                "after": new,
+                "final_url": excerpt(meta.url?.as_str(), MAX_QUOTE),
+            }),
+        })
+    }
+}
+
 fn list(items: &[String]) -> String {
     items.join(", ")
 }
@@ -505,6 +795,7 @@ mod tests {
         let meta = Meta {
             url: Some(&url),
             overrides: &overrides,
+            ..Meta::default()
         };
         rule.check(&doc(before), &doc(after), &meta, config)
     }
@@ -816,7 +1107,7 @@ mod tests {
         let url = Url::parse(PAGE).unwrap();
         let meta = Meta {
             url: Some(&url),
-            overrides: &Overrides::new(),
+            ..Meta::default()
         };
         assert!(
             DefacementPhrase
@@ -838,5 +1129,168 @@ mod tests {
         assert!(same_site("www.example.com", "www.example.com"));
         assert!(!same_site("example.com.evil.net", "example.com"));
         assert!(!same_site("badexample.com", "example.com"));
+    }
+
+    #[test]
+    fn script_allowlist_covers_subdomains() {
+        let url = Url::parse(PAGE).unwrap();
+        let allow = vec!["cdn.example.net".to_owned()];
+        let meta = Meta {
+            url: Some(&url),
+            script_allowlist: &allow,
+            ..Meta::default()
+        };
+        let check = |src: &str| {
+            NewScriptSrc.check(
+                &doc(""),
+                &doc(&format!("<script src='{src}'></script>")),
+                &meta,
+                &Config::default(),
+            )
+        };
+        assert!(check("https://cdn.example.net/a.js").is_none());
+        assert!(check("https://eu.cdn.example.net/a.js").is_none());
+        assert!(check("https://cdn.example.net.evil.example/a.js").is_some());
+        assert!(check("https://evil.example/a.js").is_some());
+    }
+
+    #[test]
+    fn dom_structure_shift() {
+        let page =
+            |body: &str| format!("<html><head><title>t</title></head><body>{body}</body></html>");
+        let rich: String = (0..10)
+            .map(|i| {
+                format!("<section><h2>{i}</h2><p>text</p><ul><li>a</li><li>b</li></ul></section>")
+            })
+            .collect();
+        let edited = rich.replacen("<p>text</p>", "<p>edited <b>text</b></p>", 1);
+        let defaced = "<center><h1>owned</h1><marquee>x</marquee></center>";
+        assert!(run(&DomStructureShift, &page(&rich), &page(&edited)).is_none());
+        let hit = run(&DomStructureShift, &page(&rich), &page(defaced)).unwrap();
+        assert!(
+            hit.message.starts_with("Page structure changed by"),
+            "{}",
+            hit.message
+        );
+        assert!(hit.details["distance"].as_f64().unwrap() >= 0.5);
+        // Tiny pages and non-HTML are skipped.
+        assert!(run(&DomStructureShift, "<p>a</p>", "<div><span>b</span></div>").is_none());
+        let json = Document::new("{}", Some("application/json"), &HtmlLimits::default());
+        let meta = Meta::default();
+        assert!(
+            DomStructureShift
+                .check(&json, &json, &meta, &Config::default())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn tag_distance_bounds() {
+        assert_eq!(tag_distance(&[], &[]), 0.0);
+        assert_eq!(tag_distance(&["a", "b"], &["a", "b"]), 0.0);
+        assert_eq!(tag_distance(&["a", "b"], &["c", "d"]), 1.0);
+        let d = tag_distance(&["a", "b", "c", "d"], &["a", "b", "c", "x"]);
+        assert!(d > 0.0 && d < 0.5, "{d}");
+    }
+
+    #[test]
+    fn meta_refresh_external() {
+        let refresh = |c: &str| format!("<meta http-equiv='Refresh' content=\"{c}\">");
+        let hit = run(
+            &MetaRefreshExternal,
+            "",
+            &refresh("0; URL='https://casino.example/?x=1'"),
+        )
+        .unwrap();
+        assert!(hit.message.contains("casino.example"), "{}", hit.message);
+        assert!(run(&MetaRefreshExternal, "", &refresh("5;url=/new-home")).is_none());
+        assert!(
+            run(
+                &MetaRefreshExternal,
+                "",
+                &refresh("0; url=https://example.com/")
+            )
+            .is_none()
+        );
+        assert!(run(&MetaRefreshExternal, "", &refresh("30")).is_none());
+        let old = refresh("0; url=https://partner.example/");
+        assert!(run(&MetaRefreshExternal, &old, &old).is_none());
+        assert_eq!(
+            refresh_target("0,url=\"https://a.example\""),
+            Some("https://a.example".into())
+        );
+    }
+
+    #[test]
+    fn js_redirect_external() {
+        let script = |code: &str| format!("<script>{code}</script>");
+        for code in [
+            "window.location='https://casino.example/'",
+            "location.href = \"https://casino.example/\";",
+            "document.location.replace(`https://casino.example/`)",
+            "if(x){top.location.assign('//casino.example/a')}",
+        ] {
+            assert!(
+                run(&JsRedirectExternal, "", &script(code)).is_some(),
+                "{code}"
+            );
+        }
+        for code in [
+            "location.href = '/login'",
+            "if (location == 'https://casino.example/') {}",
+            "location.href = url",
+            "window.location = 'https://news.example.com/'",
+        ] {
+            assert!(
+                run(&JsRedirectExternal, "", &script(code)).is_none(),
+                "{code}"
+            );
+        }
+        let old = script("location='https://partner.example/'");
+        assert!(run(&JsRedirectExternal, &old, &old).is_none());
+        assert_eq!(
+            js_redirects("location=\"unterminated"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn status_regressed_and_final_host() {
+        let run_meta = |rule: &dyn Rule, meta: Meta<'_>| {
+            rule.check(
+                &Document::empty(),
+                &Document::empty(),
+                &meta,
+                &Config::default(),
+            )
+        };
+        let status = |before, after| Meta {
+            before_status: Some(before),
+            status: Some(after),
+            ..Meta::default()
+        };
+        assert!(run_meta(&StatusRegressed, status(200, 404)).is_some());
+        assert!(run_meta(&StatusRegressed, status(204, 503)).is_some());
+        assert!(run_meta(&StatusRegressed, status(200, 200)).is_none());
+        assert!(run_meta(&StatusRegressed, status(404, 500)).is_none());
+        assert!(run_meta(&StatusRegressed, Meta::default()).is_none());
+
+        let a = Url::parse("https://www.example.com/").unwrap();
+        let b = Url::parse("https://example.com/home").unwrap();
+        let c = Url::parse("https://casino.example/").unwrap();
+        let hosts = |before, after| Meta {
+            before_url: Some(before),
+            url: Some(after),
+            ..Meta::default()
+        };
+        assert!(run_meta(&FinalHostChanged, hosts(&a, &b)).is_none());
+        assert!(run_meta(&FinalHostChanged, hosts(&b, &a)).is_none());
+        let hit = run_meta(&FinalHostChanged, hosts(&a, &c)).unwrap();
+        assert_eq!(hit.details["after"], "casino.example");
+        let edited = Meta {
+            watch_url: Some(&c),
+            ..hosts(&a, &c)
+        };
+        assert!(run_meta(&FinalHostChanged, edited).is_none());
     }
 }

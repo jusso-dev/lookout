@@ -112,3 +112,51 @@
     font-weight: var(--weight-bold);
   }
 }
+
+.diff-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.diff-toolbar .diff-summary {
+  margin: 0;
+}
+
+/* Windowed diffs get a fixed-height scroll box so only visible rows draw. */
+.diff-scroll-windowed {
+  max-height: min(70vh, 48rem);
+  overflow-y: auto;
+}
+
+.diff-table-split {
+  table-layout: auto;
+}
+
+.diff-table-split .diff-text {
+  width: 50%;
+}
+
+.diff-table-split td.diff-no + td.diff-text {
+  border-right: var(--border-width) solid var(--color-border);
+}
+
+.diff-table-split .diff-pair td.diff-no.diff-add,
+.diff-table-split .diff-pair td.diff-no.diff-del {
+  color: inherit;
+}
+
+.diff-empty {
+  background: var(--color-surface);
+}
+
+.diff-pad td {
+  padding: 0;
+  border: 0;
+}
+
+.diff-note {
+  font-size: var(--text-sm);
+}

@@ -1,3 +1,4 @@
+import { Link } from "../components/Link";
 import { PageHeader } from "../components/PageHeader";
 import { useConfig } from "../config";
 import { useTheme, type ThemePreference } from "../theme/theme-context";
@@ -48,6 +49,14 @@ export function SettingsPage() {
               {__APP_VERSION__} ({__BUILD_ID__})
             </dd>
           </dl>
+        </section>
+        <section className="card stack-sm" aria-labelledby="dev-h">
+          <h2 id="dev-h" className="section-title">
+            For contributors
+          </h2>
+          <p>
+            <Link to="/catalogue">Component catalogue</Link>: every shared component and state.
+          </p>
         </section>
       </div>
     </>

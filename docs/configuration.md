@@ -34,6 +34,9 @@ Read by `lookout serve` (api), `lookout worker` and `lookout migrate`. In compos
 | `LOOKOUT_WORKER_CONCURRENCY` | `8` | worker | Checks run at once per worker (1 to 256). |
 | `LOOKOUT_PER_HOST_CONCURRENCY` | `2` | worker | Checks run at once against one host (1 to 64). |
 | `LOOKOUT_LEASE_SECS` | `300` | worker | How long a claimed watch stays leased before another worker may take it, in seconds (30 to 86400). |
+| `LOOKOUT_HOST_MIN_GAP_MS` | `1000` | worker | Minimum time between requests to one site (scheme, host and port), shared by all workers through the database, in milliseconds (0 to 600000). |
+| `LOOKOUT_RESPECT_ROBOTS` | `true` | worker | Honour robots.txt (cached per site for a day). A watch's `ignore_robots` overrides it. |
+| `LOOKOUT_SHUTDOWN_GRACE_SECS` | `25` | api, worker | After SIGTERM, how long open requests and running checks get to finish, in seconds (1 to 3600). Unfinished checks then release their claims. Keep it below the container's stop grace period. |
 | `LOOKOUT_FETCH_TIMEOUT_SECS` | `20` | api, worker | Timeout for one page fetch, in seconds (1 to 300). |
 | `LOOKOUT_MAX_BODY_BYTES` | `5242880` | api, worker | Largest response body read; longer bodies are truncated (1 KiB to 100 MiB). |
 | `LOOKOUT_MAX_REDIRECTS` | `5` | api, worker | Redirects followed per fetch (0 to 20). Every hop is checked by the SSRF guard. |
@@ -47,9 +50,26 @@ Read by `lookout serve` (api), `lookout worker` and `lookout migrate`. In compos
 | `LOOKOUT_SHRINK_RATIO` | `0.2` | api, worker | `content_shrank` fires when the new text is below this fraction of the old (0 to 1). |
 | `LOOKOUT_MIN_BODY_FOR_SHRINK` | `500` | api, worker | Pages with less text than this, in bytes, never count as shrinking. |
 | `LOOKOUT_PHRASES_FILE` | unset | api, worker | Path to extra defacement phrases, one per line, added to the built-in list. |
+| `LOOKOUT_DOM_DISTANCE_THRESHOLD` | `0.5` | api, worker | `dom_structure_shift` fires when the tag-sequence distance reaches this value (0 identical, 1 nothing shared). |
 | `LOOKOUT_ALERT_TICK_SECS` | `5` | worker | How often the dispatcher looks for due deliveries, in seconds (1 to 3600). |
 | `LOOKOUT_ALERT_MAX_ATTEMPTS` | `6` | worker | Attempts per alert delivery, including the first (1 to 20). |
-| `LOOKOUT_ALERT_TIMEOUT_SECS` | `10` | api, worker | Timeout for one webhook request, in seconds (1 to 60). |
+| `LOOKOUT_ALERT_TIMEOUT_SECS` | `10` | api, worker | Timeout for one webhook request or SMTP command, in seconds (1 to 60). |
+| `LOOKOUT_ALERT_THROTTLE_SECS` | `900` | worker | At most one alert per watch and channel per window; later changes go out as one digest. Critical changes are never held. 0 turns throttling off (0 to 86400). |
+| `LOOKOUT_SMTP_URL` | unset | api, worker | SMTP server for email channels: `smtps://user:pass@host:465` or `smtp://user:pass@host:587?tls=required`. Plain `smtp://` only without credentials. Certificates are always verified. **Secret:** also `LOOKOUT_SMTP_URL_FILE`. |
+| `LOOKOUT_SMTP_FROM` | unset | api, worker | Sender for email alerts, for example `Lookout <lookout@example.com>`. Required with `LOOKOUT_SMTP_URL`. |
+| `LOOKOUT_RATE_LIMIT_PER_MIN` | `600` | api | API requests per minute per client IP and per bearer token; over it the API answers 429 with `Retry-After`. 0 turns it off. |
+| `LOOKOUT_TRUSTED_PROXIES` | unset | api | Comma-separated CIDRs or addresses whose `X-Forwarded-For` is believed when finding the client IP. |
+| `LOOKOUT_MAX_REQUEST_BYTES` | `65536` | api | Largest API request body; bigger ones get 413 (1 KiB to 16 MiB). |
+| `LOOKOUT_METRICS_BIND` | unset | api, worker | Address for the Prometheus `/metrics` listener, for example `127.0.0.1:9090`. Off when unset. See docs/metrics.md. |
+| `LOOKOUT_METRICS_TOKEN` | unset | api, worker | Bearer token required on `/metrics` when set. **Secret:** also `LOOKOUT_METRICS_TOKEN_FILE`. |
+| `LOOKOUT_AI_PROVIDER` | `none` | api, worker | `none`, `openai-compatible` or `mock` (canned answers, tests and demos only). Unknown values log a warning and leave AI off. AI output is advisory and never changes severity or alerts. |
+| `LOOKOUT_AI_BASE_URL` | unset | api, worker | OpenAI-compatible API base, for example `https://api.openai.com/v1`; `/chat/completions` is appended. Required for `openai-compatible`. No credentials or query string. |
+| `LOOKOUT_AI_MODEL` | unset | api, worker | Model name sent to the provider. Required for `openai-compatible`. |
+| `LOOKOUT_AI_API_KEY` | unset | api, worker | Provider API key, sent as a bearer token. Never stored or logged. Leave unset for local servers that need none. **Secret:** also `LOOKOUT_AI_API_KEY_FILE`. |
+| `LOOKOUT_AI_TIMEOUT_SECS` | `30` | api, worker | Timeout per provider request, in seconds (1 to 300). 429 and 5xx are retried up to 3 attempts. |
+| `LOOKOUT_AI_MAX_INPUT_CHARS` | `12000` | api, worker | Size limit for the redacted diff and signals sent per call (1000 to 200000). Larger diffs keep their biggest hunks. |
+| `LOOKOUT_AI_DAILY_CALL_BUDGET` | `200` | api, worker | Summarise and classify calls per UTC day for the whole instance; each change uses up to 2. `0` stops all calls. |
+| `LOOKOUT_AI_ALLOW_PRIVATE_BASE_URL` | `false` | api, worker | Let the AI base URL resolve to a private or loopback address, for local models. Metadata addresses stay blocked. |
 | `LOOKOUT_DEFAULT_TZ` | `UTC` | api, worker | IANA time zone for watch schedules that do not name one. |
 | `LOOKOUT_ALLOWED_METHODS` | `GET,HEAD,POST` | api, worker | Request methods watches may use, comma separated (from GET, HEAD, POST). |
 | `LOOKOUT_ALLOW_POST_REQUESTS` | `true` | api, worker | Set false to stop watches sending POST requests, whatever LOOKOUT_ALLOWED_METHODS says. |
