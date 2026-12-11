@@ -1,0 +1,75 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. **Security problems go to [private reporting](https://github.com/jusso-dev/lookout/security/advisories/new), not here.**
+        Remove secrets, tokens, internal hostnames and personal data from anything you paste.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you see, and what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Create a watch for ...
+        2. Wait for a check ...
+        3. See ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Lookout version
+      description: From `GET /healthz`, the image tag, or the commit SHA.
+      placeholder: "0.1.0 / edge / abc1234"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How do you run Lookout?
+      options:
+        - Docker Compose from this repository
+        - Published images with my own compose or orchestrator
+        - Built from source
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      multiple: true
+      options:
+        - Web UI
+        - API
+        - Worker (checks, diffs, signals)
+        - Alerts
+        - Docker / Compose packaging
+        - Documentation
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Host OS and architecture, Docker/Compose version, browser if UI related, reverse proxy if any.
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: For example `docker compose logs api worker --tail=200`. Redact secrets first.
+      render: text
+    validations:
+      required: false

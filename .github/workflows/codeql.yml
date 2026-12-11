@@ -1,0 +1,65 @@
+name: codeql
+
+# CodeQL static analysis for Rust, TypeScript and the workflows themselves.
+# Uses build-mode none, so no compilation or database is needed.
+# Keep the repository's CodeQL "default setup" off, or the two will conflict.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: rust
+            path: backend
+          - language: javascript-typescript
+            path: frontend
+          - language: actions
+            path: .github
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check for sources
+        id: present
+        env:
+          SRC_PATH: ${{ matrix.path }}
+        run: |
+          if [ -d "$SRC_PATH" ]; then echo "yes=true" >> "$GITHUB_OUTPUT"; else echo "::notice::$SRC_PATH not found; skipping"; fi
+
+      - name: Initialise CodeQL
+        if: steps.present.outputs.yes == 'true'
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+
+      - name: Analyze
+        if: steps.present.outputs.yes == 'true'
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: /language:${{ matrix.language }}

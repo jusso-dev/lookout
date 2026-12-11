@@ -1,0 +1,9 @@
+# Normalise line endings; shell scripts and nginx templates must stay LF so
+# they run inside Linux containers even when checked out on Windows.
+* text=auto eol=lf
+*.sh text eol=lf
+*.template text eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
+*.woff2 binary

@@ -1,0 +1,125 @@
+name: security
+
+# Dependency and vulnerability scanning (#132):
+# - cargo-deny: RustSec advisories, licences, bans and sources (backend/deny.toml)
+# - cargo-audit: RustSec advisories, second opinion
+# - pnpm audit: production npm dependencies
+# - dependency-review: blocks PRs that add vulnerable dependencies
+# Runs on PRs, on main and daily, so new advisories surface without a code change.
+# Accepting a risk is documented in SECURITY.md ("Dependency policy").
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cargo-deny:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check for backend
+        id: present
+        run: |
+          if [ -f backend/Cargo.lock ]; then echo "yes=true" >> "$GITHUB_OUTPUT"; else echo "::notice::backend/Cargo.lock not found; skipping"; fi
+
+      - name: Install cargo-deny
+        if: steps.present.outputs.yes == 'true'
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-deny@0.22.3
+
+      - name: cargo deny check
+        if: steps.present.outputs.yes == 'true'
+        working-directory: backend
+        run: cargo deny --locked check
+
+  cargo-audit:
+    name: cargo-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check for backend
+        id: present
+        run: |
+          if [ -f backend/Cargo.lock ]; then echo "yes=true" >> "$GITHUB_OUTPUT"; else echo "::notice::backend/Cargo.lock not found; skipping"; fi
+
+      - name: Install cargo-audit
+        if: steps.present.outputs.yes == 'true'
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-audit@0.23.0
+
+      - name: cargo audit
+        if: steps.present.outputs.yes == 'true'
+        working-directory: backend
+        # Advisory ignores live in deny.toml; mirror them here so both tools agree.
+        run: |
+          ignores=$(grep -oE 'RUSTSEC-[0-9]{4}-[0-9]{4}' deny.toml | sort -u | sed 's/^/--ignore /' | tr '\n' ' ')
+          # shellcheck disable=SC2086 # word splitting is intended
+          cargo audit --deny warnings $ignores
+
+  pnpm-audit:
+    name: pnpm audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check for frontend
+        id: present
+        run: |
+          if [ -f frontend/pnpm-lock.yaml ]; then echo "yes=true" >> "$GITHUB_OUTPUT"; else echo "::notice::frontend/pnpm-lock.yaml not found; skipping"; fi
+
+      - name: Set up pnpm
+        if: steps.present.outputs.yes == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: frontend/package.json
+
+      - name: Set up Node
+        if: steps.present.outputs.yes == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: frontend/.nvmrc
+
+      - name: pnpm audit (production dependencies)
+        if: steps.present.outputs.yes == 'true'
+        working-directory: frontend
+        run: pnpm audit --prod --audit-level high
+
+  dependency-review:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Dependency review
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          comment-summary-in-pr: never

@@ -4,7 +4,29 @@ Lookout will watch websites on a schedule and tell you when they change. It is a
 
 It is inspired by [changedetection.io](https://github.com/dgtlmoon/changedetection.io).
 
-**Status: planning.** There is no code yet. See the [roadmap](#roadmap) for the epics and milestones.
+**Status: early development.** The first backend, UI and packaging are landing now; nothing is released and things will break between versions. Do not rely on it for production monitoring yet. See the [roadmap](#roadmap) for the epics and milestones.
+
+## Quick start
+
+Needs Docker with Compose v2.
+
+```bash
+git clone https://github.com/jusso-dev/lookout.git
+cd lookout
+make env                              # .env with a random Postgres password
+docker compose up -d --build --wait   # or: make up
+make smoke                            # optional check of the running stack
+```
+
+Then open <http://localhost:8080>. Only the web UI is published; Postgres and the API stay on an internal network.
+
+## Documentation
+
+- [Self-hosting guide](docs/self-hosting.md): install, configuration, TLS, upgrades, backups, uninstall
+- [Contributing](CONTRIBUTING.md): development setup and pull request conventions
+- [Testing strategy](docs/testing.md)
+- [Security policy](SECURITY.md): report vulnerabilities privately
+- [Code of conduct](CODE_OF_CONDUCT.md)
 
 ## Roadmap
 
@@ -39,7 +61,7 @@ Task counts per milestone for each epic:
 
 All epics: [label:epic](https://github.com/jusso-dev/lookout/issues?q=is%3Aissue+label%3Aepic). Each epic links its tasks in a checklist.
 
-## Planned stack
+## Stack
 
 | Part | Tech |
 | --- | --- |
