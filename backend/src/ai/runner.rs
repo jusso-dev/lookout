@@ -15,6 +15,7 @@ use super::redact::Redacted;
 use super::{AiError, Analysed, ChangeAnalyser, Classification, DiffInput, PROMPT_VERSION};
 use crate::config::AiConfig;
 use crate::db::ai::{self, Outcome, Pending};
+use crate::metrics::METRICS;
 use crate::signals::Severity;
 
 /// Changes analysed per tick.
@@ -137,6 +138,7 @@ impl Runner {
     ) -> sqlx::Result<Option<Step<T>>> {
         let day = Utc::now().date_naive();
         if !ai::take_call(&self.pool, day, self.config.daily_call_budget).await? {
+            METRICS.ai_budget_exhausted.inc();
             tracing::warn!(
                 operation,
                 daily_call_budget = self.config.daily_call_budget,
@@ -156,6 +158,16 @@ impl Runner {
             ),
             Err(_) => ("error", None, None, None),
         };
+        METRICS
+            .ai_calls
+            .get_or_create(&[("operation", operation), ("outcome", outcome)])
+            .inc();
+        for (direction, n) in [("in", tokens_in), ("out", tokens_out)] {
+            METRICS
+                .ai_tokens
+                .get_or_create(&[("direction", direction)])
+                .inc_by(u64::from(n.unwrap_or(0)));
+        }
         let tokens = i64::from(tokens_in.unwrap_or(0)) + i64::from(tokens_out.unwrap_or(0));
         if tokens > 0 {
             ai::add_tokens(&self.pool, day, tokens).await?;

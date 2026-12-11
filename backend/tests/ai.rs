@@ -217,7 +217,7 @@ async fn analysis_is_queued_only_when_enabled_and_stored_without_touching_severi
     );
     assert_eq!(deliveries(&db.pool).await, alerts_before);
     // Alert payloads never carry model output, even on a later retry.
-    let claimed = lookout::db::deliveries::claim_due(&db.pool, 10, 60)
+    let claimed = lookout::db::deliveries::claim_due(&db.pool, 10, 60, 0)
         .await
         .unwrap();
     assert!(!claimed.is_empty());
@@ -403,6 +403,19 @@ async fn provider_outage_and_budget_never_block_and_are_recorded() {
         Some("classify: daily AI call budget reached")
     );
     assert_eq!(statuses[2].0.as_deref(), Some("budget_exhausted"));
+    let metrics = lookout::metrics::METRICS.render();
+    assert!(
+        metrics.contains("lookout_ai_budget_exhausted_total"),
+        "{metrics}"
+    );
+    assert!(
+        metrics.contains("lookout_ai_calls_total{operation=\"summarise\",outcome=\"ok\"}"),
+        "{metrics}"
+    );
+    assert!(
+        metrics.contains("lookout_ai_tokens_total{direction=\"in\"}"),
+        "{metrics}"
+    );
     let (calls, _) = lookout::db::ai::usage(&db.pool, chrono::Utc::now().date_naive())
         .await
         .unwrap();

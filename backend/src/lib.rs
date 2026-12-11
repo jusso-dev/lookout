@@ -13,6 +13,8 @@ pub mod filter;
 pub mod healthcheck;
 pub mod html;
 pub mod logging;
+pub mod metrics;
 pub mod net;
+pub mod robots;
 pub mod signals;
 pub mod worker;

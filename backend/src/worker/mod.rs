@@ -3,7 +3,7 @@
 
 pub mod check;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use sqlx::PgPool;
@@ -13,6 +13,9 @@ use tokio::task::JoinSet;
 use crate::config::{AnalysisConfig, WorkerConfig};
 use crate::db::watches::{self, Claimed};
 use crate::fetch::Fetcher;
+use crate::metrics::METRICS;
+use check::Politeness;
+use uuid::Uuid;
 
 /// Hands out per-host permits so one site is never hit by more than
 /// `per_host` checks at once.
@@ -51,6 +54,8 @@ pub struct Worker {
     analysis: AnalysisConfig,
     global: Arc<Semaphore>,
     hosts: HostLimiter,
+    /// Watches claimed and not yet finished, released on shutdown.
+    in_flight: Mutex<HashSet<Uuid>>,
 }
 
 impl Worker {
@@ -67,10 +72,13 @@ impl Worker {
             fetcher,
             config,
             analysis,
+            in_flight: Mutex::default(),
         }
     }
 
-    /// Run until `shutdown` resolves, then let in-flight checks finish.
+    /// Run until `shutdown` resolves. Then no new watches are claimed,
+    /// in-flight checks get `shutdown_grace` to finish, and the claims of
+    /// any still running are released so they run again straight away.
     pub async fn run(self, shutdown: impl std::future::Future<Output = ()>) {
         let this = Arc::new(self);
         let mut tasks = JoinSet::new();
@@ -79,7 +87,11 @@ impl Worker {
         tokio::pin!(shutdown);
         tracing::info!(
             tick_secs = this.config.tick.as_secs(),
+            batch = this.config.batch,
             concurrency = this.config.concurrency,
+            per_host_concurrency = this.config.per_host_concurrency,
+            host_min_gap_ms = this.config.host_min_gap.as_millis() as u64,
+            respect_robots = this.config.respect_robots,
             "worker started"
         );
         loop {
@@ -91,8 +103,27 @@ impl Worker {
                 }
             }
         }
-        tracing::info!(in_flight = tasks.len(), "worker stopping");
-        while tasks.join_next().await.is_some() {}
+        tracing::info!(
+            in_flight = tasks.len(),
+            grace_secs = this.config.shutdown_grace.as_secs(),
+            "worker stopping"
+        );
+        let drained = tokio::time::timeout(this.config.shutdown_grace, async {
+            while tasks.join_next().await.is_some() {}
+        })
+        .await;
+        if drained.is_err() {
+            tasks.abort_all();
+            while tasks.join_next().await.is_some() {}
+            let unfinished: Vec<Uuid> = this.in_flight.lock().expect("in flight").drain().collect();
+            match watches::release(&this.pool, &unfinished).await {
+                Ok(n) => tracing::warn!(released = n, "checks cut short; claims released"),
+                Err(e) => {
+                    tracing::error!(error = %e, "could not release claims; they expire with the lease")
+                }
+            }
+        }
+        tracing::info!("worker stopped");
     }
 
     /// Claim at most as many watches as there are free slots, so claimed
@@ -116,6 +147,8 @@ impl Worker {
                 }
             };
         for watch in claimed {
+            METRICS.queue_lag.observe(watch.lag_secs);
+            self.in_flight.lock().expect("in flight").insert(watch.id);
             let permit = self
                 .global
                 .clone()
@@ -136,10 +169,23 @@ impl Worker {
             .and_then(|u| u.host_str().map(str::to_owned))
             .unwrap_or_default();
         let _host_permit = self.hosts.acquire(&host).await;
-        if let Err(e) = check::run(&self.pool, &self.fetcher, &self.analysis, &watch).await {
+        let politeness = Politeness {
+            min_gap: self.config.host_min_gap,
+            respect_robots: self.config.respect_robots,
+        };
+        let result = check::run_with(
+            &self.pool,
+            &self.fetcher,
+            &self.analysis,
+            &politeness,
+            &watch,
+        )
+        .await;
+        if let Err(e) = result {
             // The lease expires and another tick retries the watch.
             tracing::error!(watch_id = %watch.id, error = %e, "check could not be recorded");
         }
+        self.in_flight.lock().expect("in flight").remove(&watch.id);
     }
 }
 

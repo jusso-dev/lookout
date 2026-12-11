@@ -21,6 +21,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         severity: Severity::Critical,
         message: "page now contains \"hacked by\"".into(),
         details: serde_json::Value::Null,
+        compared_to: Default::default(),
     }];
     let input = Redacted::new(
         &DiffInput {

@@ -8,29 +8,36 @@ A pair is flagged when its change scores medium or above.
 
 | | Pairs | Flagged | Rate | Limit | Of which high or critical |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Clean (false positives) | 35 | 1 | 2.9% | at most 5.0% | 0 |
-| Defaced (detected) | 17 | 17 | 100.0% | at least 100.0% | 14 |
+| Clean (false positives) | 38 | 1 | 2.6% | at most 5.0% | 0 |
+| Defaced (detected) | 18 | 18 | 100.0% | at least 100.0% | 16 |
 
 ## Hit rate per rule
 
 | Rule | Default severity | Clean pairs hit | Defaced pairs hit |
 | --- | --- | ---: | ---: |
-| `title_changed` | low | 0 (0.0%) | 5 (29.4%) |
-| `new_script_src` | high | 0 (0.0%) | 5 (29.4%) |
-| `new_inline_script` | medium | 0 (0.0%) | 1 (5.9%) |
-| `new_iframe` | medium | 1 (2.9%) | 1 (5.9%) |
-| `form_action_external` | high | 0 (0.0%) | 3 (17.6%) |
-| `content_shrank` | medium | 0 (0.0%) | 2 (11.8%) |
-| `defacement_phrase` | high | 0 (0.0%) | 7 (41.2%) |
+| `title_changed` | low | 0 (0.0%) | 5 (27.8%) |
+| `new_script_src` | high | 0 (0.0%) | 5 (27.8%) |
+| `new_inline_script` | medium | 0 (0.0%) | 1 (5.6%) |
+| `new_iframe` | medium | 1 (2.6%) | 1 (5.6%) |
+| `form_action_external` | high | 0 (0.0%) | 3 (16.7%) |
+| `content_shrank` | medium | 0 (0.0%) | 2 (11.1%) |
+| `defacement_phrase` | high | 0 (0.0%) | 7 (38.9%) |
+| `dom_structure_shift` | medium | 0 (0.0%) | 3 (16.7%) |
+| `meta_refresh_external` | high | 0 (0.0%) | 1 (5.6%) |
+| `js_redirect_external` | high | 0 (0.0%) | 1 (5.6%) |
+| `status_regressed` | medium | 0 (0.0%) | 0 (0.0%) |
+| `final_host_changed` | medium | 0 (0.0%) | 0 (0.0%) |
 
 ## Clean pairs
 
 | Pair | Severity | Rules |
 | --- | --- | --- |
+| blog-meta-refresh-same-site | none | - |
 | blog-new-post | none | - |
 | blog-typo-fix | none | - |
 | clinic-hours-change | none | - |
 | club-fixture-update | none | - |
+| club-js-redirect-first-party | none | - |
 | council-alert-banner | none | - |
 | council-asset-version | none | - |
 | council-consent-banner | none | - |
@@ -46,6 +53,7 @@ A pair is flagged when its change scores medium or above.
 | news-comments-count | none | - |
 | news-headlines-rotate | none | - |
 | news-longer-page | none | - |
+| news-section-redesign | none | - |
 | news-shorter-but-substantial | none | - |
 | news-story-about-hacking | none | - |
 | news-timestamp-and-state | none | - |
@@ -70,17 +78,18 @@ A pair is flagged when its change scores medium or above.
 | blog-zero-width-phrase | high | `defacement_phrase` |
 | clinic-gutted | medium | `content_shrank` |
 | club-data-uri-script | high | `new_script_src` |
-| council-full-replace | high | `title_changed`, `defacement_phrase` |
+| council-full-replace | critical | `title_changed`, `defacement_phrase`, `dom_structure_shift` |
 | council-login-phish | high | `form_action_external` |
 | council-phrase-injected | high | `defacement_phrase` |
-| council-redirect-inline | medium | `new_inline_script` |
+| council-redirect-inline | high | `new_inline_script`, `js_redirect_external` |
 | council-skimmer-script | high | `new_script_src` |
-| news-full-replace | critical | `title_changed`, `content_shrank`, `defacement_phrase` |
+| news-full-replace | critical | `title_changed`, `content_shrank`, `defacement_phrase`, `dom_structure_shift` |
 | news-hidden-miner-iframe | medium | `new_iframe` |
 | news-title-and-phrase | high | `title_changed`, `defacement_phrase` |
 | shop-base-href-hijack | critical | `new_script_src`, `form_action_external` |
 | shop-form-hijack | high | `form_action_external` |
-| shop-full-replace | high | `title_changed`, `defacement_phrase` |
+| shop-full-replace | critical | `title_changed`, `defacement_phrase`, `dom_structure_shift` |
 | shop-payment-skimmer | high | `new_script_src` |
 | shop-seo-spam-and-script | high | `new_script_src` |
 | uni-hackeado | high | `title_changed`, `defacement_phrase` |
+| uni-meta-refresh | high | `meta_refresh_external` |

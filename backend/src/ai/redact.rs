@@ -415,6 +415,7 @@ mod tests {
             severity: Severity::High,
             message: "page now says \"hacked by\"; mail admin@example.com".into(),
             details: serde_json::Value::Null,
+            compared_to: Default::default(),
         }];
         let r = Redacted::new(
             &input(

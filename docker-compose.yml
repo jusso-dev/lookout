@@ -70,6 +70,8 @@ services:
       context: ./backend
     command: ["serve"]
     <<: *hardening
+    # Longer than LOOKOUT_SHUTDOWN_GRACE_SECS so requests can drain.
+    stop_grace_period: 30s
     environment:
       <<: *backend-env
       LOOKOUT_BIND: 0.0.0.0:8080
@@ -97,6 +99,9 @@ services:
     image: ${LOOKOUT_BACKEND_IMAGE:-ghcr.io/jusso-dev/lookout-backend}:${LOOKOUT_VERSION:-edge}
     command: ["worker"]
     <<: *hardening
+    # Longer than LOOKOUT_SHUTDOWN_GRACE_SECS so checks can finish and
+    # unfinished claims are released.
+    stop_grace_period: 30s
     environment:
       <<: *backend-env
     tmpfs:

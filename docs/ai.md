@@ -79,7 +79,7 @@ If the input would exceed `LOOKOUT_AI_MAX_INPUT_CHARS`, Lookout keeps the diff h
 
 On the change: `ai_status`, `ai_summary`, `ai_verdict` (`likely_defacement`, `benign_churn` or `uncertain`), `ai_confidence` (0 to 1), `ai_reasons`, `ai_model`, `ai_prompt_version`, `ai_latency_ms`, `ai_tokens_in`, `ai_tokens_out`, `ai_error` and `ai_analysed_at`. All of them are returned by `GET /api/v1/changes/{id}` and are `null` until an analysis has run. The change list also includes `ai_status` and `ai_verdict`.
 
-Daily calls and tokens are counted in the `ai_usage` table. Logs record provider, model, prompt version, operation, outcome, token counts and latency for each call, **never** prompt or reply text.
+Daily calls and tokens are counted in the `ai_usage` table. With `LOOKOUT_METRICS_BIND` set, the worker also exports `lookout_ai_calls_total`, `lookout_ai_tokens_total` and `lookout_ai_budget_exhausted_total` ([metrics](metrics.md)). Logs record provider, model, prompt version, operation, outcome, token counts and latency for each call, **never** prompt or reply text.
 
 ## Validation of replies
 

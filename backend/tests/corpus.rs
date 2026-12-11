@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use lookout::html::HtmlLimits;
-use lookout::signals::{self, Config, Document, Meta, Overrides, RULES, Severity};
+use lookout::signals::{self, Config, Document, Meta, RULES, Severity};
 use url::Url;
 
 /// A change at or above this severity counts as flagged.
@@ -58,7 +58,11 @@ fn evaluate_set(kind: &str) -> Vec<Outcome> {
                 &after,
                 &Meta {
                     url: Some(&url),
-                    overrides: &Overrides::new(),
+                    before_url: Some(&url),
+                    watch_url: Some(&url),
+                    before_status: Some(200),
+                    status: Some(200),
+                    ..Meta::default()
                 },
                 &config,
             );

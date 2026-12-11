@@ -13,7 +13,8 @@ macro_rules! columns {
     () => {
         "w.id, w.name, w.url, w.interval_secs, w.enabled, \
     w.include_selectors, w.exclude_selectors, w.ignore_selectors, w.severity_overrides, \
-    w.ai_enabled, w.last_checked_at, w.next_check_at, w.last_changed_at, \
+    w.baseline_snapshot_id, w.script_allowlist, w.ignore_robots, w.alert_min_severity, w.ai_enabled, \
+    w.last_checked_at, w.next_check_at, w.last_changed_at, \
     w.consecutive_failures, w.last_error, w.created_at, w.updated_at, \
     (SELECT count(*) FROM changes c WHERE c.watch_id = w.id AND c.reviewed_at IS NULL) \
         AS unreviewed_count"
@@ -31,6 +32,12 @@ pub struct Watch {
     pub exclude_selectors: Vec<String>,
     pub ignore_selectors: Vec<String>,
     pub severity_overrides: Json<Overrides>,
+    /// Trusted snapshot every change is also compared against.
+    pub baseline_snapshot_id: Option<Uuid>,
+    pub script_allowlist: Vec<String>,
+    pub ignore_robots: bool,
+    /// Overrides each mapped channel's `min_severity` when set.
+    pub alert_min_severity: Option<String>,
     pub ai_enabled: bool,
     pub last_checked_at: Option<DateTime<Utc>>,
     pub next_check_at: DateTime<Utc>,
@@ -53,6 +60,9 @@ pub struct NewWatch {
     pub exclude_selectors: Vec<String>,
     pub ignore_selectors: Vec<String>,
     pub severity_overrides: Overrides,
+    pub script_allowlist: Vec<String>,
+    pub ignore_robots: bool,
+    pub alert_min_severity: Option<String>,
     pub ai_enabled: bool,
 }
 
@@ -67,6 +77,10 @@ pub struct WatchPatch {
     pub exclude_selectors: Option<Vec<String>>,
     pub ignore_selectors: Option<Vec<String>>,
     pub severity_overrides: Option<Overrides>,
+    pub script_allowlist: Option<Vec<String>>,
+    pub ignore_robots: Option<bool>,
+    /// `Some(None)` clears the override.
+    pub alert_min_severity: Option<Option<String>>,
     pub ai_enabled: Option<bool>,
 }
 
@@ -75,8 +89,8 @@ pub async fn create(pool: &PgPool, new: &NewWatch) -> sqlx::Result<Watch> {
     sqlx::query(
         "INSERT INTO watches (id, name, url, interval_secs, enabled, \
              include_selectors, exclude_selectors, ignore_selectors, severity_overrides, \
-             ai_enabled) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+             script_allowlist, ignore_robots, alert_min_severity, ai_enabled) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
     )
     .bind(id)
     .bind(&new.name)
@@ -87,6 +101,9 @@ pub async fn create(pool: &PgPool, new: &NewWatch) -> sqlx::Result<Watch> {
     .bind(&new.exclude_selectors)
     .bind(&new.ignore_selectors)
     .bind(Json(&new.severity_overrides))
+    .bind(&new.script_allowlist)
+    .bind(new.ignore_robots)
+    .bind(&new.alert_min_severity)
     .bind(new.ai_enabled)
     .execute(pool)
     .await?;
@@ -132,7 +149,10 @@ pub async fn update(pool: &PgPool, id: Uuid, patch: &WatchPatch) -> sqlx::Result
              exclude_selectors = COALESCE($7, exclude_selectors), \
              ignore_selectors = COALESCE($8, ignore_selectors), \
              severity_overrides = COALESCE($9, severity_overrides), \
-             ai_enabled = COALESCE($10, ai_enabled), \
+             script_allowlist = COALESCE($10, script_allowlist), \
+             ignore_robots = COALESCE($11, ignore_robots), \
+             alert_min_severity = CASE WHEN $12 THEN $13 ELSE alert_min_severity END, \
+             ai_enabled = COALESCE($14, ai_enabled), \
              next_check_at = CASE \
                  WHEN $4::int IS NOT NULL AND $4::int <> interval_secs \
                  THEN COALESCE(last_checked_at, now()) + make_interval(secs => $4::int) \
@@ -150,6 +170,10 @@ pub async fn update(pool: &PgPool, id: Uuid, patch: &WatchPatch) -> sqlx::Result
     .bind(&patch.exclude_selectors)
     .bind(&patch.ignore_selectors)
     .bind(patch.severity_overrides.as_ref().map(Json))
+    .bind(&patch.script_allowlist)
+    .bind(patch.ignore_robots)
+    .bind(patch.alert_min_severity.is_some())
+    .bind(patch.alert_min_severity.clone().flatten())
     .bind(patch.ai_enabled)
     .execute(pool)
     .await?;
@@ -166,6 +190,49 @@ pub async fn delete(pool: &PgPool, id: Uuid) -> sqlx::Result<bool> {
         .execute(pool)
         .await?;
     Ok(result.rows_affected() > 0)
+}
+
+/// Set the trusted baseline to one of the watch's successful snapshots.
+/// `Ok(None)` if the watch does not exist; `Err(())` if the snapshot is not
+/// a successful snapshot of this watch.
+pub async fn set_baseline(
+    pool: &PgPool,
+    id: Uuid,
+    snapshot_id: Uuid,
+) -> sqlx::Result<Option<Result<Watch, ()>>> {
+    let mut tx = pool.begin().await?;
+    if get(&mut *tx, id).await?.is_none() {
+        return Ok(None);
+    }
+    let updated = sqlx::query(
+        "UPDATE watches SET baseline_snapshot_id = $2, updated_at = now() \
+         WHERE id = $1 AND EXISTS (SELECT 1 FROM snapshots s \
+             WHERE s.id = $2 AND s.watch_id = $1 AND s.error IS NULL)",
+    )
+    .bind(id)
+    .bind(snapshot_id)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Ok(Some(Err(())));
+    }
+    let watch = get(&mut *tx, id).await?.ok_or(sqlx::Error::RowNotFound)?;
+    tx.commit().await?;
+    Ok(Some(Ok(watch)))
+}
+
+/// Clear the trusted baseline. `None` if the watch does not exist.
+pub async fn clear_baseline(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<Watch>> {
+    let updated = sqlx::query(
+        "UPDATE watches SET baseline_snapshot_id = NULL, updated_at = now() WHERE id = $1",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Ok(None);
+    }
+    get(pool, id).await
 }
 
 /// Make a watch due now. Returns false if it does not exist.
@@ -188,8 +255,18 @@ pub struct Claimed {
     pub exclude_selectors: Vec<String>,
     pub ignore_selectors: Vec<String>,
     pub severity_overrides: Json<Overrides>,
+    pub baseline_snapshot_id: Option<Uuid>,
+    pub script_allowlist: Vec<String>,
+    pub ignore_robots: bool,
+    /// Last edit to the watch. Validators are only sent once a check has
+    /// finished since then, so a filter change is never answered with
+    /// "not modified".
+    pub updated_at: DateTime<Utc>,
+    pub last_checked_at: Option<DateTime<Utc>>,
     /// Database time when the claim was made; the check's start time.
     pub claimed_at: DateTime<Utc>,
+    /// Seconds between becoming due and being claimed.
+    pub lag_secs: f64,
 }
 
 /// Claim up to `batch` due watches for `lease_secs`.
@@ -212,15 +289,28 @@ pub async fn claim_due(pool: &PgPool, batch: i64, lease_secs: i64) -> sqlx::Resu
                  FOR UPDATE SKIP LOCKED) \
              RETURNING w.id, w.url, w.interval_secs, w.consecutive_failures, w.next_check_at, \
                  w.include_selectors, w.exclude_selectors, w.ignore_selectors, \
-                 w.severity_overrides) \
+                 w.severity_overrides, w.baseline_snapshot_id, w.script_allowlist, \
+                 w.ignore_robots, w.updated_at, w.last_checked_at) \
          SELECT id, url, interval_secs, consecutive_failures, include_selectors, \
-             exclude_selectors, ignore_selectors, severity_overrides, now() AS claimed_at \
+             exclude_selectors, ignore_selectors, severity_overrides, baseline_snapshot_id, \
+             script_allowlist, ignore_robots, updated_at, last_checked_at, now() AS claimed_at, \
+             GREATEST(EXTRACT(EPOCH FROM now() - next_check_at), 0)::float8 AS lag_secs \
          FROM claimed ORDER BY next_check_at",
     )
     .bind(batch)
     .bind(lease_secs as f64)
     .fetch_all(pool)
     .await
+}
+
+/// Give back claims that will not finish (a worker shutting down), so the
+/// watches run again straight away instead of after the lease.
+pub async fn release(pool: &PgPool, ids: &[Uuid]) -> sqlx::Result<u64> {
+    let result = sqlx::query("UPDATE watches SET lease_until = NULL WHERE id = ANY($1)")
+        .bind(ids)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected())
 }
 
 /// How a check ended, for updating the watch row.
