@@ -1,0 +1,158 @@
+# Lookout: Docker Compose stack.
+#
+#   cp .env.example .env    # then set POSTGRES_PASSWORD
+#   docker compose up -d --build --wait
+#   open http://localhost:8080
+#
+# Only `web` is published. Postgres and the api stay on an internal network;
+# `web` proxies /api/ and /healthz to the api.
+# See docs/self-hosting.md for TLS, upgrades and backups.
+
+name: lookout
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-backend-env: &backend-env
+  # Passwords with URL-reserved characters (@ : / ? # %) must be
+  # percent-encoded here, or use DATABASE_URL_FILE instead.
+  DATABASE_URL: postgres://${POSTGRES_USER:-lookout}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-lookout}
+  LOOKOUT_ENV: ${LOOKOUT_ENV:-development}
+  LOOKOUT_PUBLIC_URL: ${LOOKOUT_PUBLIC_URL:-http://localhost:8080}
+  LOOKOUT_CORS_ORIGIN: ${LOOKOUT_CORS_ORIGIN:-}
+  LOOKOUT_LOG_FORMAT: ${LOOKOUT_LOG_FORMAT:-json}
+  # Encrypts alert channel secrets. Required when LOOKOUT_ENV=production.
+  LOOKOUT_SECRET_KEY: ${LOOKOUT_SECRET_KEY:-}
+  RUST_LOG: ${RUST_LOG:-info}
+
+services:
+  db:
+    image: docker.io/library/postgres:17.12-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lookout}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-lookout}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [backend]
+    shm_size: 128mb
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  api:
+    image: ${LOOKOUT_BACKEND_IMAGE:-ghcr.io/jusso-dev/lookout-backend}:${LOOKOUT_VERSION:-edge}
+    build:
+      context: ./backend
+    command: ["serve"]
+    <<: *hardening
+    environment:
+      <<: *backend-env
+      LOOKOUT_BIND: 0.0.0.0:8080
+    tmpfs:
+      - /tmp:size=16m
+    # egress: the api fetches pages for filter previews (SSRF-guarded).
+    networks: [backend, egress]
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      # /readyz is 503 while Postgres is unreachable.
+      test: ["CMD", "/usr/local/bin/lookout", "healthcheck", "--url", "http://127.0.0.1:8080/readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+
+  worker:
+    image: ${LOOKOUT_BACKEND_IMAGE:-ghcr.io/jusso-dev/lookout-backend}:${LOOKOUT_VERSION:-edge}
+    command: ["worker"]
+    <<: *hardening
+    environment:
+      <<: *backend-env
+    tmpfs:
+      - /tmp:size=16m
+    # The worker fetches watched sites, so it also joins the egress network.
+    networks: [backend, egress]
+    depends_on:
+      db:
+        condition: service_healthy
+      # serve applies migrations on start; the worker never migrates.
+      api:
+        condition: service_healthy
+    # The worker has no HTTP listener; restart policy covers crashes.
+    healthcheck:
+      disable: true
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+
+  web:
+    image: ${LOOKOUT_WEB_IMAGE:-ghcr.io/jusso-dev/lookout-web}:${LOOKOUT_VERSION:-edge}
+    build:
+      context: ./frontend
+    <<: *hardening
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    environment:
+      LOOKOUT_WEB_API_UPSTREAM: http://api:8080
+      LOOKOUT_WEB_API_BASE_URL: ${LOOKOUT_WEB_API_BASE_URL:-/api/v1}
+      LOOKOUT_WEB_AUTH_MODE: ${LOOKOUT_WEB_AUTH_MODE:-none}
+      LOOKOUT_WEB_AI_ENABLED: ${LOOKOUT_WEB_AI_ENABLED:-false}
+      LOOKOUT_WEB_CSP_CONNECT_SRC: ${LOOKOUT_WEB_CSP_CONNECT_SRC:-}
+    ports:
+      # Bind to 127.0.0.1 (LOOKOUT_WEB_BIND) when a reverse proxy on the
+      # same host terminates TLS.
+      - "${LOOKOUT_WEB_BIND:-0.0.0.0}:${LOOKOUT_WEB_PORT:-8080}:8080"
+    networks: [backend, frontend]
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/nginx-health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128M
+
+networks:
+  # No external access: db and api only talk to each other and to web.
+  backend:
+    internal: true
+  # Published port for web.
+  frontend: {}
+  # Outbound internet for fetching watched sites (worker, api previews).
+  egress: {}
+
+volumes:
+  pgdata: {}

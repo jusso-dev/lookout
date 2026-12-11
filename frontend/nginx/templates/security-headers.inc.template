@@ -1,0 +1,20 @@
+# Security headers (Epic 7, #88). Rendered into
+# /tmp/nginx/conf.d/security-headers.inc at start.
+#
+# nginx drops inherited add_header directives in any location that sets its
+# own, so every location that adds headers includes this file again.
+#
+# CSP:
+# - The production build has no inline scripts or styles, so 'self' is enough.
+# - connect-src covers same-origin /api/v1 and /config.json. If apiBaseUrl
+#   points at another origin, add it with LOOKOUT_WEB_CSP_CONNECT_SRC.
+# - frame-ancestors 'none' (plus X-Frame-Options for old browsers) blocks
+#   clickjacking. Fetched page content is never framed by the UI.
+add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'${LOOKOUT_WEB_CSP_CONNECT_SRC}; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; frame-src 'none'; worker-src 'self'; manifest-src 'self'" always;
+add_header X-Content-Type-Options "nosniff" always;
+add_header X-Frame-Options "DENY" always;
+add_header Referrer-Policy "no-referrer" always;
+add_header Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()" always;
+add_header Cross-Origin-Opener-Policy "same-origin" always;
+add_header Cross-Origin-Resource-Policy "same-origin" always;
+add_header X-Request-Id $request_id always;

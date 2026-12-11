@@ -1,0 +1,42 @@
+name: Feature request
+description: Suggest a new capability or an improvement.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [roadmap epics](https://github.com/jusso-dev/lookout/issues?q=is%3Aissue+label%3Aepic) first: it may already be planned.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What would you like Lookout to do?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false
+  - type: textarea
+    id: security
+    attributes:
+      label: Security and privacy considerations
+      description: Does this send data off the instance, fetch new kinds of URLs, or store sensitive data?
+    validations:
+      required: false
+  - type: checkboxes
+    id: etiquette
+    attributes:
+      label: Monitoring etiquette
+      options:
+        - label: This feature is for monitoring sites I own or have permission to monitor.
+          required: true

@@ -1,0 +1,12 @@
+# Local configuration and secrets. Never commit these.
+.env
+.env.*
+!.env.example
+secrets/
+docker-compose.override.yml
+
+# Editor and OS noise
+.DS_Store
+.idea/
+.vscode/
+*.swp

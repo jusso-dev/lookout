@@ -1,0 +1,15 @@
+# Keep the build context small and free of secrets.
+target/
+**/*.rs.bk
+.git
+.github
+.env
+.env.*
+*.pem
+*.key
+Dockerfile
+.dockerignore
+deny.toml
+# The builder image pins the toolchain; a `stable` toolchain file would make
+# rustup download a different one inside the build.
+rust-toolchain.toml

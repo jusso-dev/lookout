@@ -1,0 +1,57 @@
+# cargo-deny policy for the Lookout backend.
+# Run locally from backend/: `cargo deny --locked check`
+# Accepting a risk (ignoring an advisory or allowing a licence) is documented
+# in SECURITY.md under "Dependency policy".
+
+[graph]
+all-features = true
+
+[advisories]
+# RustSec advisory database (the same data cargo-audit uses).
+# Each ignore needs a reason, an owner and a review date, for example:
+# { id = "RUSTSEC-0000-0000", reason = "not reachable: ... (owner, review by YYYY-MM-DD)" },
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no safe upgrade; sqlx 0.9 depends on it as well. Only date/time arithmetic and formatting are used. Owner: @jusso-dev. Review by 2027-03-31 or when sqlx drops chrono." },
+]
+unmaintained = "workspace"
+yanked = "deny"
+
+[licenses]
+# Permissive licences compatible with shipping an MIT project and its images.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+# The backend uses rustls; keep OpenSSL out of the graph so the runtime
+# image needs no libssl.
+deny = [
+    { name = "openssl-sys", reason = "use rustls" },
+    { name = "native-tls", reason = "use rustls" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

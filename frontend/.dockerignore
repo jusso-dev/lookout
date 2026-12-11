@@ -1,0 +1,15 @@
+# Keep the build context small and free of secrets.
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+.vite/
+.git
+.env
+.env.*
+*.pem
+*.key
+*.log
+Dockerfile
+.dockerignore

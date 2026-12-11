@@ -1,0 +1,95 @@
+name: ci-lint
+
+# Lints the CI and packaging files themselves (#133):
+# - actionlint (with shellcheck) on every workflow
+# - every `uses:` is pinned to a full commit SHA
+# - every workflow declares top-level `permissions:`
+# - shellcheck on repository scripts
+# - compose file validates
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-lint-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ACTIONLINT_VERSION: 1.7.12
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+
+jobs:
+  lint:
+    name: Workflows, scripts and compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install actionlint (checksum verified)
+        run: |
+          set -euo pipefail
+          tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" actionlint
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: actionlint
+        run: actionlint -color
+
+      - name: Actions are pinned by SHA
+        run: |
+          set -euo pipefail
+          # Any `uses:` that is not a local action or docker:// must be owner/repo@<40-hex>.
+          bad=$(grep -rnE '^\s*-?\s*uses:\s*' .github/workflows \
+            | grep -vE 'uses:\s*\./' \
+            | grep -vE 'uses:\s*docker://' \
+            | grep -vE 'uses:\s*[^@[:space:]]+@[0-9a-f]{40}([[:space:]]|$)' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::Actions must be pinned to a full commit SHA with a version comment:"
+            echo "$bad"
+            exit 1
+          fi
+
+      - name: Workflows declare permissions
+        run: |
+          set -euo pipefail
+          status=0
+          for f in .github/workflows/*.yml .github/workflows/*.yaml; do
+            [ -e "$f" ] || continue
+            if ! grep -qE '^permissions:' "$f"; then
+              echo "::error file=$f::missing top-level permissions block"
+              status=1
+            fi
+          done
+          exit "$status"
+
+      - name: shellcheck
+        run: |
+          set -euo pipefail
+          shellcheck --version
+          shellcheck scripts/*.sh
+          if compgen -G 'frontend/nginx/*.sh' > /dev/null; then shellcheck -s sh frontend/nginx/*.sh; fi
+
+      - name: Scripts use LF line endings
+        run: |
+          set -euo pipefail
+          if grep -rlI $'\r' scripts frontend/nginx 2>/dev/null; then
+            echo "::error::CRLF line endings found (see .gitattributes)"; exit 1
+          fi
+
+      - name: Compose file validates
+        env:
+          POSTGRES_PASSWORD: ci-placeholder
+        run: docker compose config --quiet

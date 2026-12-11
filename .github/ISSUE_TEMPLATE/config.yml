@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/jusso-dev/lookout/security/advisories/new
+    about: Please report vulnerabilities privately, not in a public issue. See SECURITY.md.
+  - name: Self-hosting guide
+    url: https://github.com/jusso-dev/lookout/blob/main/docs/self-hosting.md
+    about: Install, configuration, upgrades and troubleshooting.

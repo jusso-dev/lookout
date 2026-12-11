@@ -1,0 +1,10 @@
+# Default owner for everything. Review from a code owner is required on main
+# once branch protection is configured (docs/branch-protection.md).
+* @jusso-dev
+
+# Security-sensitive paths, listed explicitly so they stay owned if the
+# default changes.
+/.github/        @jusso-dev
+/SECURITY.md     @jusso-dev
+/backend/deny.toml @jusso-dev
+/backend/migrations/ @jusso-dev

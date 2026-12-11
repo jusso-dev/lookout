@@ -1,0 +1,85 @@
+# Testing strategy
+
+This page sets one testing approach for Lookout: which kind of test to write, where it goes, what it may depend on, and which gates CI enforces. Each epic's testing plan builds on this page.
+
+## Principles
+
+- **Test behaviour, not implementation.** Assert on outputs, stored rows, HTTP responses and rendered UI, not on private helpers.
+- **Deterministic by default.** No test touches the public internet. Network access is limited to local fixture servers. Time comes from an injected clock, not `sleep`.
+- **Cheap to write.** Shared harnesses (Postgres, fixture HTTP server, mock AI provider) mean a new test is a few lines.
+- **Fast feedback first.** Most tests are unit tests that run in milliseconds. Slower layers cover what unit tests cannot.
+- **Hostile input is normal input.** Fetched pages, diffs and AI output are untrusted. Parsers and signals get property tests and fuzzing.
+
+## The pyramid
+
+| Layer | What it covers | Depends on | Where | Runs |
+| --- | --- | --- | --- | --- |
+| Unit | Pure functions: normalise, hash, diff, signal rules, config parsing, SSRF address classification, UI components and hooks | Nothing external | Rust: `#[cfg(test)] mod tests` beside the code. Frontend: `*.test.ts(x)` beside the code | Every PR |
+| Integration | Code against real Postgres and real HTTP: migrations, claim queries, repositories, API handlers, fetcher against scripted responses | Postgres 17, fixture HTTP server | `backend/tests/*.rs` | Every PR |
+| Contract | The HTTP API matches the published OpenAPI spec and the frontend's MSW handlers | Running api (in-process) | `backend/tests/contract_*.rs`; frontend MSW handlers typed from the spec | Every PR, once the spec lands (Epic 10) |
+| End to end | The whole stack through the browser: create a watch, detect a change, see it in the UI, alert delivered | Docker Compose stack, Playwright | `e2e/` | Compose smoke on every PR; full Playwright suite on `main` and nightly |
+
+When to use which:
+
+- If it can be a unit test, make it one. Pull logic out of handlers and SQL so it can be tested without I/O.
+- Use an integration test when the behaviour lives in SQL (locking, `SKIP LOCKED`, constraints, migrations) or in HTTP semantics (redirects, timeouts, compression, charsets).
+- Use a contract test when a change alters a request or response shape.
+- Use an end-to-end test only for user journeys that cross services. Keep the e2e suite small: one golden path plus critical error states.
+
+## Backend (Rust)
+
+- **Commands:** `cargo test --locked` from `backend/` (or `make test-backend`). CI also runs `cargo fmt --check` and `cargo clippy --all-targets --locked -- -D warnings`.
+- **Naming:** test functions describe behaviour: `claim_returns_each_due_watch_once`, `redirect_to_private_address_is_blocked`.
+- **Database tests:** read `DATABASE_URL`, create a uniquely named throwaway database per test, run migrations into it and drop it afterwards. Tests never share rows, so they can run in parallel. Locally, point `DATABASE_URL` at the compose `db` (publish it temporarily) or any Postgres 17; CI uses a `postgres:17` service container.
+- **Queries:** use runtime `sqlx::query` / `query_as`, never the compile-time macros, so building and unit testing need no database.
+- **HTTP fixtures:** a small in-process axum (or wiremock) server serves scripted sequences: content A then B, 5xx then 200, redirect chains (including to private addresses), slow responses, oversized bodies, gzip and bad charsets. Bind to `127.0.0.1:0` and read the assigned port to avoid collisions.
+- **Clock:** scheduling code takes a clock or uses database time (`now()`), so tests move time forward instead of sleeping.
+- **Property tests (proptest):** normalise and diff invariants, for example "normalising twice equals normalising once" and "applying a diff to A yields B".
+- **Fuzzing (cargo-fuzz):** HTML parsing and the signals module, run on a schedule in an isolated job without secrets.
+
+## Frontend (TypeScript)
+
+- **Commands:** `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build` from `frontend/`.
+- **Tools:** Vitest with jsdom, Testing Library (query by role and label, as a user would), MSW for API responses, and axe for accessibility checks in component tests.
+- **Naming and layout:** `Component.test.tsx` beside `Component.tsx`. Shared test utilities live in `src/test/`.
+- **States:** every screen has tests for loading, empty, error and populated states. Every page test runs an axe check.
+- **API mocks:** MSW handlers follow the API contract (envelope `{"items": [...], "total": n}` or `next_cursor`, and the `{"error": {...}}` error shape).
+
+## End to end and packaging
+
+- **Compose smoke** (`.github/workflows/compose-smoke.yml`, `make smoke`): builds both images, starts the stack with `docker compose up --wait`, and runs `scripts/smoke.sh`, which checks the UI shell, SPA fallback, security headers, `/config.json`, `/healthz` through the proxy and a watch create, read and delete round trip. It also checks the web container runs read-only as uid 10001, and that only `web` publishes a port.
+- **Playwright** (Epic 12, #148): the golden path (create a watch, detect a clean change, detect a defacement, alert reaches the webhook echo and Mailpit, UI shows it) with axe checks, against `docker-compose.test.yml` (db, fixture server, Mailpit, webhook echo).
+
+## Fixtures and test data
+
+- Backend fixtures live in `backend/tests/fixtures/`, e2e fixtures in `e2e/fixtures/`, each with a `README.md` giving provenance and licence.
+- Defacement samples are synthetic or sanitised. No live malicious payloads, no real personal data.
+- Test secrets are obviously fake (`test-only-not-a-secret`) and never reused elsewhere.
+
+## Quality gates
+
+| Gate | Where | Status |
+| --- | --- | --- |
+| fmt, clippy `-D warnings`, `cargo test --locked` | `backend.yml` | Required |
+| eslint, prettier, tsc, Vitest with axe, build | `frontend.yml` | Required |
+| Compose smoke | `compose-smoke.yml` | Required |
+| actionlint, SHA-pinned actions, shellcheck | `ci-lint.yml` | Required |
+| cargo-deny, cargo-audit, pnpm audit, dependency review | `security.yml` | Required |
+| CodeQL | `codeql.yml` | Required |
+| Coverage (`cargo llvm-cov`, Vitest v8) | planned (#149) | Advisory first, then a floor |
+
+## Flaky tests
+
+A test that fails intermittently is a bug. Do not retry it into passing.
+
+1. Open an issue labelled `testing` with the failing run link, and assign an owner.
+2. If it blocks others, mark it ignored (`#[ignore = "flaky: #<issue>"]` or `it.skip` with the issue number) in the same pull request that opens the issue.
+3. Fix or delete it within two weeks. Quarantined tests are reviewed before each release.
+
+## Running everything locally
+
+```bash
+make lint          # all linters
+make test          # backend and frontend tests (DATABASE_URL needed for backend integration tests)
+make up && make smoke   # full stack and smoke test
+```

@@ -1,0 +1,78 @@
+# Dependabot version updates (#132). Security updates are enabled separately
+# in repository settings (see docs/branch-protection.md).
+# Updates are grouped weekly to avoid PR storms; security updates still
+# arrive as soon as an advisory is published.
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directory: /backend
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels: [backend, security]
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      cargo-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels: [frontend, security]
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      npm-production:
+        dependency-type: production
+        update-types: [minor, patch]
+      npm-development:
+        dependency-type: development
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    labels: [ci]
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Base images in backend/Dockerfile and frontend/Dockerfile (pinned by digest).
+  - package-ecosystem: docker
+    directories:
+      - /backend
+      - /frontend
+    schedule:
+      interval: weekly
+      day: monday
+    labels: [ops]
+    commit-message:
+      prefix: "chore(docker)"
+    ignore:
+      # Major Postgres/Node/nginx moves need upgrade notes; do them by hand.
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
+
+  # postgres image in docker-compose.yml.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    labels: [ops]
+    commit-message:
+      prefix: "chore(docker)"
+    ignore:
+      # A Postgres major upgrade needs a dump/restore; see docs/self-hosting.md.
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
