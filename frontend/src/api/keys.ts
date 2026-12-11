@@ -8,4 +8,11 @@ export const keys = {
   changes: () => ["changes"] as const,
   changeQueue: (reviewed: boolean | undefined) => ["changes", "queue", { reviewed }] as const,
   change: (id: string) => ["changes", "detail", id] as const,
+  changeDeliveries: (id: string) => ["deliveries", "change", id] as const,
+  snapshotBody: (id: string) => ["snapshots", "body", id] as const,
+  channels: () => ["channels"] as const,
+  channelList: () => ["channels", "list"] as const,
+  channel: (id: string) => ["channels", "detail", id] as const,
+  watchChannels: (id: string) => ["channels", "watch", id] as const,
+  rules: () => ["rules"] as const,
 };

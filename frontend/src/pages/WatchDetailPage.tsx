@@ -12,6 +12,7 @@ import { Skeleton } from "../components/Skeleton";
 import { Time } from "../components/Time";
 import { useToast } from "../components/toast-context";
 import { WatchStatusBadge } from "../components/WatchStatusBadge";
+import { WatchChannels } from "../features/channels/WatchChannels";
 import { ChangeTable } from "../features/changes/ChangeTable";
 import { unreviewedFirst } from "../lib/changes";
 import { useSetReviewed } from "../features/changes/hooks";
@@ -318,6 +319,7 @@ export function WatchDetailPage() {
         <FailingBanner watch={w} />
         <Settings watch={w} />
         <ChangeHistory watchId={id} />
+        <WatchChannels watchId={id} />
         <RecentErrors watchId={id} />
       </div>
       <ConfirmDialog

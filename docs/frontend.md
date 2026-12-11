@@ -14,8 +14,10 @@ Run these from `frontend/` with Node 24 (`.nvmrc`) and the pnpm version pinned i
 | `pnpm format` | Prettier write |
 | `pnpm typecheck` | `tsc --noEmit` |
 | `pnpm test` | Vitest, Testing Library, MSW and axe |
-| `pnpm test:coverage` | Same, with a V8 coverage summary and `coverage/lcov.info` |
+| `pnpm test:coverage` | Same, with V8 coverage (`coverage/lcov.info`, `coverage-summary.json`) and the floors in `vite.config.ts` |
 | `pnpm build` | Typecheck, then a production build into `frontend/dist` (no source maps) |
+| `pnpm build:e2e` | The same bundle in `--mode e2e`, with an in-browser MSW mock API, into `frontend/dist-e2e` |
+| `pnpm test:e2e` | Build the e2e bundle and run Playwright (`e2e/`). First run: `pnpm exec playwright install chromium` |
 
 CI runs the same steps in `.github/workflows/frontend.yml`.
 
@@ -25,11 +27,13 @@ CI runs the same steps in `.github/workflows/frontend.yml`.
 src/
   api/          client.ts (fetch wrapper), endpoints.ts, types.ts, queryClient.ts, keys.ts
   components/   base components (Button, Input, Select, Dialog, Toast, Table, ...)
-  features/     watches/, changes/, diff/ (hooks, forms, diff parser and viewer)
+  features/     watches/, changes/, channels/, diff/ (hooks, forms, panels, diff parser and viewer)
+  mocks/        browser.ts: MSW worker for the e2e build only
   layout/       AppShell, RouteError, theme menu, offline banner
   pages/        one file per route, loaded lazily
   styles/       tokens.css, base.css, components.css
   test/         Vitest setup, MSW handlers, in-memory db, fixtures, axe helper
+e2e/            Playwright specs: golden path, axe per route, viewports, preferences, large diff
 ```
 
 ## Runtime configuration
@@ -100,12 +104,14 @@ All tokens are CSS custom properties in `src/styles/tokens.css`. Each colour use
 
 `src/components/` has Button, Link and ExternalLink, Input, Select, Checkbox, Switch, ListInput, Dialog and ConfirmDialog, Toast, Table, Badge, Tabs, Skeleton, EmptyState, ErrorState, ErrorSummary and PageHeader. Their tests in `components.test.tsx` cover props, keyboard behaviour, ARIA and an axe scan.
 
+**Catalogue:** `/catalogue` (linked from Settings) renders every component and state from the real components with sample data, including the AI panel states and the diff viewer. It needs no extra tooling, is covered by a Vitest axe test and is checked by Playwright on every PR (axe, viewports, zoom), so it cannot rot. Add new components there.
+
 Rules:
 
 - Never render API text as HTML. `dangerouslySetInnerHTML`, `innerHTML`, `outerHTML`, `insertAdjacentHTML` and `document.write` fail lint.
 - Select options must not use `""` as a value. Use a sentinel such as `all`.
 - Dialogs always have a title. They use the native `<dialog>` element, so nothing locks `body` pointer events. The shell still clears a stuck `pointer-events: none` on every route change as a safety net.
-- Status is never colour alone: badges carry text and diff lines carry `+` and `-` markers.
+- Status is never colour alone: badges carry text and diff lines carry `+` and `-` markers. AI verdicts are text labels ("Likely defacement") with an "AI-generated" badge.
 - Links to watched sites use `ExternalLink` (`noopener noreferrer`, http(s) only).
 
 ## Forms
@@ -129,4 +135,27 @@ Toasts render into two live regions that exist from first paint: `role=status` (
 
 ## Responsive behaviour
 
-The layout works from 360 px wide. Tables stack into labelled rows below 720 px. The diff scrolls sideways inside its own focusable region, so the page never does. Long URLs and names wrap.
+The layout works from 360 px wide. Tables stack into labelled rows below 720 px. The diff scrolls sideways inside its own focusable region, so the page never does. Long URLs and names wrap. Playwright checks every route at 360, 768 and 1280 px and at 200 percent zoom (a 640 px viewport at device scale 2) for horizontal page scroll.
+
+## Change view
+
+- **Diff:** inline or side by side, chosen with a radio group and remembered per browser (`localStorage` key `lookout.diffMode`). Unchanged runs longer than 10 lines collapse with "Show N unchanged lines". Above 400 rows the table is windowed: only the rows in view (plus 40 either side) are in the DOM, with spacer rows sized from measured row heights, so a 5,000-line diff scrolls smoothly. "Draw every line" renders everything (for browser find). A warning shows above 20,000 lines.
+- **Signals:** plain labels with the reason text from the API.
+- **AI analysis:** shown only when `aiEnabled` is true in `/config.json`. Reads the optional `ai_summary`, `ai_verdict`, `ai_confidence`, `ai_reasons`, `ai_status`, `ai_model` and `ai_error` fields, and handles the done, pending ("Analysing..."), failed (with retry via `POST /changes/{id}/analyse`), budget exhausted, skipped and off states. Output is labelled "AI-generated" and advisory.
+- **Snapshots:** loaded on request from `GET /api/v1/snapshots/{id}/body` (`text/plain`, `nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`). The text view is a `<pre>`. The rendered view is an `<iframe sandbox="" srcdoc>` whose document starts with a CSP meta tag (`default-src 'none'`), so scripts, forms, frames and network loads are all blocked. Snapshot bodies are the normalised text Lookout compared, so the rendered view is approximate.
+- **Ignore a region:** a dialog suggests a selector from the first changed line, previews it with `POST /filters/preview`, and PATCHes the watch's `ignore_selectors`; the API validates the selector. It applies from the next check.
+- **Alerts:** the delivery log from `GET /changes/{id}/deliveries`, with status, attempts, last HTTP status and error.
+
+## Channels
+
+`/channels` lists webhook channels with their minimum severity and state, and adds, edits, tests and deletes them. Secrets are write-only: the form shows "set" with a "Replace secret" action and never a value, offers a generated 64-character hex secret, and only sends `secret` when it is set or replaced. "Send test" shows the receiver's status code or error. Each watch page has a channel picker (`PUT /watches/{id}/channels`).
+
+## End-to-end tests
+
+`frontend/e2e/` runs with Playwright (Chromium) against the production bundle built in e2e mode, where `src/mocks/browser.ts` starts an MSW service worker with the same handlers and in-memory db as Vitest. No backend or Docker is needed. The mock db survives reloads within a test through `sessionStorage`, and `window.__lookoutMock` lets a spec add data (for example, a change "found" by the worker).
+
+- `golden-path.spec.ts`: add a watch with a filter preview, open its change, read the diff, mark it reviewed, pause and delete; the change view (side by side, AI, sandboxed snapshot, alerts); and channels.
+- `a11y.spec.ts`: axe (WCAG 2.2 A and AA tags, serious and critical fail) on every route in light and dark themes, viewport and zoom reflow, keyboard checks, reduced motion and forced colours.
+- `large-diff.spec.ts`: a 5,000-line diff keeps under 300 rows in the DOM in both layouts and the 95th percentile frame time while scrolling end to end stays under 100 ms.
+
+CI uploads traces and screenshots when a run fails. A full-stack run against compose (real API, fixture server, webhook echo, Mailpit) is still to come.

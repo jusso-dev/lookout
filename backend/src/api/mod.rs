@@ -8,6 +8,7 @@ pub mod limit;
 pub mod preview;
 pub mod request_id;
 pub mod rules;
+pub mod snapshots;
 pub mod watches;
 
 use axum::Router;
@@ -79,6 +80,7 @@ pub fn router_with_limits(
             post(changes::review).delete(changes::unreview),
         )
         .route("/rules", get(rules::list))
+        .route("/snapshots/{id}/body", get(snapshots::body))
         .route("/filters/preview", post(preview::preview))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)

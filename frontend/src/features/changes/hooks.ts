@@ -103,3 +103,45 @@ export function useSetReviewed() {
     },
   });
 }
+
+export function useChangeDeliveries(id: string) {
+  const api = useApi();
+  return useQuery({
+    queryKey: keys.changeDeliveries(id),
+    queryFn: ({ signal }) => api.listChangeDeliveries(id, signal),
+    select: (d) => d.items,
+  });
+}
+
+/** Snapshot text. Bodies never change, so the cache never goes stale. */
+export function useSnapshotBody(id: string | null | undefined, enabled: boolean) {
+  const api = useApi();
+  return useQuery({
+    queryKey: keys.snapshotBody(id ?? "none"),
+    queryFn: ({ signal }) => api.getSnapshotBody(id ?? "", signal),
+    enabled: enabled && Boolean(id),
+    staleTime: Infinity,
+  });
+}
+
+export function useRules() {
+  const api = useApi();
+  return useQuery({
+    queryKey: keys.rules(),
+    queryFn: ({ signal }) => api.listRules(signal),
+    select: (d) => new Map(d.items.map((r) => [r.id, r])),
+    staleTime: Infinity,
+  });
+}
+
+/** Re-run AI analysis (Epic 5). The endpoint ships with the AI backend. */
+export function useAnalyseChange(id: string) {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.analyseChange(id),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: keys.change(id) });
+    },
+  });
+}
