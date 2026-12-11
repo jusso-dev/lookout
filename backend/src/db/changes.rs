@@ -143,7 +143,7 @@ pub async fn list(
     }))
 }
 
-pub async fn get(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<ChangeDetail>> {
+pub async fn get(db: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option<ChangeDetail>> {
     sqlx::query_as(
         "SELECT c.id, c.watch_id, w.name AS watch_name, w.url AS watch_url, c.created_at, \
              c.from_snapshot_id, c.to_snapshot_id, \
@@ -165,7 +165,7 @@ pub async fn get(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<ChangeDetail>> 
          WHERE c.id = $1",
     )
     .bind(id)
-    .fetch_optional(pool)
+    .fetch_optional(db)
     .await
 }
 

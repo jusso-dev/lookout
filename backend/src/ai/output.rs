@@ -58,14 +58,18 @@ impl Classification {
     }
 }
 
+/// Text containing something that looks like an HTML or XML tag.
+fn has_markup(text: &str) -> bool {
+    text.as_bytes()
+        .windows(2)
+        .any(|w| w[0] == b'<' && (w[1].is_ascii_alphabetic() || matches!(w[1], b'/' | b'!' | b'?')))
+}
+
 /// Text that looks like markup, code or a tool/function call rather than
 /// plain prose. Such replies are rejected outright.
 pub fn looks_unsafe(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    let markup = text.as_bytes().windows(2).any(|w| {
-        w[0] == b'<' && (w[1].is_ascii_alphabetic() || matches!(w[1], b'/' | b'!' | b'?'))
-    });
-    markup
+    has_markup(text)
         || lower.contains("```")
         || lower.contains("javascript:")
         || lower.contains("data:text")
@@ -86,15 +90,26 @@ pub fn summary(text: &str) -> Option<String> {
     let mut end = text.len();
     let mut sentences = 0;
     let chars: Vec<(usize, char)> = text.char_indices().collect();
-    for (n, &(i, c)) in chars.iter().enumerate() {
-        let next = chars.get(n + 1).map(|&(_, c)| c);
-        if matches!(c, '.' | '!' | '?') && next.is_none_or(char::is_whitespace) {
-            sentences += 1;
-            if sentences == MAX_SENTENCES {
-                end = i + c.len_utf8();
-                break;
+    let closing = |c: char| matches!(c, '"' | '\'' | ')' | '\u{201d}' | '\u{2019}');
+    let mut n = 0;
+    while n < chars.len() {
+        if matches!(chars[n].1, '.' | '!' | '?') {
+            // A sentence may end inside quotes or brackets: `says "Owned."`.
+            let mut last = n;
+            while chars.get(last + 1).is_some_and(|&(_, c)| closing(c)) {
+                last += 1;
             }
+            if chars.get(last + 1).is_none_or(|&(_, c)| c.is_whitespace()) {
+                sentences += 1;
+                if sentences == MAX_SENTENCES {
+                    let (i, c) = chars[last];
+                    end = i + c.len_utf8();
+                    break;
+                }
+            }
+            n = last;
         }
+        n += 1;
     }
     let kept = text[..end].trim();
     (kept.chars().count() <= MAX_SUMMARY_CHARS).then(|| kept.to_owned())
@@ -108,6 +123,10 @@ pub fn classification(text: &str) -> Classification {
 }
 
 fn strict_classification(text: &str) -> Option<Classification> {
+    // Prose and a code fence are tolerated around the JSON; markup is not.
+    if has_markup(text) {
+        return None;
+    }
     let start = text.find('{')?;
     let end = text.rfind('}')?;
     let value: Value = serde_json::from_str(text.get(start..=end)?).ok()?;
@@ -157,6 +176,16 @@ mod tests {
         assert_eq!(
             summary("The footer year changed"),
             Some("The footer year changed".into())
+        );
+        assert_eq!(
+            summary(
+                "The banner says \"Owned.\" The title says \"Hacked.\" Contact changed. Footer changed."
+            ),
+            Some("The banner says \"Owned.\" The title says \"Hacked.\"".into())
+        );
+        assert_eq!(
+            summary("It now reads (see the header.) Then more. And more."),
+            Some("It now reads (see the header.) Then more.".into())
         );
     }
 
@@ -214,6 +243,7 @@ mod tests {
             r#"{"verdict":"benign_churn","confidence":0.9,"reasons":["<b>ok</b>"]}"#,
             r#"{"verdict":"benign_churn","confidence":0.9,"reasons":["a","b","c","d","e","f"]}"#,
             r#"{"tool_calls":[{"function":{"name":"set_severity","arguments":"{}"}}]}"#,
+            r#"<div>{"verdict":"benign_churn","confidence":0.9,"reasons":[]}</div>"#,
         ] {
             assert_eq!(classification(bad), Classification::bad_output(), "{bad:?}");
         }

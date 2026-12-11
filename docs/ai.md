@@ -14,7 +14,7 @@ The rule that matters most: **AI output is advisory.** Lookout's own heuristics 
 |---|---|
 | `null` | AI was not requested for this change (AI off for the instance or the watch) |
 | `pending` | Queued or running |
-| `done` | Stored. A summary or verdict may still be `null` if the reply failed validation or the second call could not be made; `ai_error` then says why |
+| `done` | Stored. `ai_summary` is `null` when the summary reply failed validation (no `ai_error` is set for that). A failed reply to classify is stored as `uncertain` with reason `bad output`. If the classify call itself failed or the budget ran out before it, `ai_verdict` is `null` and `ai_error` says why |
 | `failed` | The provider could not be reached or returned an error. `ai_error` holds a short reason |
 | `budget_exhausted` | The daily call budget was used up before this change |
 
@@ -51,7 +51,7 @@ Each call is one `POST {LOOKOUT_AI_BASE_URL}/chat/completions` with:
 
 The request headers are `Content-Type`, `User-Agent` (Lookout's own) and, if you set a key, `Authorization`.
 
-**Never sent:** full page bodies or snapshots, request or response headers of the watched site, cookies, watch credentials, alert channel settings or secrets, Lookout's own secrets, other watches, or any user data.
+**Never sent:** full page bodies or stored snapshots, request or response headers of the watched site, cookies, watch credentials, alert channel settings or secrets, Lookout's own secrets, other watches, or Lookout account data. The diff itself is page text: it can contain personal data that redaction does not recognise (see below).
 
 ### Redaction
 
@@ -143,7 +143,25 @@ Without the override, `LOOKOUT_AI_ALLOW_PRIVATE_BASE_URL=false` makes the SSRF g
 LOOKOUT_AI_PROVIDER=openai-compatible
 LOOKOUT_AI_BASE_URL=https://api.openai.com/v1
 LOOKOUT_AI_MODEL=gpt-4o-mini
-LOOKOUT_AI_API_KEY_FILE=/run/secrets/lookout_ai_key
+LOOKOUT_AI_API_KEY=sk-...      # or use a key file, below
+```
+
+To keep the key out of `.env`, use a Docker secret instead. Leave `LOOKOUT_AI_API_KEY` empty and add:
+
+```yaml
+# docker-compose.override.yml
+services:
+  api:
+    environment:
+      LOOKOUT_AI_API_KEY_FILE: /run/secrets/lookout_ai_key
+    secrets: [lookout_ai_key]
+  worker:
+    environment:
+      LOOKOUT_AI_API_KEY_FILE: /run/secrets/lookout_ai_key
+    secrets: [lookout_ai_key]
+secrets:
+  lookout_ai_key:
+    file: ./secrets/lookout_ai_key   # chmod 600, not committed
 ```
 
 ### Smoke test

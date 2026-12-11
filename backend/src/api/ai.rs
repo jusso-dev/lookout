@@ -85,11 +85,15 @@ pub async fn analyse(
         }
         Some(true) => {}
     }
-    if !ai::request(&state.pool, id).await? {
+    // Read back inside the transaction, so the response shows the pending
+    // state even if a worker finishes the analysis straight after commit.
+    let mut tx = state.pool.begin().await?;
+    if !ai::request(&mut *tx, id).await? {
         return Err(ApiError::not_found("change"));
     }
-    let change = changes::get(&state.pool, id)
+    let change = changes::get(&mut *tx, id)
         .await?
         .ok_or_else(|| ApiError::not_found("change"))?;
+    tx.commit().await?;
     Ok((StatusCode::ACCEPTED, Json(change)))
 }

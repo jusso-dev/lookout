@@ -125,18 +125,27 @@ pub struct Redacted {
 
 impl Redacted {
     pub fn new(input: &DiffInput<'_>, max_chars: usize) -> Self {
+        // URL and signals take at most half the budget; the diff gets the rest.
+        let head_room = max_chars / 2;
         let mut head = format!(
             "{DATA_START}\nPage: {}\nHeuristic severity: {}\nHeuristic signals:\n",
-            scrub(&public_url(input.url)),
+            shorten(&scrub(&public_url(input.url))),
             input.severity.as_str(),
         );
         if input.signals.is_empty() {
             head.push_str("- none\n");
         }
-        for s in input.signals {
+        for (n, s) in input.signals.iter().enumerate() {
             let line = format!("- [{}] {}: {}", s.severity.as_str(), s.rule_id, s.message);
-            head.push_str(&scrub(&shorten(&line)));
-            head.push('\n');
+            let line = shorten(&scrub(&line)) + "\n";
+            if head.chars().count() + line.chars().count() > head_room {
+                head.push_str(&format!(
+                    "- [{} more signals not shown]\n",
+                    input.signals.len() - n
+                ));
+                break;
+            }
+            head.push_str(&line);
         }
         head.push_str("Diff (lines starting with + were added, - were removed):\n");
 
@@ -213,13 +222,15 @@ fn hunks(diff: &str, scan_chars: usize) -> Vec<Hunk> {
     let mut raw: Vec<(String, usize)> = Vec::new();
     let mut scanned = 0;
     for line in diff.lines() {
-        if line.starts_with("--- ") || line.starts_with("+++ ") {
+        // File headers only come before the first hunk; inside a hunk,
+        // `+++ x` is an added line that starts with "++".
+        if raw.is_empty() && (line.starts_with("--- ") || line.starts_with("+++ ")) {
             continue;
         }
+        if scanned >= scan_chars {
+            break;
+        }
         if line.starts_with("@@") || raw.is_empty() {
-            if scanned >= scan_chars {
-                break;
-            }
             raw.push((String::new(), 0));
         }
         let (text, changed) = raw.last_mut().expect("pushed above");
@@ -391,6 +402,49 @@ mod tests {
         let r = Redacted::new(&input(&hunk.repeat(1_000), &[]), 1_000);
         assert!(r.truncated());
         assert!(r.as_str().contains("of 1000 hunks shown"), "{}", r.as_str());
+    }
+
+    #[test]
+    fn whole_block_fits_the_budget_and_hunk_text_is_kept() {
+        let long_url = format!("https://example.com/{}", "a".repeat(1_900));
+        let signals: Vec<Signal> = (0..50)
+            .map(|i| Signal {
+                rule_id: "new_iframe".into(),
+                severity: Severity::Medium,
+                message: format!("frame {i} {}", "x".repeat(250)),
+                details: serde_json::Value::Null,
+                compared_to: Default::default(),
+            })
+            .collect();
+        let input = DiffInput {
+            url: &long_url,
+            diff: "--- a\n+++ b\n@@ -1 +1 @@\n-Notice\n+++ Notice\n",
+            signals: &signals,
+            severity: Severity::High,
+        };
+        let r = Redacted::new(&input, 1_000);
+        assert!(r.as_str().chars().count() <= 1_000, "{}", r.as_str().len());
+        assert!(r.as_str().contains("more signals not shown"));
+        assert!(r.as_str().ends_with(DATA_END));
+        let r = Redacted::new(
+            &DiffInput {
+                signals: &[],
+                ..input
+            },
+            12_000,
+        );
+        assert!(r.as_str().contains("\n+++ Notice\n"), "{}", r.as_str());
+    }
+
+    #[test]
+    fn one_huge_hunk_is_scanned_only_up_to_a_limit() {
+        let diff = format!(
+            "@@ -1 +1,9999 @@\n{}",
+            "+line of page text\n".repeat(100_000)
+        );
+        let r = Redacted::new(&input(&diff, &[]), 1_000);
+        assert!(r.truncated());
+        assert!(r.as_str().chars().count() <= 1_000);
     }
 
     #[test]

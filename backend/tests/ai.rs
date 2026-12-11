@@ -422,6 +422,47 @@ async fn provider_outage_and_budget_never_block_and_are_recorded() {
     assert_eq!(calls, 3);
 }
 
+/// Turning AI off for a watch stops data being sent even for work that a
+/// runner already claimed.
+#[tokio::test]
+async fn claimed_work_is_not_sent_after_the_watch_turns_ai_off() {
+    let db = test_db!();
+    let server = FixtureServer::start().await;
+    insert_watch(&db.pool, server.url("/page").as_str(), true).await;
+    check_page(&db.pool, &server, "<p>one</p>", true).await;
+    check_page(&db.pool, &server, "<p>two</p>", true).await;
+    let claimed = lookout::db::ai::claim_pending(&db.pool, 10, 60.0)
+        .await
+        .unwrap();
+    assert_eq!(claimed.len(), 1);
+    let p = &claimed[0];
+    assert!(
+        lookout::db::ai::claim_current(&db.pool, p.id, p.claim)
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE watches SET ai_enabled = false")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(
+        !lookout::db::ai::claim_current(&db.pool, p.id, p.claim)
+            .await
+            .unwrap()
+    );
+    // A re-run takes the claim over, too.
+    sqlx::query("UPDATE watches SET ai_enabled = true")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    lookout::db::ai::request(&db.pool, p.id).await.unwrap();
+    assert!(
+        !lookout::db::ai::claim_current(&db.pool, p.id, p.claim)
+            .await
+            .unwrap()
+    );
+}
+
 #[tokio::test]
 async fn budget_is_per_utc_day_and_atomic() {
     let db = test_db!();

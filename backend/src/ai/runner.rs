@@ -97,6 +97,9 @@ impl Runner {
     }
 
     async fn analyse(&self, p: &Pending) -> sqlx::Result<()> {
+        if !ai::claim_current(&self.pool, p.id, p.claim).await? {
+            return Ok(());
+        }
         let input = Redacted::new(
             &DiffInput {
                 url: &p.watch_url,
@@ -112,6 +115,7 @@ impl Runner {
             .call("summarise", self.analyser.summarise(&input))
             .await?;
         let classification = match &summary {
+            Some(Ok(_)) if !ai::claim_current(&self.pool, p.id, p.claim).await? => return Ok(()),
             Some(Ok(_)) => {
                 self.call("classify", self.analyser.classify(&input))
                     .await?

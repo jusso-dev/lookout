@@ -8,7 +8,7 @@
 
 use chrono::NaiveDate;
 use sqlx::types::Json;
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use crate::ai::Classification;
@@ -155,7 +155,7 @@ pub async fn record(
 
 /// Queue a change for (re-)analysis now. Clears earlier results, so the
 /// re-run replaces them. Returns false if the change does not exist.
-pub async fn request(pool: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+pub async fn request(db: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<bool> {
     let result = sqlx::query(
         "UPDATE changes SET ai_status = 'pending', ai_next_attempt_at = now(), ai_claim = NULL, \
              ai_summary = NULL, ai_verdict = NULL, ai_confidence = NULL, ai_reasons = NULL, \
@@ -164,9 +164,23 @@ pub async fn request(pool: &PgPool, id: Uuid) -> sqlx::Result<bool> {
          WHERE id = $1",
     )
     .bind(id)
-    .execute(pool)
+    .execute(db)
     .await?;
     Ok(result.rows_affected() > 0)
+}
+
+/// Whether `claim` still owns the change and its watch still has AI on.
+/// Checked before each provider call, so turning AI off for a watch (or a
+/// re-run taking over the claim) stops data being sent mid-batch.
+pub async fn claim_current(pool: &PgPool, id: Uuid, claim: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM changes c JOIN watches w ON w.id = c.watch_id \
+             WHERE c.id = $1 AND c.ai_claim = $2 AND c.ai_status = 'pending' AND w.ai_enabled)",
+    )
+    .bind(id)
+    .bind(claim)
+    .fetch_one(pool)
+    .await
 }
 
 /// Whether AI is on for the change's watch, or `None` if no such change.
