@@ -1,0 +1,45 @@
+# Defacement phrases for the `defacement_phrase` rule.
+#
+# One phrase per line. Blank lines and lines starting with `#` are ignored.
+# Matching is case-insensitive, ignores zero-width characters and soft
+# hyphens, treats any run of whitespace as one space and only matches whole
+# words. A phrase fires only when it is newly present: if the previous
+# version already contained it, nothing is reported.
+#
+# To extend the list without a rebuild, put more phrases in a file of the
+# same format and point LOOKOUT_PHRASES_FILE at it; they are added to these.
+# To change the defaults, edit this file, then run the false positive
+# corpus test (see backend/tests/fixtures/defacement/README.md) and commit
+# the updated report.
+#
+# Prefer phrases that ordinary pages rarely use. "owned by" or "was here"
+# would fire on normal news and council pages.
+
+hacked by
+h4cked by
+h4ck3d by
+hacked by anonymous
+defaced by
+deface by
+pwned by
+0wned by
+0wn3d by
+greetz to
+greetz:
+special greetz
+your security is low
+your security is poor
+your security is weak
+fix your security
+patch your security
+we are anonymous
+we do not forgive
+we do not forget
+cyber caliphate
+
+# Other languages
+hackeado por
+hackeado pelo
+piraté par
+gehackt von
+hacklendi

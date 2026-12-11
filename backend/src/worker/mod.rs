@@ -10,7 +10,7 @@ use sqlx::PgPool;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 
-use crate::config::WorkerConfig;
+use crate::config::{AnalysisConfig, WorkerConfig};
 use crate::db::watches::{self, Claimed};
 use crate::fetch::Fetcher;
 
@@ -48,18 +48,25 @@ pub struct Worker {
     pool: PgPool,
     fetcher: Fetcher,
     config: WorkerConfig,
+    analysis: AnalysisConfig,
     global: Arc<Semaphore>,
     hosts: HostLimiter,
 }
 
 impl Worker {
-    pub fn new(pool: PgPool, fetcher: Fetcher, config: WorkerConfig) -> Self {
+    pub fn new(
+        pool: PgPool,
+        fetcher: Fetcher,
+        config: WorkerConfig,
+        analysis: AnalysisConfig,
+    ) -> Self {
         Self {
             global: Arc::new(Semaphore::new(config.concurrency)),
             hosts: HostLimiter::new(config.per_host_concurrency),
             pool,
             fetcher,
             config,
+            analysis,
         }
     }
 
@@ -129,7 +136,7 @@ impl Worker {
             .and_then(|u| u.host_str().map(str::to_owned))
             .unwrap_or_default();
         let _host_permit = self.hosts.acquire(&host).await;
-        if let Err(e) = check::run(&self.pool, &self.fetcher, &watch).await {
+        if let Err(e) = check::run(&self.pool, &self.fetcher, &self.analysis, &watch).await {
             // The lease expires and another tick retries the watch.
             tracing::error!(watch_id = %watch.id, error = %e, "check could not be recorded");
         }

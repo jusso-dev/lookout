@@ -96,9 +96,18 @@ async fn connect(config: &Config, max: u32) -> Result<sqlx::PgPool, BoxError> {
 async fn serve(config: Config) -> Result<(), BoxError> {
     let pool = connect(&config, 10).await?;
     db::migrate(&pool).await?;
+    // Previews make one attempt: a person is waiting for the answer.
+    let preview_fetcher = fetch::Fetcher::new(
+        &config::FetchConfig {
+            attempts: 1,
+            ..config.fetch.clone()
+        },
+        config.ssrf.clone(),
+    )?;
     let state = api::AppState {
         pool,
         max_page_size: config.api_max_page_size,
+        previewer: api::preview::Previewer::new(preview_fetcher, config.analysis.clone()),
     };
     let app = api::router(state, config.cors_origins.clone());
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
@@ -112,9 +121,14 @@ async fn serve(config: Config) -> Result<(), BoxError> {
 async fn run_worker(config: Config) -> Result<(), BoxError> {
     let pool = connect(&config, config.worker.concurrency as u32 + 2).await?;
     let fetcher = fetch::Fetcher::new(&config.fetch, config.ssrf.clone())?;
-    worker::Worker::new(pool, fetcher, config.worker.clone())
-        .run(shutdown_signal())
-        .await;
+    worker::Worker::new(
+        pool,
+        fetcher,
+        config.worker.clone(),
+        config.analysis.clone(),
+    )
+    .run(shutdown_signal())
+    .await;
     Ok(())
 }
 

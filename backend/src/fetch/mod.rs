@@ -41,6 +41,10 @@ pub enum FetchErrorKind {
     InvalidUrl(String),
     #[error("request failed: {0}")]
     Other(String),
+    /// Fetched, but the page could not be used (for example the watch's
+    /// filters could not be applied).
+    #[error("{0}")]
+    Unusable(String),
 }
 
 /// A failed fetch, with whatever response metadata was seen.
@@ -61,6 +65,16 @@ impl FetchError {
             final_url: None,
             content_type: None,
             retry_after: None,
+        }
+    }
+
+    /// A fetched page that cannot be used, keeping its response metadata.
+    pub fn unusable(page: &Page, message: String) -> Self {
+        Self {
+            status: Some(page.status),
+            final_url: Some(page.final_url.clone()),
+            content_type: page.content_type.clone(),
+            ..Self::new(FetchErrorKind::Unusable(message))
         }
     }
 

@@ -23,13 +23,16 @@ API conventions are in [docs/adr/0001-api-conventions.md](../docs/adr/0001-api-c
    marked `truncated`), accepted content types, charset decoding. Timeouts,
    connection errors, 5xx, 408 and 429 are retried with exponential backoff
    and jitter, honouring `Retry-After`, with at most 30 seconds of waiting.
-3. The text is normalised (lines trimmed, blank lines dropped, `\n` endings)
-   and hashed with SHA-256.
+3. For HTML pages, the watch's include, exclude and ignore selectors are
+   applied (`src/filter.rs`, order in [docs/filters.md](../docs/filters.md)).
+   Then the text is normalised (lines trimmed, blank lines dropped, `\n`
+   endings) and hashed with SHA-256.
    - First good fetch: stored as the baseline snapshot.
    - Same hash as the last good snapshot: nothing stored, `last_checked_at` moves.
    - Different hash: new snapshot plus a change with a unified diff (3 lines
-     of context). `signals::evaluate` runs here; it returns no signals until
-     Epic 4 adds rules.
+     of context). `signals::evaluate` runs the defacement rules over both
+     versions and the change stores the signals and a severity
+     ([docs/signals.md](../docs/signals.md)).
    - Error: a snapshot with `error` set and no hash; the baseline is
      untouched and `consecutive_failures` goes up.
 4. `next_check_at` is set to the check's start time plus the interval, so
@@ -63,6 +66,12 @@ an error that names the variable.
 | `LOOKOUT_USER_AGENT` | `Lookout/<version> (+https://github.com/jusso-dev/lookout)` | |
 | `LOOKOUT_SSRF_ALLOW` | unset | Comma list of CIDRs, IPs or host names that may resolve to private addresses. |
 | `LOOKOUT_SSRF_ALLOW_PRIVATE` | `false` | Allow all private ranges. Cloud metadata addresses stay blocked. |
+| `LOOKOUT_HTML_MAX_BYTES` | `8388608` | HTML larger than this is not parsed for filters or signals. |
+| `LOOKOUT_HTML_MAX_DEPTH` | `512` | Deepest element nesting parsed. |
+| `LOOKOUT_HTML_MAX_NODES` | `200000` | Most nodes parsed in one page. |
+| `LOOKOUT_SHRINK_RATIO` | `0.2` | `content_shrank` fires below this fraction of the previous size. |
+| `LOOKOUT_MIN_BODY_FOR_SHRINK` | `500` | Pages with less visible text (bytes) never count as shrinking. |
+| `LOOKOUT_PHRASES_FILE` | unset | Extra defacement phrases, one per line, added to `src/signals/phrases.txt`. |
 
 ### Secrets from files
 
@@ -103,6 +112,10 @@ Test helpers live in `tests/support/`:
   `Step::html`, `Step::status`, `Step::redirect`, `Step::gzip`,
   `Step::oversized`, `Step::latin1`, `Step::bad_charset`, `.delay(..)` and
   `.slow_body(..)`; requests walk through the steps and the last one repeats.
+
+`tests/fixtures/defacement/` holds the synthetic clean and defaced page pairs
+used by `tests/corpus.rs` to measure the defacement rules' false positive and
+detection rates; see its README.
 
 Migrations are in `migrations/` and run through `sqlx::migrate!`. Queries use
 runtime `sqlx::query`/`query_as`, so building never needs a database.
