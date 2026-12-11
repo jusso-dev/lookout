@@ -1,0 +1,334 @@
+//! Fetch a watched page over HTTP with limits and retries.
+
+pub mod retry;
+
+use std::time::{Duration, Instant, SystemTime};
+
+use futures_util::StreamExt;
+use reqwest::header::{CONTENT_TYPE, HeaderMap, RETRY_AFTER};
+use url::Url;
+
+use crate::config::FetchConfig;
+use crate::net::client::{find_blocked, find_too_many_redirects};
+use crate::net::{ClientOptions, GuardedClient, SsrfPolicy};
+use retry::{RetryPolicy, is_retryable_status, parse_retry_after};
+
+/// A successfully fetched, decoded page.
+#[derive(Debug, Clone)]
+pub struct Page {
+    pub status: u16,
+    pub final_url: String,
+    pub content_type: Option<String>,
+    pub text: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FetchErrorKind {
+    #[error("{0}")]
+    Blocked(String),
+    #[error("timed out")]
+    Timeout,
+    #[error("connection failed: {0}")]
+    Connect(String),
+    #[error("too many redirects")]
+    TooManyRedirects,
+    #[error("HTTP {0}")]
+    Status(u16),
+    #[error("unsupported content type {0:?}")]
+    UnsupportedContentType(String),
+    #[error("invalid URL: {0}")]
+    InvalidUrl(String),
+    #[error("request failed: {0}")]
+    Other(String),
+}
+
+/// A failed fetch, with whatever response metadata was seen.
+#[derive(Debug, Clone)]
+pub struct FetchError {
+    pub kind: FetchErrorKind,
+    pub status: Option<u16>,
+    pub final_url: Option<String>,
+    pub content_type: Option<String>,
+    retry_after: Option<Duration>,
+}
+
+impl FetchError {
+    fn new(kind: FetchErrorKind) -> Self {
+        Self {
+            kind,
+            status: None,
+            final_url: None,
+            content_type: None,
+            retry_after: None,
+        }
+    }
+
+    pub fn invalid_url(err: url::ParseError) -> Self {
+        Self::new(FetchErrorKind::InvalidUrl(err.to_string()))
+    }
+
+    pub fn is_retryable(&self) -> bool {
+        match &self.kind {
+            FetchErrorKind::Timeout | FetchErrorKind::Connect(_) => true,
+            FetchErrorKind::Status(code) => reqwest::StatusCode::from_u16(*code)
+                .map(is_retryable_status)
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct FetchResult {
+    pub outcome: Result<Page, FetchError>,
+    pub attempts: u32,
+    pub duration: Duration,
+}
+
+#[derive(Debug, Clone)]
+pub struct Fetcher {
+    client: GuardedClient,
+    max_body_bytes: usize,
+    retry: RetryPolicy,
+}
+
+impl Fetcher {
+    pub fn new(config: &FetchConfig, policy: SsrfPolicy) -> reqwest::Result<Self> {
+        let options = ClientOptions {
+            timeout: config.timeout,
+            max_redirects: config.max_redirects,
+            user_agent: config.user_agent.clone(),
+        };
+        Ok(Self {
+            client: GuardedClient::new(&options, policy)?,
+            max_body_bytes: config.max_body_bytes,
+            retry: RetryPolicy::new(config.attempts),
+        })
+    }
+
+    /// Replace the retry policy (tests use a short base delay).
+    pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
+        self.retry = retry;
+        self
+    }
+
+    /// Fetch with retries for timeouts, connection errors, 5xx, 408 and 429.
+    pub async fn fetch(&self, url: &Url) -> FetchResult {
+        let started = Instant::now();
+        let mut waited = Duration::ZERO;
+        let mut attempt = 1;
+        loop {
+            let outcome = self.fetch_once(url).await;
+            let delay = match &outcome {
+                Err(e) if e.is_retryable() => self.retry.next_delay(attempt, e.retry_after, waited),
+                _ => None,
+            };
+            let Some(delay) = delay else {
+                return FetchResult {
+                    outcome,
+                    attempts: attempt,
+                    duration: started.elapsed(),
+                };
+            };
+            tracing::debug!(
+                attempt,
+                delay_ms = delay.as_millis() as u64,
+                "retrying fetch"
+            );
+            tokio::time::sleep(delay).await;
+            waited += delay;
+            attempt += 1;
+        }
+    }
+
+    async fn fetch_once(&self, url: &Url) -> Result<Page, FetchError> {
+        let request = self
+            .client
+            .get(url.clone())
+            .map_err(|b| FetchError::new(FetchErrorKind::Blocked(b.to_string())))?;
+        let response = request.send().await.map_err(classify)?;
+
+        let status = response.status();
+        let final_url = response.url().to_string();
+        let content_type = header_str(response.headers(), CONTENT_TYPE);
+        let with_meta = |kind| FetchError {
+            kind,
+            status: Some(status.as_u16()),
+            final_url: Some(final_url.clone()),
+            content_type: content_type.clone(),
+            retry_after: None,
+        };
+
+        if !status.is_success() {
+            let mut err = with_meta(FetchErrorKind::Status(status.as_u16()));
+            err.retry_after = header_str(response.headers(), RETRY_AFTER)
+                .and_then(|v| parse_retry_after(&v, SystemTime::now()));
+            return Err(err);
+        }
+        if let Some(ct) = &content_type
+            && !is_accepted_content_type(ct)
+        {
+            return Err(with_meta(FetchErrorKind::UnsupportedContentType(
+                ct.clone(),
+            )));
+        }
+
+        let (bytes, truncated) =
+            read_limited(response, self.max_body_bytes)
+                .await
+                .map_err(|e| {
+                    let mut err = classify(e);
+                    err.status = Some(status.as_u16());
+                    err.final_url = Some(final_url.clone());
+                    err
+                })?;
+
+        Ok(Page {
+            status: status.as_u16(),
+            text: decode(&bytes, content_type.as_deref()),
+            final_url,
+            content_type,
+            truncated,
+        })
+    }
+}
+
+/// Read the body as a stream and stop at `max` bytes. Counts decoded bytes,
+/// so a small gzip body cannot expand past the limit.
+async fn read_limited(response: reqwest::Response, max: usize) -> reqwest::Result<(Vec<u8>, bool)> {
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        let room = max - body.len();
+        if chunk.len() > room {
+            body.extend_from_slice(&chunk[..room]);
+            return Ok((body, true));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok((body, false))
+}
+
+fn classify(err: reqwest::Error) -> FetchError {
+    if let Some(blocked) = find_blocked(&err) {
+        return FetchError::new(FetchErrorKind::Blocked(blocked.to_string()));
+    }
+    if find_too_many_redirects(&err).is_some() {
+        return FetchError::new(FetchErrorKind::TooManyRedirects);
+    }
+    let kind = if err.is_timeout() {
+        FetchErrorKind::Timeout
+    } else if err.is_connect() || err.is_request() || err.is_body() {
+        FetchErrorKind::Connect(root_cause(&err))
+    } else {
+        FetchErrorKind::Other(root_cause(&err))
+    };
+    FetchError::new(kind)
+}
+
+/// Innermost error message, without the URL reqwest adds at the top level.
+fn root_cause(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut current = err;
+    while let Some(next) = current.source() {
+        current = next;
+    }
+    current.to_string()
+}
+
+fn header_str(headers: &HeaderMap, name: reqwest::header::HeaderName) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+}
+
+fn mime(content_type: &str) -> String {
+    content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// text/*, application/xhtml+xml and application/json. A missing content
+/// type is treated as text.
+pub fn is_accepted_content_type(content_type: &str) -> bool {
+    let mime = mime(content_type);
+    mime.starts_with("text/") || mime == "application/xhtml+xml" || mime == "application/json"
+}
+
+/// Decode with the charset from the content type, falling back to lossy
+/// UTF-8 for missing or unknown labels.
+pub fn decode(bytes: &[u8], content_type: Option<&str>) -> String {
+    let encoding = content_type
+        .and_then(|ct| {
+            ct.split(';').skip(1).find_map(|param| {
+                let (key, value) = param.split_once('=')?;
+                key.trim()
+                    .eq_ignore_ascii_case("charset")
+                    .then(|| value.trim().trim_matches('"').to_owned())
+            })
+        })
+        .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
+        .unwrap_or(encoding_rs::UTF_8);
+    let (text, _, _) = encoding.decode(bytes);
+    text.into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_type_gate() {
+        for ok in [
+            "text/html",
+            "text/html; charset=utf-8",
+            "TEXT/PLAIN",
+            "application/xhtml+xml",
+            "application/json; charset=utf-8",
+        ] {
+            assert!(is_accepted_content_type(ok), "{ok}");
+        }
+        for bad in [
+            "image/png",
+            "application/octet-stream",
+            "application/pdf",
+            "",
+        ] {
+            assert!(!is_accepted_content_type(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn decodes_with_charset_hint() {
+        assert_eq!(
+            decode(b"caf\xe9", Some("text/html; charset=iso-8859-1")),
+            "café"
+        );
+        assert_eq!(
+            decode(b"caf\xe9", Some("text/html; charset=\"latin1\"")),
+            "café"
+        );
+        assert_eq!(decode("café".as_bytes(), Some("text/html")), "café");
+        assert_eq!(
+            decode(b"caf\xe9", Some("text/html; charset=bogus")),
+            "caf\u{fffd}"
+        );
+        assert_eq!(decode(b"ok", None), "ok");
+    }
+
+    #[test]
+    fn retryable_errors() {
+        assert!(FetchError::new(FetchErrorKind::Timeout).is_retryable());
+        assert!(FetchError::new(FetchErrorKind::Connect("refused".into())).is_retryable());
+        assert!(FetchError::new(FetchErrorKind::Status(503)).is_retryable());
+        assert!(FetchError::new(FetchErrorKind::Status(429)).is_retryable());
+        assert!(!FetchError::new(FetchErrorKind::Status(404)).is_retryable());
+        assert!(!FetchError::new(FetchErrorKind::Blocked("x".into())).is_retryable());
+        assert!(!FetchError::new(FetchErrorKind::TooManyRedirects).is_retryable());
+    }
+}

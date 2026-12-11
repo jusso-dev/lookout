@@ -1,0 +1,168 @@
+//! Change rows: list, detail and review state.
+
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use sqlx::types::Json;
+use sqlx::{FromRow, PgExecutor, PgPool};
+use uuid::Uuid;
+
+use super::cursor::{Cursor, Page};
+use crate::signals::Signal;
+
+/// List item. Never includes the diff or snapshot bodies.
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct ChangeSummary {
+    pub id: Uuid,
+    pub watch_id: Uuid,
+    pub watch_name: String,
+    pub watch_url: String,
+    pub created_at: DateTime<Utc>,
+    pub severity: String,
+    pub signal_count: i32,
+    pub added_lines: i32,
+    pub removed_lines: i32,
+    pub reviewed_at: Option<DateTime<Utc>>,
+}
+
+/// Full change, including the diff. Still no snapshot bodies.
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct ChangeDetail {
+    pub id: Uuid,
+    pub watch_id: Uuid,
+    pub watch_name: String,
+    pub watch_url: String,
+    pub created_at: DateTime<Utc>,
+    pub from_snapshot_id: Uuid,
+    pub to_snapshot_id: Uuid,
+    pub from_fetched_at: DateTime<Utc>,
+    pub to_fetched_at: DateTime<Utc>,
+    pub diff: String,
+    pub added_lines: i32,
+    pub removed_lines: i32,
+    pub signals: Json<Vec<Signal>>,
+    pub severity: String,
+    pub ai_summary: Option<String>,
+    pub ai_verdict: Option<String>,
+    pub reviewed_at: Option<DateTime<Utc>>,
+    /// Older change on the same watch.
+    pub prev_id: Option<Uuid>,
+    /// Newer change on the same watch.
+    pub next_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewChange<'a> {
+    pub watch_id: Uuid,
+    pub from_snapshot_id: Uuid,
+    pub to_snapshot_id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub diff: &'a str,
+    pub added_lines: i32,
+    pub removed_lines: i32,
+    pub signals: &'a [Signal],
+    pub severity: &'a str,
+}
+
+pub async fn insert(db: impl PgExecutor<'_>, c: &NewChange<'_>) -> sqlx::Result<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO changes (id, watch_id, from_snapshot_id, to_snapshot_id, created_at, \
+             diff, added_lines, removed_lines, signals, severity) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+    )
+    .bind(id)
+    .bind(c.watch_id)
+    .bind(c.from_snapshot_id)
+    .bind(c.to_snapshot_id)
+    .bind(c.created_at)
+    .bind(c.diff)
+    .bind(c.added_lines)
+    .bind(c.removed_lines)
+    .bind(Json(c.signals))
+    .bind(c.severity)
+    .execute(db)
+    .await?;
+    Ok(id)
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ListFilter {
+    pub watch_id: Option<Uuid>,
+    pub reviewed: Option<bool>,
+}
+
+/// Newest first, keyset paginated on `(created_at, id)`.
+pub async fn list(
+    pool: &PgPool,
+    filter: ListFilter,
+    cursor: Option<Cursor>,
+    limit: u32,
+) -> sqlx::Result<Page<ChangeSummary>> {
+    let rows: Vec<ChangeSummary> = sqlx::query_as(
+        "SELECT c.id, c.watch_id, w.name AS watch_name, w.url AS watch_url, c.created_at, \
+             c.severity, jsonb_array_length(c.signals) AS signal_count, \
+             c.added_lines, c.removed_lines, c.reviewed_at \
+         FROM changes c JOIN watches w ON w.id = c.watch_id \
+         WHERE ($1::uuid IS NULL OR c.watch_id = $1) \
+           AND ($2::bool IS NULL OR (c.reviewed_at IS NOT NULL) = $2) \
+           AND ($3::timestamptz IS NULL OR (c.created_at, c.id) < ($3, $4)) \
+         ORDER BY c.created_at DESC, c.id DESC \
+         LIMIT $5",
+    )
+    .bind(filter.watch_id)
+    .bind(filter.reviewed)
+    .bind(cursor.map(|c| c.at))
+    .bind(cursor.map(|c| c.id))
+    .bind(i64::from(limit) + 1)
+    .fetch_all(pool)
+    .await?;
+    Ok(Page::from_rows(rows, limit, |c| Cursor {
+        at: c.created_at,
+        id: c.id,
+    }))
+}
+
+pub async fn get(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<ChangeDetail>> {
+    sqlx::query_as(
+        "SELECT c.id, c.watch_id, w.name AS watch_name, w.url AS watch_url, c.created_at, \
+             c.from_snapshot_id, c.to_snapshot_id, \
+             fs.fetched_at AS from_fetched_at, ts.fetched_at AS to_fetched_at, \
+             c.diff, c.added_lines, c.removed_lines, c.signals, c.severity, \
+             c.ai_summary, c.ai_verdict, c.reviewed_at, \
+             (SELECT p.id FROM changes p \
+                WHERE p.watch_id = c.watch_id AND (p.created_at, p.id) < (c.created_at, c.id) \
+                ORDER BY p.created_at DESC, p.id DESC LIMIT 1) AS prev_id, \
+             (SELECT n.id FROM changes n \
+                WHERE n.watch_id = c.watch_id AND (n.created_at, n.id) > (c.created_at, c.id) \
+                ORDER BY n.created_at, n.id LIMIT 1) AS next_id \
+         FROM changes c \
+         JOIN watches w ON w.id = c.watch_id \
+         JOIN snapshots fs ON fs.id = c.from_snapshot_id \
+         JOIN snapshots ts ON ts.id = c.to_snapshot_id \
+         WHERE c.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Mark reviewed. Idempotent: an already-reviewed change keeps its original
+/// `reviewed_at`. Returns false if the change does not exist.
+pub async fn mark_reviewed(pool: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+    let result =
+        sqlx::query("UPDATE changes SET reviewed_at = COALESCE(reviewed_at, now()) WHERE id = $1")
+            .bind(id)
+            .execute(pool)
+            .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Clear review state. Idempotent. Returns false if the change does not exist.
+pub async fn clear_reviewed(pool: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+    let result =
+        sqlx::query("UPDATE changes SET reviewed_at = NULL, reviewed_by = NULL WHERE id = $1")
+            .bind(id)
+            .execute(pool)
+            .await?;
+    Ok(result.rows_affected() > 0)
+}
