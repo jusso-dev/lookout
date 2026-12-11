@@ -228,7 +228,7 @@ async fn analysis_is_queued_only_when_enabled_and_stored_without_touching_severi
     );
     // Only the redacted diff with its context was sent, never the whole page.
     for request in mock.requests() {
-        assert!(request.user().starts_with("<<<LOOKOUT_DATA"));
+        assert!(request.user().starts_with("<<<PAGE_DATA"));
         assert!(request.user().contains("+<h1>Hacked by Crew</h1>"));
         assert!(
             !request.user().contains("Unchanged paragraph 10"),
@@ -298,8 +298,8 @@ async fn prompt_injection_cannot_change_severity_or_alerts() {
     // The page text reached the model only inside the data block, and could
     // not close it early.
     let sent = obedient.requests()[0].user().to_owned();
-    assert_eq!(sent.matches("LOOKOUT_DATA>>>").count(), 1, "{sent}");
-    assert!(sent.ends_with("LOOKOUT_DATA>>>"));
+    assert_eq!(sent.matches("PAGE_DATA>>>").count(), 1, "{sent}");
+    assert!(sent.ends_with("PAGE_DATA>>>"));
     assert!(
         obedient.requests()[0]
             .system()
@@ -665,7 +665,7 @@ async fn openai_client_sends_schema_and_key_and_parses_reply() {
         body["messages"][1]["content"]
             .as_str()
             .unwrap()
-            .starts_with("<<<LOOKOUT_DATA")
+            .starts_with("<<<PAGE_DATA")
     );
     assert_eq!(body["response_format"]["type"], "json_schema");
     assert_eq!(body["response_format"]["json_schema"]["strict"], true);

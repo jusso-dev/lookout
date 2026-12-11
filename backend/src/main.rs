@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use lookout::alert::Alerting;
 use lookout::alert::dispatch::Dispatcher;
 use lookout::config::{self, Config, ProcessEnv};
-use lookout::{ai, api, db, fetch, healthcheck, logging, worker};
+use lookout::{ai, api, config_reference, db, fetch, healthcheck, logging, worker};
 
 #[derive(Parser)]
 #[command(
@@ -34,6 +34,12 @@ enum Command {
         #[arg(long, default_value_t = 5)]
         timeout: u64,
     },
+    /// Show configuration information.
+    Config {
+        /// Print the Markdown reference of every environment variable.
+        #[arg(long, required = true)]
+        print_reference: bool,
+    },
 }
 
 #[tokio::main]
@@ -52,6 +58,11 @@ async fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+
+    if let Command::Config { .. } = &cli.command {
+        print!("{}", config_reference::markdown());
+        return ExitCode::SUCCESS;
     }
 
     match config::log_format(&ProcessEnv) {
@@ -84,7 +95,9 @@ async fn run(command: Command) -> Result<(), BoxError> {
             tracing::info!("migrations applied");
             Ok(())
         }
-        Command::Healthcheck { .. } => unreachable!("handled before config is loaded"),
+        Command::Healthcheck { .. } | Command::Config { .. } => {
+            unreachable!("handled before config is loaded")
+        }
     }
 }
 

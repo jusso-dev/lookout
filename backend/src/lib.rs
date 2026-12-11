@@ -4,6 +4,7 @@ pub mod ai;
 pub mod alert;
 pub mod api;
 pub mod config;
+pub mod config_reference;
 pub mod content;
 pub mod crypto;
 pub mod db;

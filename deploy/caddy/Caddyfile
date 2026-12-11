@@ -1,0 +1,25 @@
+# Lookout behind Caddy with automatic HTTPS (#196).
+# Used by deploy/caddy/docker-compose.caddy.yml; see docs/self-hosting.md.
+{
+	email {$LOOKOUT_ACME_EMAIL}
+}
+
+{$LOOKOUT_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	# Recommended until Lookout has accounts (Epic 6):
+	# basic_auth {
+	# 	admin <hash from `caddy hash-password`>
+	# }
+
+	reverse_proxy web:8080 {
+		# Stream responses straight through: live updates use server-sent events.
+		flush_interval -1
+		# Caddy sets X-Forwarded-For/-Proto/-Host and keeps Host by default.
+	}
+}

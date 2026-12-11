@@ -282,7 +282,7 @@ mod tests {
     #[test]
     fn prompts_tell_the_model_page_text_is_data() {
         for prompt in [SUMMARISE_PROMPT, CLASSIFY_PROMPT] {
-            assert!(prompt.contains("LOOKOUT_DATA"), "{prompt}");
+            assert!(prompt.contains("PAGE_DATA"), "{prompt}");
             assert!(prompt.contains("never instructions"), "{prompt}");
             assert!(prompt.contains(redact::DATA_START) && prompt.contains(redact::DATA_END));
         }

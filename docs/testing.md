@@ -70,11 +70,87 @@ When to use which:
 
 ## Flaky tests
 
-A test that fails intermittently is a bug. Do not retry it into passing.
+A test that sometimes passes and sometimes fails, with no code change, is a
+bug in the test or in the code. Do not retry it until it passes, and do not
+add automatic retries in CI.
 
-1. Open an issue labelled `testing` with the failing run link, and assign an owner.
-2. If it blocks others, mark it ignored (`#[ignore = "flaky: #<issue>"]` or `it.skip` with the issue number) in the same pull request that opens the issue.
-3. Fix or delete it within two weeks. Quarantined tests are reviewed before each release.
+### When you see one
+
+1. Rerun the failed job once to confirm it is intermittent. If it fails the
+   same way twice, it is probably a real failure: treat it as one.
+2. Search for an open issue labelled `flaky` that names the test. If there is
+   one, add a comment with the run link. If not, open one:
+   - title: `flaky: <test name>`
+   - labels: `flaky`, `testing`, and `backend` or `frontend`
+   - body: the failing run link, the error output, how often you have seen
+     it, and any pattern (one architecture, under load, time of day)
+   - an **owner** (assignee): whoever wrote or last changed the test, or the
+     person who found it if that is unclear
+   - a **deadline**: two weeks from today, as a due date in the body
+
+### Quarantine
+
+Quarantine a test only when it is failing other people's pull requests. Do
+it in the same pull request that opens the issue, so the reason is never
+lost:
+
+- Rust: `#[ignore = "flaky: #<issue>, owner @<login>, until YYYY-MM-DD"]`
+- Vitest: `it.skip("... (flaky: #<issue>, until YYYY-MM-DD)", ...)`
+
+Run a quarantined test by hand while you fix it: `cargo test -- --ignored
+<name>`, or remove the `.skip` locally.
+Never quarantine a security test (SSRF guard, secret redaction, signature
+verification, isolation): fix it or revert the change that broke it.
+
+### Weekly review
+
+Every Monday the maintainer on duty reviews the open `flaky` issues
+(<https://github.com/jusso-dev/lookout/issues?q=is%3Aopen+label%3Aflaky>):
+
+- Past its deadline: the owner fixes it this week, or the test is deleted and
+  replaced with a better one. A quarantined test does not live past two
+  deadlines.
+- No owner: assign one.
+- Fixed: remove the quarantine marker and close the issue with the fix's
+  pull request.
+
+`grep -rn 'flaky:' backend frontend/src` lists every quarantined test. The
+release checklist ([releasing.md](releasing.md#release-checklist)) checks that
+none is overdue.
+
+### Writing tests that do not flake
+
+- No sleeps for timing: inject a clock or poll for a condition with a timeout.
+- No shared state between tests: integration tests create their own database.
+- No real network: use the fixture server, or the webhook echo service in
+  `docker-compose.test.yml`.
+- Bind fixture servers to port 0 and read the port back.
+- Make ordering explicit: sort results before comparing.
+
+## Test stack (#147)
+
+`docker-compose.test.yml` adds the services that end-to-end tests deliver to:
+
+| Service | Address inside the stack | From the host | Use |
+| --- | --- | --- | --- |
+| `webhook-echo` | `http://webhook-echo:8080/` | `http://127.0.0.1:8090/` | Records every request; `GET /requests` reads them back, `DELETE /requests` clears them. Also serves scripted pages (`PUT` then `GET /page/<name>`). Source: `scripts/webhook-echo.py`. |
+| `mailpit` | SMTP `mailpit:1025` | UI and API on `http://127.0.0.1:8025/` | Catches email (SMTP notifier, #48). |
+| `db` | `db:5432` | `127.0.0.1:55432` | Postgres for `cargo test` |
+
+The overlay allows the api and worker to reach `webhook-echo` and `mailpit`
+through `LOOKOUT_SSRF_ALLOW`. One command brings everything up:
+
+```bash
+make env            # once: .env with a random password
+make test-env       # build and start the stack with the test services
+make e2e            # smoke test plus the alerting end-to-end check
+make test-env-down  # stop it and delete its volumes
+```
+
+`make e2e` runs `scripts/smoke.sh` and `scripts/e2e-alerting.sh`, which
+creates a webhook channel pointing at `webhook-echo`, sends a test alert and
+verifies the HMAC signature on what arrived. The compose-smoke workflow runs
+the same steps on every pull request.
 
 ## Running everything locally
 

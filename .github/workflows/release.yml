@@ -1,0 +1,266 @@
+name: release
+
+# Semver releases (#138). Push a tag vMAJOR.MINOR.PATCH (or a pre-release
+# such as v1.2.0-rc.1) and this workflow:
+#   1. checks the tag matches backend/Cargo.toml and frontend/package.json
+#   2. builds, scans, attests and signs both images (images.yml)
+#   3. creates the GitHub Release with git-cliff notes, the SBOMs, a compose
+#      bundle pinned to the release, and SHA256SUMS (with a provenance
+#      attestation for every asset)
+# Pre-releases are marked as such and never become `latest`, neither on the
+# GitHub Release nor as an image tag.
+#
+# Dry run: Actions -> release -> Run workflow, with dry_run ticked (the
+# default). It validates the version and renders the notes and assets into
+# the job summary and an artifact, without pushing images or creating a
+# release. See docs/releasing.md.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, for example 0.2.0 or 0.2.0-rc.1 (no leading v)
+        required: true
+        type: string
+      dry_run:
+        description: Dry run (validate and render notes only; publishes nothing)
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CLIFF_VERSION: 2.14.2
+  CLIFF_SHA512: 26d1f7c8ea2400f2ccb0b2e7f321635f600b583bf4cd1f7afaa5e8c24068ad1088a2504e0a4d9f4333d4bb20a80329327d9462634343ee3af91e1a7fbdc6f18a
+
+jobs:
+  prepare:
+    name: Validate version and render notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - name: Checkout (full history for the changelog)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = push ]; then
+            tag=$REF_NAME; publish=true
+          else
+            tag="v${INPUT_VERSION#v}"
+            if [ "$INPUT_DRY_RUN" = true ]; then publish=false; else
+              echo "::error::Real releases start from a pushed tag. Push $tag instead, or tick dry_run."; exit 1
+            fi
+          fi
+          version=${tag#v}
+          # SemVer 2.0.0, without build metadata.
+          if ! [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::$tag is not vMAJOR.MINOR.PATCH[-PRERELEASE]"; exit 1
+          fi
+          prerelease=false
+          [[ $version == *-* ]] && prerelease=true
+          cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' backend/Cargo.toml | head -n1)
+          web_version=$(jq -r .version frontend/package.json)
+          status=0
+          for pair in "backend/Cargo.toml:$cargo_version" "frontend/package.json:$web_version"; do
+            if [ "${pair#*:}" != "$version" ]; then
+              msg="${pair%%:*} has version ${pair#*:}, expected $version. Run scripts/release-prep.sh $version in a release PR first."
+              if [ "$publish" = true ]; then echo "::error::$msg"; status=1; else echo "::warning::$msg"; fi
+            fi
+          done
+          [ "$status" -eq 0 ] || exit 1
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "prerelease=$prerelease"
+            echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install git-cliff (checksum verified)
+        run: |
+          set -euo pipefail
+          tarball="git-cliff-${CLIFF_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/orhun/git-cliff/releases/download/v${CLIFF_VERSION}/${tarball}"
+          echo "${CLIFF_SHA512}  $RUNNER_TEMP/$tarball" | sha512sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/git-cliff-${CLIFF_VERSION}" >> "$GITHUB_PATH"
+
+      - name: Render release notes
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          PUBLISH: ${{ steps.version.outputs.publish }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          # cliff.toml ignores pre-release tags, so a stable release lists
+          # everything since the previous stable one, and a pre-release (or
+          # dry run) lists what the next release would contain.
+          if [ "$PUBLISH" = true ] && [ "$PRERELEASE" = false ]; then
+            git cliff --latest --strip header > dist/notes.md
+          else
+            git cliff --unreleased --tag "$TAG" --strip header > dist/notes.md
+          fi
+          cat >> dist/notes.md <<'NOTES'
+
+          ### Verify the images
+
+          ```bash
+          cosign verify ghcr.io/jusso-dev/lookout-backend:VERSION \
+            --certificate-identity-regexp '^https://github.com/jusso-dev/lookout/\.github/workflows/(images|release)\.yml@' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          gh attestation verify oci://ghcr.io/jusso-dev/lookout-backend:VERSION --repo jusso-dev/lookout
+          ```
+
+          Repeat for `lookout-web`. See [docs/releasing.md](https://github.com/jusso-dev/lookout/blob/main/docs/releasing.md#verifying-a-release).
+          NOTES
+          sed -i "s/VERSION/${TAG#v}/g" dist/notes.md
+          cat dist/notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: dist/notes.md
+          retention-days: 7
+
+  images:
+    name: Images
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    uses: ./.github/workflows/images.yml
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+      security-events: write
+
+  publish:
+    name: GitHub Release
+    needs: [prepare, images]
+    # Runs for dry runs too (images skipped), but then only renders assets.
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.images.result == 'success' || needs.prepare.outputs.publish != 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      PUBLISH: ${{ needs.prepare.outputs.publish }}
+      BACKEND_DIGEST: ${{ needs.images.outputs.backend-digest }}
+      WEB_DIGEST: ${{ needs.images.outputs.web-digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: dist
+
+      - name: Download SBOMs
+        if: env.PUBLISH == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sbom-*
+          path: ${{ runner.temp }}/sboms
+          merge-multiple: true
+
+      - name: Assemble assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist/assets
+          if [ "$PUBLISH" = true ]; then
+            for kind in backend web; do
+              for arch in amd64 arm64; do
+                src="$RUNNER_TEMP/sboms/lookout-${kind}-linux-${arch}.spdx.json"
+                [ -f "$src" ] || { echo "::error::no SBOM for $kind linux/$arch"; exit 1; }
+                cp "$src" "dist/assets/lookout-${kind}-${VERSION}-linux-${arch}.spdx.json"
+              done
+            done
+          fi
+          # Compose bundle pinned to this release. The digests make the
+          # bundle immune to a moved tag.
+          bundle="dist/lookout-compose-${VERSION}"
+          mkdir -p "$bundle"
+          cp docker-compose.yml "$bundle/"
+          sed "s/^LOOKOUT_VERSION=.*/LOOKOUT_VERSION=${VERSION}/" .env.example > "$bundle/.env.example"
+          {
+            echo "# Images for Lookout ${VERSION}. Pull by digest to be sure you run exactly these."
+            echo "ghcr.io/jusso-dev/lookout-backend:${VERSION}@${BACKEND_DIGEST:-sha256:dry-run}"
+            echo "ghcr.io/jusso-dev/lookout-web:${VERSION}@${WEB_DIGEST:-sha256:dry-run}"
+          } | tee "$bundle/IMAGES.txt" > "dist/assets/lookout-images-${VERSION}.txt"
+          tar -C dist -czf "dist/assets/lookout-compose-${VERSION}.tar.gz" "lookout-compose-${VERSION}"
+          (cd dist/assets && sha256sum -- * > SHA256SUMS)
+          {
+            echo "### Release assets (${TAG}, prerelease=${PRERELEASE}, publish=${PUBLISH})"
+            echo
+            echo '```'
+            cat dist/assets/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload assets (dry run)
+        if: env.PUBLISH != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dry-run
+          path: dist/
+          retention-days: 7
+
+      - name: Attest release assets
+        if: env.PUBLISH == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/assets/SHA256SUMS
+
+      # Idempotent: re-running the job for the same tag updates the notes and
+      # replaces the assets instead of failing.
+      - name: Create or update the GitHub Release
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          flags=(--title "Lookout ${VERSION}" --notes-file dist/notes.md)
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease --latest=false); else flags+=(--latest); fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" "${flags[@]}"
+            gh release upload "$TAG" dist/assets/* --clobber
+          else
+            gh release create "$TAG" "${flags[@]}" --verify-tag dist/assets/*
+          fi
+          echo "Published $(gh release view "$TAG" --json url -q .url)" >> "$GITHUB_STEP_SUMMARY"
