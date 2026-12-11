@@ -190,3 +190,76 @@ describe("query integration", () => {
     });
   });
 });
+
+describe("auth plumbing", () => {
+  it("echoes the CSRF token from /auth/session on unsafe methods only", async () => {
+    const seen: Record<string, string | null> = {};
+    server.use(
+      http.get("*/api/v1/auth/session", () =>
+        HttpResponse.json({ authenticated: true, csrf_token: "tok-1" }),
+      ),
+      http.all("*/api/v1/things", ({ request }) => {
+        seen[request.method] = request.headers.get("X-CSRF-Token");
+        return HttpResponse.json({});
+      }),
+    );
+    const c = createApiClient("/api/v1");
+    await c.request("GET", "/things");
+    await c.request("POST", "/things", { body: {} });
+    await c.request("DELETE", "/things");
+    expect(seen).toEqual({ GET: null, POST: "tok-1", DELETE: "tok-1" });
+  });
+
+  it("refreshes the token once when the API rejects it", async () => {
+    let n = 0;
+    server.use(
+      http.get("*/api/v1/auth/session", () =>
+        HttpResponse.json({ authenticated: true, csrf_token: `tok-${++n}` }),
+      ),
+      http.post("*/api/v1/things", ({ request }) =>
+        request.headers.get("X-CSRF-Token") === "tok-2"
+          ? HttpResponse.json({ ok: true })
+          : HttpResponse.json(
+              { error: { code: "csrf_failed", message: "bad token" } },
+              { status: 403 },
+            ),
+      ),
+    );
+    const c = createApiClient("/api/v1");
+    await expect(c.request("POST", "/things", { body: {} })).resolves.toEqual({ ok: true });
+    expect(n).toBe(2);
+  });
+
+  it("takes the token from login and calls onUnauthenticated on 401", async () => {
+    const onUnauthenticated = vi.fn();
+    let csrf: string | null = null;
+    server.use(
+      http.post("*/api/v1/auth/login", () =>
+        HttpResponse.json({ authenticated: true, csrf_token: "from-login" }),
+      ),
+      http.post("*/api/v1/things", ({ request }) => {
+        csrf = request.headers.get("X-CSRF-Token");
+        return HttpResponse.json(
+          { error: { code: "unauthenticated", message: "sign in" } },
+          { status: 401 },
+        );
+      }),
+    );
+    const c = createApiClient("/api/v1", undefined, { onUnauthenticated });
+    await c.request("POST", "/auth/login", { body: {} });
+    await expect(c.request("POST", "/things", { body: {} })).rejects.toMatchObject({
+      status: 401,
+      code: "unauthenticated",
+    });
+    expect(csrf).toBe("from-login");
+    expect(onUnauthenticated).toHaveBeenCalledOnce();
+  });
+
+  it("sends cookies same-origin", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      Promise.resolve(new Response("{}", { status: 200 })),
+    );
+    await createApiClient("/api/v1", fetchImpl).request("GET", "/x");
+    expect(fetchImpl.mock.calls[0]?.[1]?.credentials).toBe("same-origin");
+  });
+});

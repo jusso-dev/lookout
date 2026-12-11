@@ -1,6 +1,8 @@
 import type { ApiErrorBody } from "./types";
 
 export const REQUEST_ID_HEADER = "X-Request-Id";
+export const CSRF_HEADER = "X-CSRF-Token";
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 /** Every non-2xx response and every network failure becomes an ApiError. */
 export class ApiError extends Error {
@@ -84,13 +86,57 @@ export interface ApiClient {
   readonly baseUrl: string;
 }
 
+export interface ClientOptions {
+  /** Called when the API says the session is missing or expired (401). */
+  onUnauthenticated?: () => void;
+}
+
+function csrfFrom(data: unknown): string | null | undefined {
+  if (typeof data !== "object" || data === null || !("csrf_token" in data)) return undefined;
+  const token = data.csrf_token;
+  return typeof token === "string" ? token : null;
+}
+
 /**
  * The single place that knows the API base URL, sends request ids, encodes
- * JSON and maps error responses. Cookies ride along same-origin; no tokens
- * are ever stored in the browser.
+ * JSON and maps error responses. The session rides in an HttpOnly cookie
+ * (same-origin); the CSRF token from `/auth/session`, setup and login is kept
+ * in memory and echoed on unsafe methods. No credentials are stored in the
+ * browser.
  */
-export function createApiClient(baseUrl: string, fetchImpl?: typeof fetch): ApiClient {
+export function createApiClient(
+  baseUrl: string,
+  fetchImpl?: typeof fetch,
+  options: ClientOptions = {},
+): ApiClient {
   const doFetch = (input: URL, init: RequestInit) => (fetchImpl ?? globalThis.fetch)(input, init);
+  /** `undefined` until the session has been read; `null` when there is none. */
+  let csrfToken: string | null | undefined;
+
+  async function csrf(signal?: AbortSignal): Promise<string | null> {
+    if (csrfToken === undefined) {
+      try {
+        await send("GET", "/auth/session", { signal });
+      } catch {
+        csrfToken = null;
+      }
+    }
+    return csrfToken ?? null;
+  }
+
+  async function request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
+    if (SAFE_METHODS.has(method)) return send<T>(method, path, opts);
+    await csrf(opts.signal);
+    try {
+      return await send<T>(method, path, opts);
+    } catch (e) {
+      // The token rotates on sign-in; refresh it once and retry.
+      if (!isApiError(e) || e.code !== "csrf_failed") throw e;
+      csrfToken = undefined;
+      await csrf(opts.signal);
+      return send<T>(method, path, opts);
+    }
+  }
 
   function buildUrl(path: string, query?: Query): URL {
     const url = new URL(baseUrl.replace(/\/+$/, "") + path, window.location.origin);
@@ -102,12 +148,13 @@ export function createApiClient(baseUrl: string, fetchImpl?: typeof fetch): ApiC
     return url;
   }
 
-  async function request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
+  async function send<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
     const requestId = newRequestId();
     const headers: Record<string, string> = {
       Accept: "application/json",
       [REQUEST_ID_HEADER]: requestId,
     };
+    if (!SAFE_METHODS.has(method) && csrfToken) headers[CSRF_HEADER] = csrfToken;
     let body: string | undefined;
     if (opts.body !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -135,7 +182,11 @@ export function createApiClient(baseUrl: string, fetchImpl?: typeof fetch): ApiC
 
     const serverRequestId = res.headers.get(REQUEST_ID_HEADER) ?? requestId;
 
-    if (res.status === 204 || res.status === 205) return undefined as T;
+    if (res.status === 401) csrfToken = undefined;
+    if (res.status === 204 || res.status === 205) {
+      if (path === "/auth/logout") csrfToken = null;
+      return undefined as T;
+    }
 
     const text = await res.text();
     let data: unknown = undefined;
@@ -149,6 +200,9 @@ export function createApiClient(baseUrl: string, fetchImpl?: typeof fetch): ApiC
 
     if (!res.ok) {
       if (isErrorBody(data)) {
+        if (res.status === 401 && data.error.code === "unauthenticated") {
+          options.onUnauthenticated?.();
+        }
         throw new ApiError({
           status: res.status,
           code: data.error.code,
@@ -173,6 +227,8 @@ export function createApiClient(baseUrl: string, fetchImpl?: typeof fetch): ApiC
         requestId: serverRequestId,
       });
     }
+    const token = csrfFrom(data);
+    if (token !== undefined) csrfToken = token;
     return data as T;
   }
 

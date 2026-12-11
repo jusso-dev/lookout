@@ -4,6 +4,7 @@ import { RouterProvider, type createBrowserRouter } from "react-router";
 import { createApiClient } from "./api/client";
 import { ApiContext } from "./api/context";
 import { createEndpoints } from "./api/endpoints";
+import { keys } from "./api/keys";
 import { ToastProvider } from "./components/Toast";
 import { ConfigContext, type RuntimeConfig } from "./config";
 import { ThemeProvider } from "./theme/ThemeProvider";
@@ -16,8 +17,17 @@ export interface AppProps {
 
 export function App({ config, queryClient, router }: AppProps) {
   const api = useMemo(
-    () => createEndpoints(createApiClient(config.apiBaseUrl)),
-    [config.apiBaseUrl],
+    () =>
+      createEndpoints(
+        createApiClient(config.apiBaseUrl, undefined, {
+          // An expired session: refresh the session query so the guard
+          // sends the user to sign in, and drop data from the old identity.
+          onUnauthenticated: () => {
+            void queryClient.resetQueries({ queryKey: keys.session() });
+          },
+        }),
+      ),
+    [config.apiBaseUrl, queryClient],
   );
   return (
     <ConfigContext value={config}>

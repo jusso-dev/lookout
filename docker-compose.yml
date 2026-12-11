@@ -31,6 +31,15 @@ x-backend-env: &backend-env
   LOOKOUT_LOG_FORMAT: ${LOOKOUT_LOG_FORMAT:-json}
   # Encrypts alert channel secrets. Required when LOOKOUT_ENV=production.
   LOOKOUT_SECRET_KEY: ${LOOKOUT_SECRET_KEY:-}
+  # Sign-in (docs/auth.md). `none` needs LOOKOUT_ALLOW_INSECURE=true here,
+  # because the api binds 0.0.0.0 inside its container.
+  LOOKOUT_AUTH_MODE: ${LOOKOUT_AUTH_MODE:-password}
+  LOOKOUT_ALLOW_INSECURE: ${LOOKOUT_ALLOW_INSECURE:-false}
+  LOOKOUT_SESSION_TTL_HOURS: ${LOOKOUT_SESSION_TTL_HOURS:-168}
+  LOOKOUT_LOGIN_MAX_ATTEMPTS: ${LOOKOUT_LOGIN_MAX_ATTEMPTS:-10}
+  LOOKOUT_LOGIN_LOCKOUT_MINUTES: ${LOOKOUT_LOGIN_LOCKOUT_MINUTES:-15}
+  # The api is only reachable through `web`, which sets X-Real-IP.
+  LOOKOUT_TRUST_PROXY: "true"
   RUST_LOG: ${RUST_LOG:-info}
 
 services:
@@ -122,7 +131,7 @@ services:
     environment:
       LOOKOUT_WEB_API_UPSTREAM: http://api:8080
       LOOKOUT_WEB_API_BASE_URL: ${LOOKOUT_WEB_API_BASE_URL:-/api/v1}
-      LOOKOUT_WEB_AUTH_MODE: ${LOOKOUT_WEB_AUTH_MODE:-none}
+      LOOKOUT_WEB_AUTH_MODE: ${LOOKOUT_AUTH_MODE:-password}
       LOOKOUT_WEB_AI_ENABLED: ${LOOKOUT_WEB_AI_ENABLED:-false}
       LOOKOUT_WEB_CSP_CONNECT_SRC: ${LOOKOUT_WEB_CSP_CONNECT_SRC:-}
     ports:

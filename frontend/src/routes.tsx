@@ -1,4 +1,5 @@
 import type { RouteObject } from "react-router";
+import { RequireAuth } from "./features/auth/RequireAuth";
 import { AppShell } from "./layout/AppShell";
 import { RouteError } from "./layout/RouteError";
 
@@ -8,8 +9,22 @@ import { RouteError } from "./layout/RouteError";
  */
 export const routes: RouteObject[] = [
   {
+    path: "/login",
+    errorElement: <RouteError />,
+    lazy: async () => ({ Component: (await import("./pages/auth/LoginPage")).LoginPage }),
+  },
+  {
+    path: "/setup",
+    errorElement: <RouteError />,
+    lazy: async () => ({ Component: (await import("./pages/auth/SetupPage")).SetupPage }),
+  },
+  {
     path: "/",
-    element: <AppShell />,
+    element: (
+      <RequireAuth>
+        <AppShell />
+      </RequireAuth>
+    ),
     errorElement: <RouteError />,
     children: [
       {
@@ -56,8 +71,20 @@ export const routes: RouteObject[] = [
             lazy: async () => ({ Component: (await import("./pages/SettingsPage")).SettingsPage }),
           },
           {
-            path: "login",
-            lazy: async () => ({ Component: (await import("./pages/PlaceholderPages")).LoginPage }),
+            path: "account",
+            lazy: async () => ({
+              Component: (await import("./pages/auth/AccountPage")).AccountPage,
+            }),
+          },
+          {
+            path: "account/tokens",
+            lazy: async () => ({ Component: (await import("./pages/auth/TokensPage")).TokensPage }),
+          },
+          {
+            path: "account/members",
+            lazy: async () => ({
+              Component: (await import("./pages/auth/MembersPage")).MembersPage,
+            }),
           },
           {
             path: "*",

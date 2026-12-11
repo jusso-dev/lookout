@@ -8,4 +8,9 @@ export const keys = {
   changes: () => ["changes"] as const,
   changeQueue: (reviewed: boolean | undefined) => ["changes", "queue", { reviewed }] as const,
   change: (id: string) => ["changes", "detail", id] as const,
+  session: () => ["auth", "session"] as const,
+  me: () => ["auth", "me"] as const,
+  sessions: () => ["auth", "sessions"] as const,
+  tokens: () => ["auth", "tokens"] as const,
+  members: () => ["auth", "members"] as const,
 };

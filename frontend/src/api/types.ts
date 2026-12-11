@@ -104,3 +104,80 @@ export interface ApiErrorBody {
     details?: Record<string, unknown>;
   };
 }
+
+// --- Accounts (Epic 6) ---------------------------------------------------------
+
+export type Role = "owner" | "editor" | "viewer";
+export const ROLES: readonly Role[] = ["owner", "editor", "viewer"];
+
+export interface User {
+  id: Uuid;
+  email: string;
+  display_name: string;
+}
+
+export interface WorkspaceRef {
+  id: Uuid;
+  name: string;
+}
+
+export interface Workspace extends WorkspaceRef {
+  role: Role;
+}
+
+/** `GET /auth/session`, and the body of setup, login and workspace switch. */
+export interface SessionState {
+  authenticated: boolean;
+  auth_mode: "password" | "none";
+  setup_required: boolean;
+  user: User | null;
+  workspace: WorkspaceRef | null;
+  role: Role | null;
+  csrf_token: string | null;
+}
+
+export interface Me {
+  auth_mode: "password" | "none";
+  user: User | null;
+  workspace: WorkspaceRef;
+  role: Role;
+  workspaces: Workspace[];
+}
+
+export interface SessionInfo {
+  id: Uuid;
+  ip: string | null;
+  user_agent: string | null;
+  created_at: Timestamp;
+  last_seen_at: Timestamp;
+  expires_at: Timestamp;
+  current: boolean;
+}
+
+export interface ApiToken {
+  id: Uuid;
+  name: string;
+  prefix: string;
+  role: Role;
+  created_at: Timestamp;
+  last_used_at: Timestamp | null;
+  expires_at: Timestamp | null;
+  revoked_at: Timestamp | null;
+}
+
+export interface CreatedToken extends ApiToken {
+  /** The full token. Only returned once, at creation. */
+  secret: string;
+}
+
+export interface Member {
+  user_id: Uuid;
+  email: string;
+  display_name: string;
+  role: Role;
+  joined_at: Timestamp;
+}
+
+export interface Items<T> {
+  items: T[];
+}

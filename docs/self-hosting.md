@@ -52,7 +52,7 @@ docker compose up -d --build --wait
 
 This builds both images, starts Postgres, waits for it to be healthy, starts the api (which applies migrations), then the worker and web. `--wait` returns once every service with a health check is healthy.
 
-Open <http://localhost:8080> (or `http://<host>:8080`). Then check the stack:
+Open <http://localhost:8080> (or `http://<host>:8080`) and create the owner account on the setup page. See [accounts and API tokens](auth.md) for roles, tokens and workspaces. Then check the stack:
 
 ```bash
 make smoke              # or: scripts/smoke.sh http://localhost:8080
@@ -60,7 +60,7 @@ docker compose ps       # every service should be running, and healthy where it 
 docker compose logs -f api worker
 ```
 
-`make smoke` creates a disabled test watch for `https://example.com/` and deletes it again.
+`make smoke` creates a disabled test watch for `https://example.com/` and deletes it again. With sign-in on (the default) it needs an API token: create one under Account → API tokens and run `LOOKOUT_TOKEN=lk_... make smoke`.
 
 ### Running published images instead of building
 
@@ -85,6 +85,11 @@ Settings live in `.env`, which compose reads automatically. The most common ones
 | `LOOKOUT_WEB_BIND` | `0.0.0.0` | Host interface for the UI; set `127.0.0.1` behind a local reverse proxy |
 | `LOOKOUT_PUBLIC_URL` | `http://localhost:8080` | External URL, used in alert links |
 | `LOOKOUT_CORS_ORIGIN` | empty | Only when the UI is served from a different origin than the api |
+| `LOOKOUT_AUTH_MODE` | `password` | `password` (accounts) or `none` (no sign-in; see below) |
+| `LOOKOUT_ALLOW_INSECURE` | `false` | Required to run `none` in compose or in production. Never set it on an instance reachable from an untrusted network |
+| `LOOKOUT_SESSION_TTL_HOURS` | `168` | How long a sign-in lasts |
+| `LOOKOUT_COOKIE_SECURE` | `true` when `LOOKOUT_PUBLIC_URL` is https | `Secure` flag on the session cookie |
+| `LOOKOUT_LOGIN_MAX_ATTEMPTS`, `LOOKOUT_LOGIN_LOCKOUT_MINUTES` | `10`, `15` | Sign-in lockout |
 | `LOOKOUT_LOG_FORMAT` | `json` | `json` or `text` |
 | `RUST_LOG` | `info` | Log filter for api and worker |
 | `LOOKOUT_VERSION` | `edge` | Image tag |
@@ -95,7 +100,7 @@ The web container renders `/config.json` and its nginx config from these at star
 | --- | --- | --- |
 | `LOOKOUT_WEB_API_BASE_URL` | `/api/v1` | API base URL the UI calls. Keep the default unless the api is on another origin |
 | `LOOKOUT_WEB_API_UPSTREAM` | `http://api:8080` | Where nginx proxies `/api/` and `/healthz` |
-| `LOOKOUT_WEB_AUTH_MODE` | `none` | `none`, `password` or `oidc`, shown to the UI |
+| `LOOKOUT_WEB_AUTH_MODE` | `password` | Fallback only: the UI reads the real mode from the api (`GET /api/v1/auth/session`) |
 | `LOOKOUT_WEB_AI_ENABLED` | `false` | Shows AI features in the UI |
 | `LOOKOUT_WEB_CSP_CONNECT_SRC` | empty | Extra `connect-src` origins (space separated) for an api on another origin |
 | `NGINX_RESOLVER` | from `/etc/resolv.conf` | DNS server nginx uses to find the api |
@@ -138,17 +143,13 @@ LOOKOUT_WEB_BIND=127.0.0.1
 LOOKOUT_PUBLIC_URL=https://lookout.example.com
 ```
 
-Lookout has no built-in login yet (accounts arrive with Epic 6). Until then, restrict access at the proxy: a VPN, an IP allow list, or proxy-level authentication such as Caddy's `basic_auth` or an SSO forward-auth.
+With `LOOKOUT_PUBLIC_URL` on https the session cookie is marked `Secure`. Keep `LOOKOUT_AUTH_MODE=password`: in production the api refuses to start with `none` unless `LOOKOUT_ALLOW_INSECURE=true` is set, and `none` must never be reachable from the internet. Extra layers at the proxy (a VPN, an IP allow list or SSO forward-auth) are still a good idea.
 
 ### Caddy on the host
 
 ```caddyfile
 lookout.example.com {
     encode zstd gzip
-    # Recommended until Lookout has accounts:
-    # basic_auth {
-    #     admin <hash from `caddy hash-password`>
-    # }
     reverse_proxy 127.0.0.1:8080 {
         flush_interval -1   # do not buffer server-sent events
     }
@@ -161,7 +162,7 @@ Caddy obtains and renews certificates automatically.
 
 Point it at `http://127.0.0.1:8080` (or join it to the compose project's `frontend` network and target `web:8080`). Make sure it:
 
-- forwards `Host`, `X-Forwarded-For` and `X-Forwarded-Proto`
+- forwards `Host`, `X-Forwarded-For` and `X-Forwarded-Proto` (the bundled `web` container sets `X-Real-IP` for the api's sign-in lockout)
 - does not buffer responses on `/api/` (live updates use server-sent events)
 - sets HSTS (`Strict-Transport-Security`), since Lookout's own nginx cannot know it is behind TLS
 

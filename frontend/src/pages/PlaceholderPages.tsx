@@ -10,16 +10,3 @@ export function ChannelsPage() {
     </>
   );
 }
-
-export function LoginPage() {
-  useDocumentTitle("Sign in");
-  return (
-    <>
-      <PageHeader title="Sign in" />
-      <p className="muted">
-        This instance has no sign-in yet. Restrict access at the network or reverse proxy until
-        accounts are available.
-      </p>
-    </>
-  );
-}

@@ -1,4 +1,12 @@
-import type { ChangeDetail, Snapshot, Watch } from "../api/types";
+import type {
+  ApiToken,
+  ChangeDetail,
+  Member,
+  SessionInfo,
+  SessionState,
+  Snapshot,
+  Watch,
+} from "../api/types";
 import { makeChange, makeSnapshot, makeWatch } from "./fixtures";
 
 /** In-memory backend state for MSW handlers. Reset after every test. */
@@ -7,16 +15,85 @@ export interface Db {
   changes: ChangeDetail[];
   snapshots: Snapshot[];
   checks: string[];
+  session: SessionState;
+  tokens: ApiToken[];
+  members: Member[];
+  sessions: SessionInfo[];
+  /** CSRF tokens sent on unsafe requests, in order. */
+  csrfSeen: (string | null)[];
 }
 
-export const db: Db = { watches: [], changes: [], snapshots: [], checks: [] };
+export const CSRF = "csrf-test-token";
+
+/** Signed in as the owner of the default workspace. */
+export function ownerSession(overrides: Partial<SessionState> = {}): SessionState {
+  return {
+    authenticated: true,
+    auth_mode: "password",
+    setup_required: false,
+    user: { id: "u-owner", email: "owner@example.com", display_name: "Olive Owner" },
+    workspace: { id: "00000000-0000-0000-0000-000000000001", name: "Default" },
+    role: "owner",
+    csrf_token: CSRF,
+    ...overrides,
+  };
+}
+
+export function signedOut(setupRequired = false): SessionState {
+  return {
+    authenticated: false,
+    auth_mode: "password",
+    setup_required: setupRequired,
+    user: null,
+    workspace: null,
+    role: null,
+    csrf_token: null,
+  };
+}
+
+export const db: Db = {
+  watches: [],
+  changes: [],
+  snapshots: [],
+  checks: [],
+  session: ownerSession(),
+  tokens: [],
+  members: [],
+  sessions: [],
+  csrfSeen: [],
+};
 
 export function resetDb() {
   db.watches = [];
   db.changes = [];
   db.snapshots = [];
   db.checks = [];
+  db.session = ownerSession();
+  db.tokens = [];
+  db.members = [
+    {
+      user_id: "u-owner",
+      email: "owner@example.com",
+      display_name: "Olive Owner",
+      role: "owner",
+      joined_at: "2026-12-01T10:00:00Z",
+    },
+  ];
+  db.sessions = [
+    {
+      id: "s-1",
+      ip: "203.0.113.5",
+      user_agent: "Firefox on Linux",
+      created_at: "2026-12-01T10:00:00Z",
+      last_seen_at: "2026-12-11T10:00:00Z",
+      expires_at: "2026-12-18T10:00:00Z",
+      current: true,
+    },
+  ];
+  db.csrfSeen = [];
 }
+
+resetDb();
 
 /** A small realistic dataset used by most screen tests. */
 export function seedDefault() {

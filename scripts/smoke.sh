@@ -6,6 +6,10 @@
 # Checks: UI shell and SPA fallback, security headers, runtime config,
 # api health through the proxy, and a watch create / read / delete round trip.
 # Exits non-zero on the first failure. Needs curl and python3 (for JSON).
+#
+# Sign-in: with LOOKOUT_TOKEN=lk_... the API calls use that token. Otherwise,
+# on a fresh stack the script completes first-run setup with a random
+# throwaway account (and fails on an instance that already has accounts).
 # Used by `make smoke` and .github/workflows/compose-smoke.yml.
 set -euo pipefail
 
@@ -18,6 +22,8 @@ WATCH_URL=${SMOKE_WATCH_URL:-https://example.com/}
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+: > "$tmp/cookies"
+csrf=
 
 pass() { printf 'ok    %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*" >&2; exit 1; }
@@ -25,9 +31,15 @@ fail() { printf 'FAIL  %s\n' "$*" >&2; exit 1; }
 # curl wrapper: writes body to $tmp/body, headers to $tmp/headers, prints status.
 req() {
     local method=$1 path=$2 data=${3:-}
-    local args=(-sS -o "$tmp/body" -D "$tmp/headers" -w '%{http_code}' -X "$method" --max-time 15)
+    local args=(-sS -o "$tmp/body" -D "$tmp/headers" -w '%{http_code}' -X "$method" --max-time 15
+        -b "$tmp/cookies" -c "$tmp/cookies")
     if [[ -n $data ]]; then
         args+=(-H 'Content-Type: application/json' --data "$data")
+    fi
+    if [[ -n ${LOOKOUT_TOKEN:-} ]]; then
+        args+=(-H "Authorization: Bearer $LOOKOUT_TOKEN")
+    elif [[ -n ${csrf:-} ]]; then
+        args+=(-H "X-CSRF-Token: $csrf")
     fi
     curl "${args[@]}" "$BASE_URL$path" || echo 000
 }
@@ -82,6 +94,28 @@ code=$(req GET /config.json)
 [[ $code == 200 ]] || fail "GET /config.json returned $code"
 api_base=$(json 'd["apiBaseUrl"]') || fail "/config.json is not valid JSON"
 pass "GET /config.json (apiBaseUrl $api_base)"
+
+# --- sign-in ---------------------------------------------------------------------------
+code=$(req GET /api/v1/auth/session)
+[[ $code == 200 ]] || fail "GET /api/v1/auth/session returned $code"
+mode=$(json 'd["auth_mode"]')
+if [[ -n ${LOOKOUT_TOKEN:-} ]]; then
+    pass "auth mode $mode, using LOOKOUT_TOKEN"
+elif [[ $mode == password ]]; then
+    code=$(req GET /api/v1/watches)
+    [[ $code == 401 && $(json 'd["error"]["code"]') == unauthenticated ]] \
+        || fail "unauthenticated GET /api/v1/watches returned $code, want 401"
+    [[ $(req GET /api/v1/auth/session >/dev/null; json 'd["setup_required"]') == True ]] \
+        || fail "accounts already exist; set LOOKOUT_TOKEN=lk_... to smoke test this instance"
+    password=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+    code=$(req POST /api/v1/auth/setup "{\"email\":\"smoke@example.com\",\"password\":\"$password\"}")
+    [[ $code == 200 ]] || fail "POST /api/v1/auth/setup returned $code: $(head -c 300 "$tmp/body")"
+    csrf=$(json 'd["csrf_token"]')
+    [[ $(header set-cookie) == *HttpOnly* ]] || fail "session cookie is not HttpOnly"
+    pass "first-run setup and sign-in"
+else
+    pass "auth mode $mode"
+fi
 
 # --- watch round trip ----------------------------------------------------------------
 code=$(req GET /api/v1/watches?limit=1)

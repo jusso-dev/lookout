@@ -44,7 +44,7 @@ The app fetches `/config.json` before the first render, so one image runs in any
 | --- | --- | --- |
 | `apiBaseUrl` | `/api/v1` | Relative path or absolute `http(s)` URL. `apiBase` is accepted as an alias. Protocol-relative and non-HTTP values are rejected. |
 | `aiEnabled` | `false` | Shows AI summary and verdict on changes when the API sends them. |
-| `authMode` | `none` | `none`, `password` or `oidc`. The footer warns when it is `none`. |
+| `authMode` | `none` | Fallback only. The real mode comes from `GET /api/v1/auth/session`; the banner and footer warn when it is `none`. |
 | `version` | `null` | Server version shown in the footer. |
 
 If the file is missing, is not JSON, or takes longer than 3 seconds, the defaults are used. Each bad key falls back on its own. `VITE_API_BASE` overrides the default base in `pnpm dev` only.
@@ -56,6 +56,8 @@ If the file is missing, is not JSON, or takes longer than 3 seconds, the default
 - builds URLs from the configured base,
 - sends `Accept: application/json` and a fresh `X-Request-Id` (UUID) on every request,
 - sends cookies same-origin only (no tokens in `localStorage` or URLs),
+- keeps the CSRF token from `GET /auth/session` (and setup, sign-in and workspace switch) in memory and sends it as `X-CSRF-Token` on `POST`, `PUT`, `PATCH` and `DELETE`, refreshing it once if the API answers `403 csrf_failed`,
+- reports `401 unauthenticated` to `App`, which refetches the session so `RequireAuth` sends the user to `/login?next=...`,
 - turns every non-2xx response into an `ApiError` with `status`, `code`, `message`, `details` and `requestId`. The server's `X-Request-Id` is preferred when present. Error bodies follow the contract shape `{"error":{"code","message","details"}}`,
 - turns network failures into `ApiError` with status `0` and code `network_error`,
 - passes `AbortError` through untouched so cancelled queries are not reported as failures.
