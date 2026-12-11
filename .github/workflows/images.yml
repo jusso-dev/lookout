@@ -436,6 +436,9 @@ jobs:
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ${{ steps.ref.outputs.ref }}
+          # New GHCR packages start private, so Syft needs credentials too.
+          registry-username: ${{ github.actor }}
+          registry-password: ${{ secrets.GITHUB_TOKEN }}
           format: spdx-json
           output-file: ${{ runner.temp }}/lookout-${{ matrix.image }}.spdx.json
           artifact-name: sbom-${{ matrix.image }}.spdx.json
