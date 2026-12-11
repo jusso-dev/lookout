@@ -33,7 +33,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 # Lower this on small hosts (for example a Raspberry Pi) to limit memory use:
 #   docker build --build-arg CARGO_BUILD_JOBS=2 ...
-ARG CARGO_BUILD_JOBS=
+# Must be `default` or a number: cargo rejects an empty CARGO_BUILD_JOBS.
+ARG CARGO_BUILD_JOBS=default
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
 # Dependency layer: rebuilt only when Cargo.toml / Cargo.lock change.
 COPY --from=planner /app/recipe.json recipe.json

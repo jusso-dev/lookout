@@ -32,7 +32,7 @@ RUN pnpm build \
     && find dist -name '*.map' -delete
 
 # ---- runtime ----------------------------------------------------------------
-FROM docker.io/nginxinc/nginx-unprivileged:1.30.6-alpine-slim@sha256:5d8bb9437d74a600ec5dbf90c035451c724dc33eac8d3a71078f6f8612c345f6 AS runtime
+FROM docker.io/nginxinc/nginx-unprivileged:1.31.7-alpine-slim@sha256:a8cb0f33d51fa107c96fd2bd3a71aaf564ec131e9d2bdf8700944f0ed8b170d7 AS runtime
 
 LABEL org.opencontainers.image.title="lookout-web" \
       org.opencontainers.image.description="Lookout web UI (website change and defacement monitor)" \
@@ -40,9 +40,13 @@ LABEL org.opencontainers.image.title="lookout-web" \
       org.opencontainers.image.licenses="MIT"
 
 USER root
+# Pick up Alpine security fixes released after the base image was built, so
+# the Trivy gate (fixable HIGH/CRITICAL) does not wait on an upstream rebuild.
 # Drop the stock site and the stock template hooks: our own render script
 # writes everything under /tmp so the root filesystem can be read-only.
-RUN rm -f /etc/nginx/conf.d/default.conf \
+# hadolint ignore=DL3017
+RUN apk upgrade --no-cache \
+    && rm -f /etc/nginx/conf.d/default.conf \
           /docker-entrypoint.d/10-listen-on-ipv6-by-default.sh \
           /docker-entrypoint.d/20-envsubst-on-templates.sh
 COPY nginx/nginx.conf /etc/nginx/nginx.conf

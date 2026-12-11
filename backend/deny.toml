@@ -35,6 +35,15 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.9
+# MPL-2.0 is file-level copyleft: using the crates unmodified is fine for an
+# MIT project and its images (modified MPL files would have to be published).
+# Allowed only for the Servo CSS crates that `scraper` pulls in.
+exceptions = [
+    { crate = "cssparser", allow = ["MPL-2.0"] },
+    { crate = "cssparser-macros", allow = ["MPL-2.0"] },
+    { crate = "dtoa-short", allow = ["MPL-2.0"] },
+    { crate = "selectors", allow = ["MPL-2.0"] },
+]
 
 [licenses.private]
 ignore = true
