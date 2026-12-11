@@ -2,14 +2,17 @@
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use sqlx::types::Json;
 use sqlx::{FromRow, PgExecutor, PgPool};
 use uuid::Uuid;
+
+use crate::signals::Overrides;
 
 /// Columns returned to API clients (never `lease_until` or `owner_id`).
 macro_rules! columns {
     () => {
         "w.id, w.name, w.url, w.interval_secs, w.enabled, \
-    w.include_selectors, w.exclude_selectors, w.ignore_selectors, \
+    w.include_selectors, w.exclude_selectors, w.ignore_selectors, w.severity_overrides, \
     w.last_checked_at, w.next_check_at, w.last_changed_at, \
     w.consecutive_failures, w.last_error, w.created_at, w.updated_at, \
     (SELECT count(*) FROM changes c WHERE c.watch_id = w.id AND c.reviewed_at IS NULL) \
@@ -27,6 +30,7 @@ pub struct Watch {
     pub include_selectors: Vec<String>,
     pub exclude_selectors: Vec<String>,
     pub ignore_selectors: Vec<String>,
+    pub severity_overrides: Json<Overrides>,
     pub last_checked_at: Option<DateTime<Utc>>,
     pub next_check_at: DateTime<Utc>,
     pub last_changed_at: Option<DateTime<Utc>>,
@@ -47,6 +51,7 @@ pub struct NewWatch {
     pub include_selectors: Vec<String>,
     pub exclude_selectors: Vec<String>,
     pub ignore_selectors: Vec<String>,
+    pub severity_overrides: Overrides,
 }
 
 /// Validated partial update; `None` leaves a field as it is.
@@ -59,14 +64,15 @@ pub struct WatchPatch {
     pub include_selectors: Option<Vec<String>>,
     pub exclude_selectors: Option<Vec<String>>,
     pub ignore_selectors: Option<Vec<String>>,
+    pub severity_overrides: Option<Overrides>,
 }
 
 pub async fn create(pool: &PgPool, new: &NewWatch) -> sqlx::Result<Watch> {
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO watches (id, name, url, interval_secs, enabled, \
-             include_selectors, exclude_selectors, ignore_selectors) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+             include_selectors, exclude_selectors, ignore_selectors, severity_overrides) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(id)
     .bind(&new.name)
@@ -76,6 +82,7 @@ pub async fn create(pool: &PgPool, new: &NewWatch) -> sqlx::Result<Watch> {
     .bind(&new.include_selectors)
     .bind(&new.exclude_selectors)
     .bind(&new.ignore_selectors)
+    .bind(Json(&new.severity_overrides))
     .execute(pool)
     .await?;
     get(pool, id).await?.ok_or(sqlx::Error::RowNotFound)
@@ -119,6 +126,7 @@ pub async fn update(pool: &PgPool, id: Uuid, patch: &WatchPatch) -> sqlx::Result
              include_selectors = COALESCE($6, include_selectors), \
              exclude_selectors = COALESCE($7, exclude_selectors), \
              ignore_selectors = COALESCE($8, ignore_selectors), \
+             severity_overrides = COALESCE($9, severity_overrides), \
              next_check_at = CASE \
                  WHEN $4::int IS NOT NULL AND $4::int <> interval_secs \
                  THEN COALESCE(last_checked_at, now()) + make_interval(secs => $4::int) \
@@ -135,6 +143,7 @@ pub async fn update(pool: &PgPool, id: Uuid, patch: &WatchPatch) -> sqlx::Result
     .bind(&patch.include_selectors)
     .bind(&patch.exclude_selectors)
     .bind(&patch.ignore_selectors)
+    .bind(patch.severity_overrides.as_ref().map(Json))
     .execute(pool)
     .await?;
     if updated.rows_affected() == 0 {
@@ -168,6 +177,10 @@ pub struct Claimed {
     pub url: String,
     pub interval_secs: i32,
     pub consecutive_failures: i32,
+    pub include_selectors: Vec<String>,
+    pub exclude_selectors: Vec<String>,
+    pub ignore_selectors: Vec<String>,
+    pub severity_overrides: Json<Overrides>,
     /// Database time when the claim was made; the check's start time.
     pub claimed_at: DateTime<Utc>,
 }
@@ -190,8 +203,11 @@ pub async fn claim_due(pool: &PgPool, batch: i64, lease_secs: i64) -> sqlx::Resu
                  ORDER BY next_check_at \
                  LIMIT $1 \
                  FOR UPDATE SKIP LOCKED) \
-             RETURNING w.id, w.url, w.interval_secs, w.consecutive_failures, w.next_check_at) \
-         SELECT id, url, interval_secs, consecutive_failures, now() AS claimed_at \
+             RETURNING w.id, w.url, w.interval_secs, w.consecutive_failures, w.next_check_at, \
+                 w.include_selectors, w.exclude_selectors, w.ignore_selectors, \
+                 w.severity_overrides) \
+         SELECT id, url, interval_secs, consecutive_failures, include_selectors, \
+             exclude_selectors, ignore_selectors, severity_overrides, now() AS claimed_at \
          FROM claimed ORDER BY next_check_at",
     )
     .bind(batch)

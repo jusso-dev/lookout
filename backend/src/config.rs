@@ -12,7 +12,9 @@ use std::time::Duration;
 use axum::http::HeaderValue;
 
 use crate::crypto::{Keyring, SecretKey};
+use crate::html::HtmlLimits;
 use crate::net::ssrf::{AllowEntry, SsrfPolicy};
+use crate::signals;
 
 /// Passwords that ship in examples and must never reach production.
 const DEFAULT_PASSWORDS: &[&str] = &[
@@ -114,10 +116,18 @@ pub struct Config {
     pub worker: WorkerConfig,
     pub fetch: FetchConfig,
     pub ssrf: SsrfPolicy,
+    pub analysis: AnalysisConfig,
     /// Encrypts channel secrets. Optional outside production; alerting
     /// features that need it report that it is missing.
     pub secret_keys: Option<Keyring>,
     pub alerts: AlertConfig,
+}
+
+/// Limits and settings for filtering pages and evaluating signals.
+#[derive(Debug, Clone, Default)]
+pub struct AnalysisConfig {
+    pub html: HtmlLimits,
+    pub signals: signals::Config,
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +178,7 @@ impl Config {
 
     pub fn load(env: &impl Env) -> Result<Self, ConfigError> {
         let r = Reader(env);
+        let defaults = AnalysisConfig::default();
         let config = Config {
             env: r.parse_with("LOOKOUT_ENV", Environment::Development, |v| match v {
                 "development" | "dev" => Ok(Environment::Development),
@@ -201,6 +212,43 @@ impl Config {
                 allow: r.parse_with("LOOKOUT_SSRF_ALLOW", Vec::new(), parse_allow_list)?,
                 allow_private: r.parse("LOOKOUT_SSRF_ALLOW_PRIVATE", false)?,
             },
+            analysis: AnalysisConfig {
+                html: HtmlLimits {
+                    max_bytes: r.bounded(
+                        "LOOKOUT_HTML_MAX_BYTES",
+                        defaults.html.max_bytes,
+                        1024,
+                        100 * 1024 * 1024,
+                    )?,
+                    max_depth: r.bounded(
+                        "LOOKOUT_HTML_MAX_DEPTH",
+                        defaults.html.max_depth,
+                        16,
+                        4096,
+                    )?,
+                    max_nodes: r.bounded(
+                        "LOOKOUT_HTML_MAX_NODES",
+                        defaults.html.max_nodes,
+                        100,
+                        10_000_000,
+                    )?,
+                },
+                signals: signals::Config {
+                    shrink_ratio: r.bounded(
+                        "LOOKOUT_SHRINK_RATIO",
+                        defaults.signals.shrink_ratio,
+                        0.0,
+                        1.0,
+                    )?,
+                    min_body_for_shrink: r.bounded(
+                        "LOOKOUT_MIN_BODY_FOR_SHRINK",
+                        defaults.signals.min_body_for_shrink,
+                        0,
+                        100 * 1024 * 1024,
+                    )?,
+                    ..defaults.signals.clone()
+                },
+            },
             secret_keys: secret_keys(&r)?,
             alerts: AlertConfig {
                 public_url: r.parse_with(
@@ -212,6 +260,19 @@ impl Config {
                 max_attempts: r.bounded("LOOKOUT_ALERT_MAX_ATTEMPTS", 6, 1, 20)?,
                 timeout: secs(r.bounded("LOOKOUT_ALERT_TIMEOUT_SECS", 10, 1, 60)?),
             },
+        };
+        let config = match r.raw("LOOKOUT_PHRASES_FILE") {
+            None => config,
+            Some(path) => {
+                let text =
+                    std::fs::read_to_string(path.trim()).map_err(|e| ConfigError::Invalid {
+                        var: "LOOKOUT_PHRASES_FILE".into(),
+                        message: format!("could not read {path}: {e}"),
+                    })?;
+                let mut config = config;
+                config.analysis.signals = config.analysis.signals.with_extra_phrases(&text);
+                config
+            }
         };
         config.check_production()?;
         Ok(config)
@@ -461,6 +522,42 @@ mod tests {
         assert_eq!(c.api_max_page_size, 200);
         assert!(c.cors_origins.is_empty());
         assert!(!c.ssrf.allow_private);
+        assert_eq!(c.analysis.html, HtmlLimits::default());
+        assert_eq!(c.analysis.signals, signals::Config::default());
+    }
+
+    #[test]
+    fn analysis_settings_and_phrases_file() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(file, "# local phrases\nnous avons pirate").unwrap();
+        let c = Config::load(&env(&[
+            DB,
+            ("LOOKOUT_SHRINK_RATIO", "0.5"),
+            ("LOOKOUT_MIN_BODY_FOR_SHRINK", "100"),
+            ("LOOKOUT_HTML_MAX_DEPTH", "64"),
+            ("LOOKOUT_PHRASES_FILE", file.path().to_str().unwrap()),
+        ]))
+        .unwrap();
+        assert_eq!(c.analysis.signals.shrink_ratio, 0.5);
+        assert_eq!(c.analysis.signals.min_body_for_shrink, 100);
+        assert_eq!(c.analysis.html.max_depth, 64);
+        let phrases = &c.analysis.signals.phrases;
+        assert_eq!(phrases.last().unwrap(), "nous avons pirate");
+        assert!(
+            phrases.iter().any(|p| p == "hacked by"),
+            "defaults are kept"
+        );
+
+        let err = Config::load(&env(&[
+            DB,
+            ("LOOKOUT_PHRASES_FILE", "/nonexistent/phrases"),
+        ]))
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("LOOKOUT_PHRASES_FILE is invalid"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -480,6 +577,8 @@ mod tests {
             ("LOOKOUT_SSRF_ALLOW", "10.0.0.0/99"),
             ("LOOKOUT_CORS_ORIGIN", "https://ui.example/path"),
             ("LOOKOUT_ENV", "staging"),
+            ("LOOKOUT_SHRINK_RATIO", "1.5"),
+            ("LOOKOUT_HTML_MAX_DEPTH", "1"),
             ("LOOKOUT_ALERT_MAX_ATTEMPTS", "0"),
             ("LOOKOUT_PUBLIC_URL", "mailto:a@b"),
         ] {

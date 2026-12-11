@@ -4,12 +4,14 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use url::Url;
 
+use crate::config::AnalysisConfig;
 use crate::content::{content_hash, normalise, unified_diff};
 use crate::db::changes::{self, NewChange};
 use crate::db::snapshots::{self, NewSnapshot};
 use crate::db::watches::{self, Claimed, Finish};
 use crate::fetch::{FetchError, FetchResult, Fetcher, Page};
-use crate::signals;
+use crate::filter::{self, Filters};
+use crate::signals::{self, Document};
 
 /// Warn once a watch has failed this many times in a row.
 const FAILURE_WARN_THRESHOLD: i32 = 3;
@@ -34,7 +36,12 @@ impl Outcome {
 }
 
 /// Run a check for a claimed watch and store the result.
-pub async fn run(pool: &PgPool, fetcher: &Fetcher, watch: &Claimed) -> sqlx::Result<Outcome> {
+pub async fn run(
+    pool: &PgPool,
+    fetcher: &Fetcher,
+    analysis: &AnalysisConfig,
+    watch: &Claimed,
+) -> sqlx::Result<Outcome> {
     let url = Url::parse(&watch.url);
     let host = url
         .as_ref()
@@ -42,7 +49,7 @@ pub async fn run(pool: &PgPool, fetcher: &Fetcher, watch: &Claimed) -> sqlx::Res
         .and_then(|u| u.host_str())
         .unwrap_or_default()
         .to_owned();
-    let fetched = match url {
+    let mut fetched = match url {
         Ok(url) => fetcher.fetch(&url).await,
         Err(e) => FetchResult {
             outcome: Err(FetchError::invalid_url(e)),
@@ -50,6 +57,14 @@ pub async fn run(pool: &PgPool, fetcher: &Fetcher, watch: &Claimed) -> sqlx::Res
             duration: Default::default(),
         },
     };
+    let filters = Filters {
+        include: &watch.include_selectors,
+        exclude: &watch.exclude_selectors,
+        ignore: &watch.ignore_selectors,
+    };
+    fetched.outcome = fetched
+        .outcome
+        .and_then(|page| filter::apply_to_page(page, &filters, &analysis.html, watch.id));
     // Database time plus elapsed time, so api, worker and Postgres agree.
     let checked_at =
         watch.claimed_at + chrono::Duration::from_std(fetched.duration).unwrap_or_default();
@@ -57,7 +72,7 @@ pub async fn run(pool: &PgPool, fetcher: &Fetcher, watch: &Claimed) -> sqlx::Res
 
     let (outcome, status) = match &fetched.outcome {
         Ok(page) => {
-            let outcome = record_page(pool, watch, page, checked_at, duration_ms).await?;
+            let outcome = record_page(pool, analysis, watch, page, checked_at, duration_ms).await?;
             (outcome, Some(page.status))
         }
         Err(err) => {
@@ -80,6 +95,7 @@ pub async fn run(pool: &PgPool, fetcher: &Fetcher, watch: &Claimed) -> sqlx::Res
 
 async fn record_page(
     pool: &PgPool,
+    analysis: &AnalysisConfig,
     watch: &Claimed,
     page: &Page,
     checked_at: DateTime<Utc>,
@@ -128,11 +144,20 @@ async fn record_page(
                 &format!("before {}", previous.fetched_at.to_rfc3339()),
                 &format!("after {}", checked_at.to_rfc3339()),
             );
-            let found = signals::evaluate(&signals::Input {
-                url: &watch.url,
-                previous: &previous.body,
-                current: &body,
-            });
+            let final_url = Url::parse(&page.final_url).ok();
+            let found = signals::evaluate(
+                &Document::new(
+                    &previous.body,
+                    previous.content_type.as_deref(),
+                    &analysis.html,
+                ),
+                &Document::new(&body, page.content_type.as_deref(), &analysis.html),
+                &signals::Meta {
+                    url: final_url.as_ref(),
+                    overrides: &watch.severity_overrides,
+                },
+                &analysis.signals,
+            );
             changes::insert(
                 &mut *tx,
                 &NewChange {

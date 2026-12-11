@@ -61,3 +61,9 @@ jobs:
 
       - name: cargo test
         run: cargo test --locked
+
+      # cargo test above already ran the corpus test, which fails when the
+      # rates are out of bounds or REPORT.md does not match the rules.
+      - name: Defacement corpus report
+        if: ${{ !cancelled() }}
+        run: cat tests/fixtures/defacement/REPORT.md >> "$GITHUB_STEP_SUMMARY"

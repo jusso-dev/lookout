@@ -6,7 +6,13 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
+use std::time::Duration;
+
+use lookout::api::preview::Previewer;
 use lookout::api::{AppState, router};
+use lookout::config::{AnalysisConfig, FetchConfig, default_user_agent};
+use lookout::fetch::Fetcher;
+use lookout::net::SsrfPolicy;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -19,15 +25,31 @@ struct Resp {
     json: Value,
 }
 
-fn app(pool: PgPool) -> Router {
-    router(
-        AppState {
-            pool,
-            max_page_size: 200,
-            alerting: support::alerting(lookout::net::SsrfPolicy::default()),
+fn state(pool: PgPool) -> AppState {
+    let fetcher = Fetcher::new(
+        &FetchConfig {
+            timeout: Duration::from_secs(2),
+            max_body_bytes: 1024 * 1024,
+            max_redirects: 5,
+            attempts: 1,
+            user_agent: default_user_agent(),
         },
-        vec!["https://ui.example.com".parse().unwrap()],
+        SsrfPolicy {
+            allow: vec!["127.0.0.1/32".parse().unwrap()],
+            allow_private: false,
+        },
     )
+    .unwrap();
+    AppState {
+        pool,
+        max_page_size: 200,
+        previewer: Previewer::new(fetcher, AnalysisConfig::default()),
+        alerting: support::alerting(SsrfPolicy::default()),
+    }
+}
+
+fn app(pool: PgPool) -> Router {
+    router(state(pool), vec!["https://ui.example.com".parse().unwrap()])
 }
 
 async fn send(app: &Router, method: &str, uri: &str, body: Option<Value>) -> Resp {
@@ -152,14 +174,7 @@ async fn cors_allows_only_configured_origin() {
     assert!(evil.headers().get("access-control-allow-origin").is_none());
 
     // With no origin configured, no CORS headers at all.
-    let none = router(
-        AppState {
-            pool: dead_pool(),
-            max_page_size: 200,
-            alerting: support::alerting(lookout::net::SsrfPolicy::default()),
-        },
-        Vec::new(),
-    );
+    let none = router(state(dead_pool()), Vec::new());
     let r = none
         .oneshot(preflight("https://ui.example.com"))
         .await
@@ -803,4 +818,204 @@ async fn request_logs_carry_request_id_and_no_secrets() {
     for secret in ["SECRET-TOKEN", "SECRET-QUERY", "Bearer"] {
         assert!(!logs.contains(secret), "{secret} leaked: {logs}");
     }
+}
+
+#[tokio::test]
+async fn invalid_selectors_and_overrides_are_rejected_on_save() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/watches",
+        Some(json!({
+            "url": "https://example.com",
+            "interval_secs": 60,
+            "include_selectors": ["main", "div["],
+            "exclude_selectors": ["a:has(b)"],
+            "severity_overrides": { "no_such_rule": "high" },
+        })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.json);
+    let fields = &r.json["error"]["details"]["fields"];
+    assert!(
+        fields["include_selectors"]
+            .as_str()
+            .unwrap()
+            .starts_with("\"div[\" is not a valid CSS selector"),
+        "{fields}"
+    );
+    assert!(
+        fields["exclude_selectors"]
+            .as_str()
+            .unwrap()
+            .contains(":has()")
+    );
+    assert!(
+        fields["severity_overrides"]
+            .as_str()
+            .unwrap()
+            .contains("not a known rule id")
+    );
+
+    let created = create(
+        &app,
+        json!({
+            "url": "https://example.com",
+            "interval_secs": 60,
+            "severity_overrides": { "title_changed": "none" },
+        }),
+    )
+    .await;
+    assert_eq!(
+        created["severity_overrides"],
+        json!({ "title_changed": "none" })
+    );
+    let id = created["id"].as_str().unwrap();
+    let r = send(
+        &app,
+        "PATCH",
+        &format!("/api/v1/watches/{id}"),
+        Some(json!({ "severity_overrides": { "new_iframe": "critical" } })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+    assert_eq!(
+        r.json["severity_overrides"],
+        json!({ "new_iframe": "critical" })
+    );
+    let r = send(
+        &app,
+        "PATCH",
+        &format!("/api/v1/watches/{id}"),
+        Some(json!({ "ignore_selectors": ["..bad"] })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(
+        r.json["error"]["details"]["fields"]["ignore_selectors"].is_string(),
+        "{}",
+        r.json
+    );
+}
+
+#[tokio::test]
+async fn rules_are_listed_without_a_database() {
+    let r = send(&app(dead_pool()), "GET", "/api/v1/rules", None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let ids: Vec<&str> = r.json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"new_script_src") && ids.contains(&"defacement_phrase"));
+    assert_eq!(r.json["items"][0]["default_severity"], "low");
+    assert!(r.json["items"][0]["description"].is_string());
+    assert_eq!(
+        r.json["weights"][0],
+        json!({ "severity": "low", "points": 1 })
+    );
+}
+
+#[tokio::test]
+async fn filter_preview_returns_filtered_text_and_warnings() {
+    let server = support::fixture::FixtureServer::start().await;
+    server.script(
+        "/page",
+        [support::fixture::Step::html(
+            "<title>T</title><nav>Menu</nav><main><h1>News</h1>\
+             <p class=ad>Buy now</p><p>Story <time>09:00</time></p></main>",
+        )],
+    );
+    let app = app(dead_pool());
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/filters/preview",
+        Some(json!({
+            "url": server.url("/page").as_str(),
+            "include_selectors": ["main", "#missing"],
+            "exclude_selectors": [".ad"],
+            "ignore_selectors": ["time"],
+        })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+    assert_eq!(r.json["text"], "News\nStory");
+    assert_eq!(
+        r.json["warnings"],
+        json!(["Include selector \"#missing\" matched nothing."])
+    );
+    assert_eq!(r.json["matches"]["include_selectors"], json!([1, 0]));
+    assert_eq!(r.json["matches"]["exclude_selectors"], json!([1]));
+    assert_eq!(r.json["status_code"], 200);
+
+    // No selectors: the whole page's visible text.
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/filters/preview",
+        Some(json!({ "url": server.url("/page").as_str() })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+    assert_eq!(r.json["text"], "T\nMenu\nNews\nBuy now\nStory 09:00");
+    assert_eq!(r.json["warnings"], json!([]));
+}
+
+#[tokio::test]
+async fn filter_preview_validates_and_uses_the_ssrf_guard() {
+    let app = app(dead_pool());
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/filters/preview",
+        Some(json!({ "include_selectors": ["div["] })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert_eq!(r.json["error"]["details"]["fields"]["url"], "is required");
+    assert!(r.json["error"]["details"]["fields"]["include_selectors"].is_string());
+
+    // Metadata and private addresses are refused before any request.
+    for url in [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1/",
+    ] {
+        let r = send(
+            &app,
+            "POST",
+            "/api/v1/filters/preview",
+            Some(json!({ "url": url })),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{url}: {}", r.json);
+        assert!(
+            r.json["error"]["details"]["fields"]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("blocked:"),
+            "{}",
+            r.json
+        );
+    }
+
+    // A failed fetch is a 502 with the reason.
+    let server = support::fixture::FixtureServer::start().await;
+    server.script("/gone", [support::fixture::Step::status(404)]);
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/filters/preview",
+        Some(json!({ "url": server.url("/gone").as_str() })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_GATEWAY, "{}", r.json);
+    assert_eq!(r.json["error"]["code"], "fetch_failed");
+    assert_eq!(
+        r.json["error"]["message"],
+        "could not fetch the page: HTTP 404"
+    );
 }

@@ -14,8 +14,9 @@ use http_body_util::BodyExt;
 use lookout::alert::dispatch::Dispatcher;
 use lookout::alert::webhook::{DELIVERY_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, sign};
 use lookout::alert::{Alerting, ChangeEvent};
+use lookout::api::preview::Previewer;
 use lookout::api::{AppState, router};
-use lookout::config::{FetchConfig, default_user_agent};
+use lookout::config::{AnalysisConfig, FetchConfig, default_user_agent};
 use lookout::db::{channels, deliveries};
 use lookout::fetch::Fetcher;
 use lookout::fetch::retry::RetryPolicy;
@@ -278,7 +279,9 @@ async fn check_pipeline_enqueues_in_the_change_transaction() {
                 .await
                 .unwrap()
                 .remove(0);
-            check::run(&pool, &fetcher, &claimed).await.unwrap()
+            check::run(&pool, &fetcher, &AnalysisConfig::default(), &claimed)
+                .await
+                .unwrap()
         }
     };
     assert_eq!(check("<p>one</p>").await, Outcome::Baseline);
@@ -603,6 +606,7 @@ fn app(pool: PgPool, ssrf: SsrfPolicy) -> Router {
         AppState {
             pool,
             max_page_size: 200,
+            previewer: Previewer::new(fetcher(), AnalysisConfig::default()),
             alerting: alerting(ssrf),
         },
         Vec::new(),
@@ -777,6 +781,7 @@ async fn secret_endpoints_need_the_key() {
         AppState {
             pool: db.pool.clone(),
             max_page_size: 200,
+            previewer: Previewer::new(fetcher(), AnalysisConfig::default()),
             alerting: Alerting::new(
                 None,
                 &alert_config(),

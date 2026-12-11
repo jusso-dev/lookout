@@ -5,7 +5,7 @@ mod support;
 
 use std::time::Duration;
 
-use lookout::config::{FetchConfig, WorkerConfig, default_user_agent};
+use lookout::config::{AnalysisConfig, FetchConfig, WorkerConfig, default_user_agent};
 use lookout::fetch::Fetcher;
 use lookout::net::SsrfPolicy;
 use lookout::worker::Worker;
@@ -47,9 +47,11 @@ async fn worker_detects_a_change_within_two_ticks() {
         lease: Duration::from_secs(60),
     };
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let worker = tokio::spawn(Worker::new(db.pool.clone(), fetcher, config).run(async {
-        let _ = stopped.await;
-    }));
+    let worker = tokio::spawn(
+        Worker::new(db.pool.clone(), fetcher, config, AnalysisConfig::default()).run(async {
+            let _ = stopped.await;
+        }),
+    );
 
     let count = |sql: &'static str| {
         let pool = db.pool.clone();

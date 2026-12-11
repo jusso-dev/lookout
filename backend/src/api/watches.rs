@@ -14,6 +14,8 @@ use super::extract::{Json, Path, Query, page_size, parse_cursor};
 use crate::db::changes::ListFilter;
 use crate::db::snapshots::{self, Snapshot};
 use crate::db::watches::{self, NewWatch, Watch, WatchPatch};
+use crate::filter;
+use crate::signals::{self, Overrides, Severity};
 
 pub const MIN_INTERVAL_SECS: i64 = 60;
 /// One week.
@@ -43,6 +45,8 @@ pub struct WatchBody {
     exclude_selectors: Option<Value>,
     #[serde(default, deserialize_with = "present")]
     ignore_selectors: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    severity_overrides: Option<Value>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
@@ -113,6 +117,12 @@ pub async fn create(
         &body.ignore_selectors,
         validate_selectors,
     );
+    let overrides = optional(
+        &mut errors,
+        "severity_overrides",
+        &body.severity_overrides,
+        validate_overrides,
+    );
     errors.into_result()?;
 
     let new = NewWatch {
@@ -123,6 +133,7 @@ pub async fn create(
         include_selectors: include.unwrap_or_default(),
         exclude_selectors: exclude.unwrap_or_default(),
         ignore_selectors: ignore.unwrap_or_default(),
+        severity_overrides: overrides.unwrap_or_default(),
     };
     let watch = watches::create(&state.pool, &new).await?;
     let location = format!("/api/v1/watches/{}", watch.id);
@@ -176,6 +187,12 @@ pub async fn update(
             "ignore_selectors",
             &body.ignore_selectors,
             validate_selectors,
+        ),
+        severity_overrides: optional(
+            &mut errors,
+            "severity_overrides",
+            &body.severity_overrides,
+            validate_overrides,
         ),
     };
     errors.into_result()?;
@@ -347,8 +364,7 @@ fn validate_bool(value: &Value) -> Result<bool, String> {
         .ok_or_else(|| "must be true or false".into())
 }
 
-/// Selectors are stored as plain strings for now. Parsing them as CSS (and
-/// rejecting invalid ones) arrives with the filter pipeline in #200.
+/// A list of CSS selectors, each checked by the filter pipeline's parser.
 pub fn validate_selectors(value: &Value) -> Result<Vec<String>, String> {
     let items = value.as_array().ok_or("must be an array of strings")?;
     if items.len() > MAX_SELECTORS {
@@ -369,7 +385,26 @@ pub fn validate_selectors(value: &Value) -> Result<Vec<String>, String> {
             if s.chars().any(char::is_control) {
                 return Err("selectors must not contain control characters".to_owned());
             }
+            filter::parse_selector(s).map_err(|e| format!("\"{s}\" {e}"))?;
             Ok(s.to_owned())
+        })
+        .collect()
+}
+
+/// An object of rule id to severity. `none` turns a rule off.
+pub fn validate_overrides(value: &Value) -> Result<Overrides, String> {
+    let map = value
+        .as_object()
+        .ok_or("must be an object of rule id to severity")?;
+    map.iter()
+        .map(|(rule, severity)| {
+            if signals::rule(rule).is_none() {
+                return Err(format!("\"{rule}\" is not a known rule id"));
+            }
+            let severity = severity.as_str().and_then(Severity::parse).ok_or_else(|| {
+                format!("\"{rule}\" must be one of none, low, medium, high or critical")
+            })?;
+            Ok((rule.clone(), severity))
         })
         .collect()
 }
@@ -436,8 +471,30 @@ mod tests {
         assert!(validate_selectors(&json!([""])).is_err());
         assert!(validate_selectors(&json!([1])).is_err());
         assert!(validate_selectors(&json!(["a\u{0}b"])).is_err());
+        assert!(
+            validate_selectors(&json!(["main", "div["]))
+                .unwrap_err()
+                .starts_with("\"div[\" is not a valid CSS selector")
+        );
         let many: Vec<_> = (0..51).map(|i| format!(".c{i}")).collect();
         assert!(validate_selectors(&json!(many)).is_err());
+    }
+
+    #[test]
+    fn override_rules() {
+        let ok =
+            validate_overrides(&json!({"title_changed": "none", "new_iframe": "high"})).unwrap();
+        assert_eq!(ok["title_changed"], Severity::None);
+        assert_eq!(ok["new_iframe"], Severity::High);
+        assert!(validate_overrides(&json!({})).unwrap().is_empty());
+        assert!(validate_overrides(&json!([])).is_err());
+        assert!(
+            validate_overrides(&json!({"nope": "high"}))
+                .unwrap_err()
+                .contains("not a known rule id")
+        );
+        assert!(validate_overrides(&json!({"title_changed": "urgent"})).is_err());
+        assert!(validate_overrides(&json!({"title_changed": 3})).is_err());
     }
 
     #[test]

@@ -67,6 +67,7 @@ pub struct Baseline {
     pub fetched_at: DateTime<Utc>,
     pub content_hash: String,
     pub body: String,
+    pub content_type: Option<String>,
 }
 
 pub async fn latest_good(
@@ -74,7 +75,7 @@ pub async fn latest_good(
     watch_id: Uuid,
 ) -> sqlx::Result<Option<Baseline>> {
     sqlx::query_as(
-        "SELECT id, fetched_at, content_hash, body FROM snapshots \
+        "SELECT id, fetched_at, content_hash, body, content_type FROM snapshots \
          WHERE watch_id = $1 AND error IS NULL \
          ORDER BY fetched_at DESC, id DESC LIMIT 1",
     )

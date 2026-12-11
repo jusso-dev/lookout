@@ -99,9 +99,18 @@ async fn serve(config: Config) -> Result<(), BoxError> {
     let pool = connect(&config, 10).await?;
     db::migrate(&pool).await?;
     reencrypt_after_rotation(&config, &pool).await?;
+    // Previews make one attempt: a person is waiting for the answer.
+    let preview_fetcher = fetch::Fetcher::new(
+        &config::FetchConfig {
+            attempts: 1,
+            ..config.fetch.clone()
+        },
+        config.ssrf.clone(),
+    )?;
     let state = api::AppState {
         pool,
         max_page_size: config.api_max_page_size,
+        previewer: api::preview::Previewer::new(preview_fetcher, config.analysis.clone()),
         alerting: Alerting::from_config(&config)?,
     };
     let app = api::router(state, config.cors_origins.clone());
@@ -126,8 +135,13 @@ async fn run_worker(config: Config) -> Result<(), BoxError> {
     let wait = |mut rx: tokio::sync::watch::Receiver<()>| async move {
         let _ = rx.changed().await;
     };
-    let checks =
-        worker::Worker::new(pool, fetcher, config.worker.clone()).run(wait(stopped.clone()));
+    let checks = worker::Worker::new(
+        pool,
+        fetcher,
+        config.worker.clone(),
+        config.analysis.clone(),
+    )
+    .run(wait(stopped.clone()));
     let alerts = dispatcher.run(wait(stopped));
     let signal = async move {
         shutdown_signal().await;

@@ -4,7 +4,9 @@ pub mod changes;
 pub mod channels;
 pub mod error;
 pub mod extract;
+pub mod preview;
 pub mod request_id;
+pub mod rules;
 pub mod watches;
 
 use axum::Router;
@@ -27,6 +29,7 @@ const MAX_REQUEST_BYTES: usize = 64 * 1024;
 pub struct AppState {
     pub pool: PgPool,
     pub max_page_size: u32,
+    pub previewer: preview::Previewer,
     pub alerting: Alerting,
 }
 
@@ -61,6 +64,8 @@ pub fn router(state: AppState, cors_origins: Vec<axum::http::HeaderValue>) -> Ro
             "/changes/{id}/review",
             post(changes::review).delete(changes::unreview),
         )
+        .route("/rules", get(rules::list))
+        .route("/filters/preview", post(preview::preview))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed);
 
