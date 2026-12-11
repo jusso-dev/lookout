@@ -79,7 +79,8 @@ Settings live in `.env`, which compose reads automatically. The most common ones
 | --- | --- | --- |
 | `POSTGRES_PASSWORD` | none (required) | Database password, used by `db` and in `DATABASE_URL` for `api` and `worker` |
 | `POSTGRES_USER`, `POSTGRES_DB` | `lookout` | Database user and name |
-| `LOOKOUT_ENV` | `development` | Set `production` on real deployments: startup then fails if the database password is a known default or example value |
+| `LOOKOUT_ENV` | `development` | Set `production` on real deployments: startup then fails if the database password is a known default or example value, or if `LOOKOUT_SECRET_KEY` is missing |
+| `LOOKOUT_SECRET_KEY` | empty | 32-byte base64 key that encrypts alert channel secrets (`openssl rand -base64 32`). Required in production; back it up |
 | `LOOKOUT_WEB_PORT` | `8080` | Host port for the UI |
 | `LOOKOUT_WEB_BIND` | `0.0.0.0` | Host interface for the UI; set `127.0.0.1` behind a local reverse proxy |
 | `LOOKOUT_PUBLIC_URL` | `http://localhost:8080` | External URL, used in alert links |
@@ -132,6 +133,7 @@ Do not expose Lookout to the internet over plain HTTP. Put a reverse proxy in fr
 ```bash
 # .env
 LOOKOUT_ENV=production
+LOOKOUT_SECRET_KEY=<output of: openssl rand -base64 32>
 LOOKOUT_WEB_BIND=127.0.0.1
 LOOKOUT_PUBLIC_URL=https://lookout.example.com
 ```
@@ -218,7 +220,7 @@ Running needs far less: the compose file caps `api` and `worker` at 512 MB each 
 | `required variable POSTGRES_PASSWORD is missing a value` | No `.env`, or `POSTGRES_PASSWORD` is empty. Run `make env`. |
 | `bind: address already in use` | Something else uses port 8080. Set `LOOKOUT_WEB_PORT` in `.env`. |
 | `api` restarts with a password authentication error | `POSTGRES_PASSWORD` was changed after the volume was created. Postgres keeps the original password. Change it back, or change it inside Postgres with `ALTER USER`. |
-| `api` refuses to start mentioning `LOOKOUT_ENV=production` | The database password is a known default. Set a strong one. |
+| `api` refuses to start mentioning `LOOKOUT_ENV=production` | The database password is a known default, or `LOOKOUT_SECRET_KEY` is missing or a placeholder. Set strong values. |
 | UI loads but says the API is unreachable | Check `docker compose ps` and `docker compose logs api`. The UI is designed to keep working while the api restarts. |
 | `web` exits with `lookout-render: error: ...` | An invalid `LOOKOUT_WEB_*` value. The message names it. |
 | Watches stay in error with a "blocked" message | The SSRF guard refuses private, loopback and metadata addresses by design. Allow specific ranges with `LOOKOUT_SSRF_ALLOW` only if you really mean to monitor internal sites. |

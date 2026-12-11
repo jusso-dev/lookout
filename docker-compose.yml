@@ -29,6 +29,8 @@ x-backend-env: &backend-env
   LOOKOUT_PUBLIC_URL: ${LOOKOUT_PUBLIC_URL:-http://localhost:8080}
   LOOKOUT_CORS_ORIGIN: ${LOOKOUT_CORS_ORIGIN:-}
   LOOKOUT_LOG_FORMAT: ${LOOKOUT_LOG_FORMAT:-json}
+  # Encrypts alert channel secrets. Required when LOOKOUT_ENV=production.
+  LOOKOUT_SECRET_KEY: ${LOOKOUT_SECRET_KEY:-}
   RUST_LOG: ${RUST_LOG:-info}
 
 services:

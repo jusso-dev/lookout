@@ -16,12 +16,14 @@ SMOKE_URL ?= http://localhost:$(WEB_PORT)
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-env: ## Create .env from .env.example with a random Postgres password (never overwrites)
+env: ## Create .env from .env.example with a random Postgres password and secret key (never overwrites)
 	@if [ -f .env ]; then echo ".env already exists; leaving it alone"; exit 0; fi; \
 	pw=$$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n'); \
+	key=$$(head -c 32 /dev/urandom | base64 | tr -d '\n'); \
 	umask 077; \
-	sed "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$$pw/" .env.example > .env; \
-	echo "wrote .env (mode 600) with a random 48-character hex POSTGRES_PASSWORD"
+	sed -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$$pw|" \
+	    -e "s|^LOOKOUT_SECRET_KEY=.*|LOOKOUT_SECRET_KEY=$$key|" .env.example > .env; \
+	echo "wrote .env (mode 600) with a random POSTGRES_PASSWORD and LOOKOUT_SECRET_KEY"
 
 # --- stack ---------------------------------------------------------------------
 
