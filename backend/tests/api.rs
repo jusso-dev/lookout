@@ -24,6 +24,7 @@ fn app(pool: PgPool) -> Router {
         AppState {
             pool,
             max_page_size: 200,
+            alerting: support::alerting(lookout::net::SsrfPolicy::default()),
         },
         vec!["https://ui.example.com".parse().unwrap()],
     )
@@ -155,6 +156,7 @@ async fn cors_allows_only_configured_origin() {
         AppState {
             pool: dead_pool(),
             max_page_size: 200,
+            alerting: support::alerting(lookout::net::SsrfPolicy::default()),
         },
         Vec::new(),
     );

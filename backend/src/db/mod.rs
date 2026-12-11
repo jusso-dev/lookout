@@ -2,7 +2,9 @@
 //! so building never needs a database.
 
 pub mod changes;
+pub mod channels;
 pub mod cursor;
+pub mod deliveries;
 pub mod snapshots;
 pub mod watches;
 

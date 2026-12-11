@@ -1253,6 +1253,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "lookout"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "bytes",
@@ -1261,6 +1262,7 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "futures-util",
+ "hex",
  "http-body-util",
  "httpdate",
  "ipnet",

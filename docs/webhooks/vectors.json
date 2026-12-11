@@ -1,0 +1,58 @@
+[
+  {
+    "note": "valid",
+    "secret": "whsec_example_0123456789abcdef",
+    "timestamp": "1767225600",
+    "body": "{\"schema\":1,\"test\":true}",
+    "signature": "v1=5cfe6efb8a69f12cf68a8c107ec008e50ff000f265ad7d06b042e67f9c9057d5",
+    "valid": true
+  },
+  {
+    "note": "valid",
+    "secret": "whsec_example_0123456789abcdef",
+    "timestamp": "1767225600",
+    "body": "{\"schema\":1,\"test\":false}",
+    "signature": "v1=dc8444e3dda1f95778d8ec03201e9c236bd6b9ac63d31886a57e7a7f93033c1c",
+    "valid": true
+  },
+  {
+    "note": "body changed after signing",
+    "secret": "whsec_example_0123456789abcdef",
+    "timestamp": "1767225600",
+    "body": "{\"schema\":1,\"test\":false}",
+    "signature": "v1=5cfe6efb8a69f12cf68a8c107ec008e50ff000f265ad7d06b042e67f9c9057d5",
+    "valid": false
+  },
+  {
+    "note": "wrong secret",
+    "secret": "whsec_some_other_secret_value",
+    "timestamp": "1767225600",
+    "body": "{\"schema\":1,\"test\":true}",
+    "signature": "v1=5cfe6efb8a69f12cf68a8c107ec008e50ff000f265ad7d06b042e67f9c9057d5",
+    "valid": false
+  },
+  {
+    "note": "correctly signed but outside the 5 minute window (replay)",
+    "secret": "whsec_example_0123456789abcdef",
+    "timestamp": "1767225000",
+    "body": "{\"schema\":1,\"test\":true}",
+    "signature": "v1=289e16254ab22330880c9dd9ae8d558945e8e3c2adfc4b7ea3ade94411a20d3d",
+    "valid": false
+  },
+  {
+    "note": "missing v1= prefix",
+    "secret": "whsec_example_0123456789abcdef",
+    "timestamp": "1767225600",
+    "body": "{\"schema\":1,\"test\":true}",
+    "signature": "5cfe6efb8a69f12cf68a8c107ec008e50ff000f265ad7d06b042e67f9c9057d5",
+    "valid": false
+  },
+  {
+    "note": "timestamp is not a number",
+    "secret": "whsec_example_0123456789abcdef",
+    "timestamp": "soon",
+    "body": "{\"schema\":1,\"test\":true}",
+    "signature": "v1=5cfe6efb8a69f12cf68a8c107ec008e50ff000f265ad7d06b042e67f9c9057d5",
+    "valid": false
+  }
+]

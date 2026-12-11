@@ -151,6 +151,8 @@ async fn record_page(
             Outcome::Changed
         }
     };
+    // Alerts commit with the change (nothing to queue for a baseline).
+    crate::db::deliveries::enqueue_for_snapshot(&mut *tx, snapshot_id).await?;
     let finish = if outcome == Outcome::Changed {
         Finish::Changed
     } else {
