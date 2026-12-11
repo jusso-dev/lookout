@@ -137,20 +137,23 @@ describe("Change detail", () => {
       expect(window.localStorage.getItem("lookout.diffMode")).toBeNull();
     });
 
-    it("windows a 5,000-line diff instead of drawing every row", async () => {
+    // Windowing logic only: jsdom is slow at drawing thousands of rows, so
+    // the 5,000-line smoothness check lives in e2e/large-diff.spec.ts.
+    it("windows a long diff instead of drawing every row", async () => {
       seedDefault();
-      const lines = Array.from({ length: 5000 }, (_, i) => `+added line ${i}`).join("\n");
-      db.changes[0] = makeChange({ diff: `@@ -0,0 +1,5000 @@\n${lines}\n` });
+      const n = 1500;
+      const lines = Array.from({ length: n }, (_, i) => `+added line ${i}`).join("\n");
+      db.changes[0] = makeChange({ diff: `@@ -0,0 +1,${n} @@\n${lines}\n` });
       const { user } = renderApp(`/changes/${C1}`);
       const region = await screen.findByRole("region", { name: "Text diff" });
       const table = within(region).getByRole("table");
-      expect(table).toHaveAttribute("aria-rowcount", "5002");
-      const drawn = within(table).getAllByRole("row").length;
-      expect(drawn).toBeLessThan(200);
+      expect(table).toHaveAttribute("aria-rowcount", String(n + 2));
+      expect(table.querySelectorAll("tbody tr").length).toBeLessThan(200);
       expect(screen.getByText("added line 0")).toBeInTheDocument();
-      expect(screen.queryByText("added line 4999")).toBeNull();
+      expect(screen.queryByText(`added line ${n - 1}`)).toBeNull();
       await user.click(screen.getByRole("button", { name: "Draw every line" }));
-      expect(screen.getByText("added line 4999")).toBeInTheDocument();
+      expect(table.querySelectorAll("tbody tr.diff-line")).toHaveLength(n);
+      expect(table.querySelector("tbody tr:last-child")).toHaveTextContent(`added line ${n - 1}`);
     });
   });
 
