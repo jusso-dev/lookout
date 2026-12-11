@@ -63,13 +63,24 @@ async fn migrations_are_idempotent() {
     db::migrate(&db.pool).await.unwrap();
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables \
-         WHERE table_schema = 'public' AND table_name IN ('watches','snapshots','changes') \
+         WHERE table_schema = 'public' AND table_name IN \
+             ('watches','snapshots','changes','alert_channels','watch_channels','alert_deliveries') \
          ORDER BY 1",
     )
     .fetch_all(&db.pool)
     .await
     .unwrap();
-    assert_eq!(tables, ["changes", "snapshots", "watches"]);
+    assert_eq!(
+        tables,
+        [
+            "alert_channels",
+            "alert_deliveries",
+            "changes",
+            "snapshots",
+            "watch_channels",
+            "watches"
+        ]
+    );
 }
 
 #[tokio::test]

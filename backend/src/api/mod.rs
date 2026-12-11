@@ -1,6 +1,7 @@
 //! HTTP API: health endpoints plus everything under `/api/v1`.
 
 pub mod changes;
+pub mod channels;
 pub mod error;
 pub mod extract;
 pub mod preview;
@@ -13,6 +14,8 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+
+use crate::alert::Alerting;
 use serde_json::json;
 use sqlx::PgPool;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -27,6 +30,7 @@ pub struct AppState {
     pub pool: PgPool,
     pub max_page_size: u32,
     pub previewer: preview::Previewer,
+    pub alerting: Alerting,
 }
 
 pub fn router(state: AppState, cors_origins: Vec<axum::http::HeaderValue>) -> Router {
@@ -41,6 +45,19 @@ pub fn router(state: AppState, cors_origins: Vec<axum::http::HeaderValue>) -> Ro
         .route("/watches/{id}/check", post(watches::check_now))
         .route("/watches/{id}/snapshots", get(watches::snapshots))
         .route("/watches/{id}/changes", get(watches::changes))
+        .route(
+            "/watches/{id}/channels",
+            get(channels::watch_channels).put(channels::set_watch_channels),
+        )
+        .route("/channels", get(channels::list).post(channels::create))
+        .route(
+            "/channels/{id}",
+            get(channels::get)
+                .patch(channels::update)
+                .delete(channels::delete),
+        )
+        .route("/channels/{id}/test", post(channels::test))
+        .route("/changes/{id}/deliveries", get(channels::change_deliveries))
         .route("/changes", get(changes::list))
         .route("/changes/{id}", get(changes::get))
         .route(
@@ -68,7 +85,13 @@ pub fn router(state: AppState, cors_origins: Vec<axum::http::HeaderValue>) -> Ro
 fn cors(origins: Vec<axum::http::HeaderValue>) -> CorsLayer {
     CorsLayer::new()
         .allow_origin(AllowOrigin::list(origins))
-        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+        ])
         .allow_headers([header::CONTENT_TYPE, request_id::X_REQUEST_ID.clone()])
         .expose_headers([request_id::X_REQUEST_ID.clone(), header::LOCATION])
         .max_age(std::time::Duration::from_secs(600))

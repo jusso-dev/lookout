@@ -38,6 +38,10 @@ API conventions are in [docs/adr/0001-api-conventions.md](../docs/adr/0001-api-c
 4. `next_check_at` is set to the check's start time plus the interval, so
    slow fetches do not make the schedule drift.
 
+If the change's watch is mapped to alert channels, the same transaction
+queues one outbox row per channel. The worker's alert dispatcher sends them;
+see [docs/alerting.md](../docs/alerting.md).
+
 Concurrency is bounded globally (`LOOKOUT_WORKER_CONCURRENCY`) and per host
 (`LOOKOUT_PER_HOST_CONCURRENCY`).
 
@@ -49,7 +53,7 @@ an error that names the variable.
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `DATABASE_URL` | required | Secret. Also accepted as `DATABASE_URL_FILE`. |
-| `LOOKOUT_ENV` | `development` | `production` refuses to start with a default or example database password. |
+| `LOOKOUT_ENV` | `development` | `production` refuses to start with a default or example database password, or without a real `LOOKOUT_SECRET_KEY`. |
 | `LOOKOUT_BIND` | `0.0.0.0:8080` | API listen address. |
 | `LOOKOUT_CORS_ORIGIN` | unset | Comma-separated UI origins allowed by CORS. Unset means same-origin only. |
 | `LOOKOUT_API_MAX_PAGE_SIZE` | `200` | Largest `limit` a list endpoint accepts. |
@@ -72,12 +76,19 @@ an error that names the variable.
 | `LOOKOUT_SHRINK_RATIO` | `0.2` | `content_shrank` fires below this fraction of the previous size. |
 | `LOOKOUT_MIN_BODY_FOR_SHRINK` | `500` | Pages with less visible text (bytes) never count as shrinking. |
 | `LOOKOUT_PHRASES_FILE` | unset | Extra defacement phrases, one per line, added to `src/signals/phrases.txt`. |
+| `LOOKOUT_SECRET_KEY` | unset | Secret. 32 random bytes, base64 (`openssl rand -base64 32`). Encrypts alert channel secrets. Required in production. |
+| `LOOKOUT_SECRET_KEY_PREVIOUS` | unset | Secret. The old key while rotating; see [alerting](../docs/alerting.md#rotating-the-key). |
+| `LOOKOUT_PUBLIC_URL` | `http://localhost:8080/` | Base URL of the UI, for links in alerts. |
+| `LOOKOUT_ALERT_MAX_ATTEMPTS` | `6` | Attempts per alert delivery before it is marked dead. |
+| `LOOKOUT_ALERT_TICK_SECS` | `5` | How often the worker looks for alerts to send. |
+| `LOOKOUT_ALERT_TIMEOUT_SECS` | `10` | Per webhook request. |
 
 ### Secrets from files
 
 Any secret variable `X` can be given as `X_FILE`, a path to a file holding the
 value (a trailing newline is ignored). If both are set, the file wins and a
-warning is logged. Today the only secret is `DATABASE_URL`.
+warning is logged. The secrets are `DATABASE_URL`, `LOOKOUT_SECRET_KEY` and
+`LOOKOUT_SECRET_KEY_PREVIOUS`.
 
 ### SSRF guard
 
@@ -88,7 +99,8 @@ forms). The check runs on the address actually connected to, so DNS
 rebinding cannot bypass it, and on every redirect. A host that resolves to a
 mix of public and private addresses is refused. Use `LOOKOUT_SSRF_ALLOW` for
 internal sites you mean to watch. Metadata endpoints such as
-`169.254.169.254` are always blocked.
+`169.254.169.254` are always blocked. Alert webhooks go through the same
+guarded client.
 
 ## Development
 

@@ -2,6 +2,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+use lookout::alert::Alerting;
+use lookout::alert::dispatch::Dispatcher;
 use lookout::config::{self, Config, ProcessEnv};
 use lookout::{api, db, fetch, healthcheck, logging, worker};
 
@@ -96,6 +98,7 @@ async fn connect(config: &Config, max: u32) -> Result<sqlx::PgPool, BoxError> {
 async fn serve(config: Config) -> Result<(), BoxError> {
     let pool = connect(&config, 10).await?;
     db::migrate(&pool).await?;
+    reencrypt_after_rotation(&config, &pool).await?;
     // Previews make one attempt: a person is waiting for the answer.
     let preview_fetcher = fetch::Fetcher::new(
         &config::FetchConfig {
@@ -108,6 +111,7 @@ async fn serve(config: Config) -> Result<(), BoxError> {
         pool,
         max_page_size: config.api_max_page_size,
         previewer: api::preview::Previewer::new(preview_fetcher, config.analysis.clone()),
+        alerting: Alerting::from_config(&config)?,
     };
     let app = api::router(state, config.cors_origins.clone());
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
@@ -121,14 +125,43 @@ async fn serve(config: Config) -> Result<(), BoxError> {
 async fn run_worker(config: Config) -> Result<(), BoxError> {
     let pool = connect(&config, config.worker.concurrency as u32 + 2).await?;
     let fetcher = fetch::Fetcher::new(&config.fetch, config.ssrf.clone())?;
-    worker::Worker::new(
+    let dispatcher = Dispatcher::new(
+        pool.clone(),
+        Alerting::from_config(&config)?,
+        config.alerts.clone(),
+    );
+    // One shutdown signal stops both loops; each finishes its work in flight.
+    let (stop, stopped) = tokio::sync::watch::channel(());
+    let wait = |mut rx: tokio::sync::watch::Receiver<()>| async move {
+        let _ = rx.changed().await;
+    };
+    let checks = worker::Worker::new(
         pool,
         fetcher,
         config.worker.clone(),
         config.analysis.clone(),
     )
-    .run(shutdown_signal())
-    .await;
+    .run(wait(stopped.clone()));
+    let alerts = dispatcher.run(wait(stopped));
+    let signal = async move {
+        shutdown_signal().await;
+        let _ = stop.send(());
+    };
+    tokio::join!(checks, alerts, signal);
+    Ok(())
+}
+
+/// While `LOOKOUT_SECRET_KEY_PREVIOUS` is set, re-encrypt channel secrets
+/// with the current key on start, so the previous key can then be removed.
+async fn reencrypt_after_rotation(config: &Config, pool: &sqlx::PgPool) -> Result<(), BoxError> {
+    let Some(keys) = config.secret_keys.as_ref().filter(|k| k.previous.is_some()) else {
+        return Ok(());
+    };
+    let n = db::channels::reencrypt_secrets(pool, keys).await?;
+    tracing::info!(
+        channels = n,
+        "channel secrets re-encrypted with LOOKOUT_SECRET_KEY; LOOKOUT_SECRET_KEY_PREVIOUS can now be removed"
+    );
     Ok(())
 }
 
