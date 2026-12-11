@@ -204,9 +204,11 @@ jobs:
           mkdir -p dist/assets
           if [ "$PUBLISH" = true ]; then
             for kind in backend web; do
-              src=$(find "$RUNNER_TEMP/sboms" -name "*${kind}*.spdx.json" | head -n1)
-              [ -n "$src" ] || { echo "::error::no SBOM for $kind"; exit 1; }
-              cp "$src" "dist/assets/lookout-${kind}-${VERSION}.spdx.json"
+              for arch in amd64 arm64; do
+                src="$RUNNER_TEMP/sboms/lookout-${kind}-linux-${arch}.spdx.json"
+                [ -f "$src" ] || { echo "::error::no SBOM for $kind linux/$arch"; exit 1; }
+                cp "$src" "dist/assets/lookout-${kind}-${VERSION}-linux-${arch}.spdx.json"
+              done
             done
           fi
           # Compose bundle pinned to this release. The digests make the

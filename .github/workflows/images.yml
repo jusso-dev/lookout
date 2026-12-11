@@ -398,6 +398,9 @@ jobs:
     needs: [merge, scan]
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      SYFT_VERSION: 1.57.2
+      SYFT_SHA256: ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
     permissions:
       contents: read
       packages: write
@@ -432,25 +435,57 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Generate SBOM (SPDX JSON)
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          image: ${{ steps.ref.outputs.ref }}
-          # New GHCR packages start private, so Syft needs credentials too.
-          registry-username: ${{ github.actor }}
-          registry-password: ${{ secrets.GITHUB_TOKEN }}
-          format: spdx-json
-          output-file: ${{ runner.temp }}/lookout-${{ matrix.image }}.spdx.json
-          artifact-name: sbom-${{ matrix.image }}.spdx.json
-          # release.yml attaches SBOMs to the GitHub Release itself.
-          upload-release-assets: false
+      - name: Install Syft (checksum verified)
+        run: |
+          set -euo pipefail
+          tarball="syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/${tarball}"
+          echo "${SYFT_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" syft
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
-      - name: Attest SBOM
+      # One SPDX SBOM per platform: an SBOM of the multi-arch index would
+      # describe only one architecture.
+      - name: Generate SBOMs (SPDX JSON, per platform)
+        env:
+          REF: ${{ steps.ref.outputs.ref }}
+          IMAGE_KIND: ${{ matrix.image }}
+          SYFT_REGISTRY_AUTH_AUTHORITY: ghcr.io
+          SYFT_REGISTRY_AUTH_USERNAME: ${{ github.actor }}
+          SYFT_REGISTRY_AUTH_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sbom"
+          for arch in amd64 arm64; do
+            syft scan "registry:$REF" --platform "linux/$arch" \
+              --source-name "lookout-$IMAGE_KIND" \
+              -o "spdx-json=$RUNNER_TEMP/sbom/lookout-$IMAGE_KIND-linux-$arch.spdx.json"
+          done
+          ls -l "$RUNNER_TEMP/sbom"
+
+      - name: Upload SBOMs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ matrix.image }}
+          path: ${{ runner.temp }}/sbom/*.spdx.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attest SBOM (amd64)
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ steps.ref.outputs.name }}
           subject-digest: ${{ steps.ref.outputs.digest }}
-          sbom-path: ${{ runner.temp }}/lookout-${{ matrix.image }}.spdx.json
+          sbom-path: ${{ runner.temp }}/sbom/lookout-${{ matrix.image }}-linux-amd64.spdx.json
+          push-to-registry: true
+
+      - name: Attest SBOM (arm64)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.ref.outputs.name }}
+          subject-digest: ${{ steps.ref.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/sbom/lookout-${{ matrix.image }}-linux-arm64.spdx.json
           push-to-registry: true
 
       - name: Attest build provenance
