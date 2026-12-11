@@ -1,0 +1,42 @@
+# Lookout: development overlay. Hot reload for the UI, fast rebuilds for the
+# backend, and the api published on localhost for curl and native tools.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile dev up --build --watch
+#   # or: make dev
+#
+# - UI with hot reload: http://127.0.0.1:5173 (web-dev, Vite)
+# - Built UI (production nginx image): http://localhost:8080
+# - API: http://127.0.0.1:8081/api/v1 (LOOKOUT_API_PORT)
+#
+# `--watch` rebuilds and restarts api and worker when backend sources change.
+# The cargo-chef dependency layer is cached, so only Lookout itself recompiles.
+# Never use this overlay in production: it publishes the api without a proxy.
+
+services:
+  api:
+    environment:
+      LOOKOUT_LOG_FORMAT: text
+      RUST_LOG: ${RUST_LOG:-info,lookout=debug}
+    ports:
+      - "127.0.0.1:${LOOKOUT_API_PORT:-8081}:8080"
+    # backend is an internal network, so publishing needs a second network.
+    networks: [backend, egress, frontend]
+    develop:
+      watch:
+        - action: rebuild
+          path: ./backend/src
+        - action: rebuild
+          path: ./backend/migrations
+        - action: rebuild
+          path: ./backend/Cargo.toml
+
+  worker:
+    environment:
+      LOOKOUT_LOG_FORMAT: text
+      RUST_LOG: ${RUST_LOG:-info,lookout=debug}
+    develop:
+      watch:
+        - action: rebuild
+          path: ./backend/src
+        - action: rebuild
+          path: ./backend/Cargo.toml

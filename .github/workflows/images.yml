@@ -1,0 +1,454 @@
+name: images
+
+# Multi-arch images for ghcr.io/jusso-dev/lookout-backend and lookout-web
+# (#134, #135, #136, #137, #197, #199).
+#
+# 1. build: each image is built natively on amd64 (ubuntu-latest) and arm64
+#    (ubuntu-24.04-arm) runners, no QEMU. Each build is checked for the
+#    image contract (non-root uid 10001, size budget) and smoke-run on its
+#    own architecture. On main and tags, each platform is pushed by digest
+#    only, with no tag.
+# 2. merge: once every platform has built, one job per image writes the
+#    tagged multi-arch manifest. The manifest push is last, so a failed
+#    architecture never leaves a half-published tag.
+# 3. scan, SBOM, provenance and signature on the pushed digest.
+#
+# Tags (docker/metadata-action):
+#   push to main      -> edge, sha-<short>
+#   tag v1.2.3        -> 1.2.3, 1.2, 1, latest
+#   tag v1.2.3-rc.1   -> 1.2.3-rc.1 only (never latest, never 1.2 or 1)
+# Pull requests build both architectures and run the checks without pushing.
+# release.yml calls this workflow for tags (workflow_call) so the release
+# waits for the images.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - "scripts/check-image.sh"
+      - ".github/workflows/images.yml"
+  pull_request:
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - "scripts/check-image.sh"
+      - ".github/workflows/images.yml"
+  # Weekly arm64 and amd64 build and smoke run (#197), so a broken
+  # architecture shows up even when nothing changed.
+  schedule:
+    - cron: "23 5 * * 2"
+  workflow_dispatch:
+  workflow_call:
+    outputs:
+      backend-digest:
+        description: Digest of the backend multi-arch manifest
+        value: ${{ jobs.merge.outputs.backend-digest }}
+      web-digest:
+        description: Digest of the web multi-arch manifest
+        value: ${{ jobs.merge.outputs.web-digest }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: ghcr.io
+  # Publish on main and on version tags only; PRs, schedules and manual runs
+  # elsewhere build and check without pushing.
+  PUBLISH: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.image }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [backend, web]
+        arch: [amd64, arm64]
+        include:
+          - image: backend
+            context: backend
+            # Size budgets (#199): Epic 17 says api < 120 MB, web < 60 MB.
+            budget_mb: 120
+          - image: web
+            context: frontend
+            budget_mb: 60
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image name
+        id: name
+        env:
+          OWNER: ${{ github.repository_owner }}
+          IMAGE: ${{ matrix.image }}
+        run: echo "image=${REGISTRY}/${OWNER,,}/lookout-${IMAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Record build start
+        run: echo "BUILD_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Build (load for checks)
+        id: load
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          push: false
+          tags: lookout-${{ matrix.image }}:check
+          build-args: |
+            LOOKOUT_BUILD_ID=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }},mode=max
+
+      - name: Check image contract, size and start-up
+        env:
+          IMAGE: ${{ matrix.image }}
+          ARCH: ${{ matrix.arch }}
+          BUDGET_MB: ${{ matrix.budget_mb }}
+        run: scripts/check-image.sh "$IMAGE" "lookout-${IMAGE}:check" "$ARCH" "$BUDGET_MB"
+
+      # Same build, now pushed by digest only. Every layer comes from the
+      # cache filled above, so this adds seconds, not a second build.
+      - name: Push by digest
+        id: push
+        if: env.PUBLISH == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/${{ matrix.arch }}
+          build-args: |
+            LOOKOUT_BUILD_ID=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+          outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          # Provenance and SBOM are attested on the final manifest instead.
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+
+      - name: Record digest
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+
+      - name: Upload digest
+        if: env.PUBLISH == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.image }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: Publish ${{ matrix.image }} manifest
+    needs: build
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [backend, web]
+    outputs:
+      backend-digest: ${{ steps.out.outputs.backend-digest }}
+      web-digest: ${{ steps.out.outputs.web-digest }}
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-${{ matrix.image }}-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+
+      - name: Image name
+        id: name
+        env:
+          OWNER: ${{ github.repository_owner }}
+          IMAGE: ${{ matrix.image }}
+        run: echo "image=${REGISTRY}/${OWNER,,}/lookout-${IMAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Tags
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ steps.name.outputs.image }}
+          # latest only from a stable semver tag (metadata-action never adds
+          # it for pre-releases); main gets edge instead.
+          flavor: |
+            latest=auto
+          tags: |
+            type=edge,branch=main
+            type=sha,format=short,enable=${{ github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+          labels: |
+            org.opencontainers.image.title=lookout-${{ matrix.image }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push multi-arch manifest
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          META_JSON: ${{ steps.meta.outputs.json }}
+        run: |
+          set -euo pipefail
+          count=$(find . -maxdepth 1 -type f | wc -l)
+          if [ "$count" -ne 2 ]; then
+            echo "::error::expected 2 platform digests for $IMAGE, found $count"; exit 1
+          fi
+          mapfile -t tag_args < <(jq -r '.tags[] | "--tag", .' <<<"$META_JSON")
+          mapfile -t sources < <(printf "${IMAGE}@sha256:%s\n" *)
+          docker buildx imagetools create "${tag_args[@]}" "${sources[@]}"
+
+      - name: Inspect manifest
+        id: digest
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          IMAGE_KIND: ${{ matrix.image }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          META_JSON: ${{ steps.meta.outputs.json }}
+        run: |
+          set -euo pipefail
+          manifest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}')
+          digest=$(jq -r .digest <<<"$manifest")
+          platforms=$(jq -r '[.manifests[].platform | select(.architecture != "unknown") | "\(.os)/\(.architecture)"] | sort | join(",")' <<<"$manifest")
+          if [ "$platforms" != "linux/amd64,linux/arm64" ]; then
+            echo "::error::$IMAGE:$VERSION has platforms '$platforms', expected linux/amd64,linux/arm64"; exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo "### lookout-$IMAGE_KIND"
+            echo
+            echo "- Digest: \`$digest\`"
+            echo "- Platforms: $platforms"
+            echo "- Tags:"
+            jq -r '.tags[] | "  - `\(.)`"' <<<"$META_JSON"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Outputs
+        id: out
+        env:
+          IMAGE_KIND: ${{ matrix.image }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: echo "${IMAGE_KIND}-digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+      - name: Save digest for later jobs
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/published"
+          printf '%s@%s\n' "$IMAGE" "$DIGEST" > "$RUNNER_TEMP/published/${{ matrix.image }}"
+
+      - name: Upload published reference
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: published-${{ matrix.image }}
+          path: ${{ runner.temp }}/published/${{ matrix.image }}
+          if-no-files-found: error
+          retention-days: 7
+
+  # Trivy (#135): fail on fixable HIGH or CRITICAL findings and upload SARIF
+  # to code scanning. Runs after publishing so the scan matches exactly what
+  # was pushed; a failure blocks the release workflow and the signing below.
+  scan:
+    name: Scan ${{ matrix.image }}
+    needs: merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [backend, web]
+    env:
+      TRIVY_VERSION: 0.77.0
+      TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download published reference
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: published-${{ matrix.image }}
+          path: ${{ runner.temp }}/published
+
+      - name: Install Trivy (checksum verified)
+        run: |
+          set -euo pipefail
+          tarball="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${tarball}"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" trivy
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Scan (SARIF, all severities)
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ref=$(cat "$RUNNER_TEMP/published/${{ matrix.image }}")
+          trivy image --quiet --format sarif --output trivy.sarif "$ref"
+
+      - name: Upload SARIF
+        if: ${{ !cancelled() && hashFiles('trivy.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: trivy.sarif
+          category: trivy-${{ matrix.image }}
+
+      - name: Fail on fixable HIGH or CRITICAL
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ref=$(cat "$RUNNER_TEMP/published/${{ matrix.image }}")
+          trivy image --quiet --ignore-unfixed --severity HIGH,CRITICAL \
+            --ignorefile .trivyignore --exit-code 1 --format table "$ref" | tee trivy.txt
+          {
+            echo "### Trivy: lookout-${{ matrix.image }}"
+            echo
+            echo '```'
+            cat trivy.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # SBOM (#136), build provenance and keyless cosign signature (#137) for
+  # the published manifest. Attestations are pushed to GHCR next to the
+  # image and recorded in the repository's attestations.
+  attest:
+    name: Attest and sign ${{ matrix.image }}
+    needs: [merge, scan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [backend, web]
+    steps:
+      - name: Download published reference
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: published-${{ matrix.image }}
+          path: ${{ runner.temp }}/published
+
+      - name: Read reference
+        id: ref
+        run: |
+          set -euo pipefail
+          ref=$(cat "$RUNNER_TEMP/published/${{ matrix.image }}")
+          {
+            echo "ref=$ref"
+            echo "name=${ref%@*}"
+            echo "digest=${ref#*@}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate SBOM (SPDX JSON)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ steps.ref.outputs.ref }}
+          format: spdx-json
+          output-file: ${{ runner.temp }}/lookout-${{ matrix.image }}.spdx.json
+          artifact-name: sbom-${{ matrix.image }}.spdx.json
+          # release.yml attaches SBOMs to the GitHub Release itself.
+          upload-release-assets: false
+
+      - name: Attest SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ steps.ref.outputs.name }}
+          subject-digest: ${{ steps.ref.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/lookout-${{ matrix.image }}.spdx.json
+          push-to-registry: true
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.ref.outputs.name }}
+          subject-digest: ${{ steps.ref.outputs.digest }}
+          push-to-registry: true
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign (keyless, GitHub OIDC)
+        env:
+          REF: ${{ steps.ref.outputs.ref }}
+        run: cosign sign --yes "$REF"
+
+      - name: Verify signature
+        env:
+          REF: ${{ steps.ref.outputs.ref }}
+          REPO: ${{ github.repository }}
+        run: |
+          cosign verify "$REF" \
+            --certificate-identity-regexp "^https://github.com/${REPO}/\.github/workflows/(images|release)\.yml@" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          echo "signature verified for $REF"

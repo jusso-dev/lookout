@@ -97,23 +97,27 @@ jobs:
         if: steps.present.outputs.yes == 'true'
         run: scripts/smoke.sh "http://localhost:${LOOKOUT_WEB_PORT}"
 
-      - name: Web container is read-only and not root
+      # Runtime hardening (#92). Exceptions are documented in
+      # docs/threat-model.md: db (the postgres image starts as root to fix
+      # volume ownership, then drops to the postgres user).
+      - name: Containers run hardened
         if: steps.present.outputs.yes == 'true'
-        run: |
-          set -euo pipefail
-          id=$(docker compose ps -q web)
-          [ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$id")" = true ]
-          [ "$(docker compose exec -T web id -u)" = 10001 ]
+        run: scripts/check-hardening.sh api worker web
 
-      - name: Postgres and api are not published
+      - name: Only web is published
         if: steps.present.outputs.yes == 'true'
         run: |
           set -euo pipefail
           for svc in db api worker; do
-            if [ -n "$(docker compose port "$svc" 5432 2>/dev/null || true)$(docker compose port "$svc" 8080 2>/dev/null || true)" ]; then
-              echo "::error::$svc publishes a port"; exit 1
+            published=$(docker compose ps --all --format json "$svc" \
+              | jq -s '[flatten[] | .Publishers[]? | select((.PublishedPort // 0) != 0)] | length')
+            if [ "$published" != 0 ]; then
+              echo "::error::$svc publishes a port"
+              docker compose ps --all --format json "$svc" | jq -s 'flatten[] | .Publishers'
+              exit 1
             fi
           done
+          echo "only web publishes a port"
 
       - name: Dump logs on failure
         if: failure() && steps.present.outputs.yes == 'true'
