@@ -62,6 +62,14 @@ Read by `lookout serve` (api), `lookout worker` and `lookout migrate`. In compos
 | `LOOKOUT_MAX_REQUEST_BYTES` | `65536` | api | Largest API request body; bigger ones get 413 (1 KiB to 16 MiB). |
 | `LOOKOUT_METRICS_BIND` | unset | api, worker | Address for the Prometheus `/metrics` listener, for example `127.0.0.1:9090`. Off when unset. See docs/metrics.md. |
 | `LOOKOUT_METRICS_TOKEN` | unset | api, worker | Bearer token required on `/metrics` when set. **Secret:** also `LOOKOUT_METRICS_TOKEN_FILE`. |
+| `LOOKOUT_AI_PROVIDER` | `none` | api, worker | `none`, `openai-compatible` or `mock` (canned answers, tests and demos only). Unknown values log a warning and leave AI off. AI output is advisory and never changes severity or alerts. |
+| `LOOKOUT_AI_BASE_URL` | unset | api, worker | OpenAI-compatible API base, for example `https://api.openai.com/v1`; `/chat/completions` is appended. Required for `openai-compatible`. No credentials or query string. |
+| `LOOKOUT_AI_MODEL` | unset | api, worker | Model name sent to the provider. Required for `openai-compatible`. |
+| `LOOKOUT_AI_API_KEY` | unset | api, worker | Provider API key, sent as a bearer token. Never stored or logged. Leave unset for local servers that need none. **Secret:** also `LOOKOUT_AI_API_KEY_FILE`. |
+| `LOOKOUT_AI_TIMEOUT_SECS` | `30` | api, worker | Timeout per provider request, in seconds (1 to 300). 429 and 5xx are retried up to 3 attempts. |
+| `LOOKOUT_AI_MAX_INPUT_CHARS` | `12000` | api, worker | Size limit for the redacted diff and signals sent per call (1000 to 200000). Larger diffs keep their biggest hunks. |
+| `LOOKOUT_AI_DAILY_CALL_BUDGET` | `200` | api, worker | Summarise and classify calls per UTC day for the whole instance; each change uses up to 2. `0` stops all calls. |
+| `LOOKOUT_AI_ALLOW_PRIVATE_BASE_URL` | `false` | api, worker | Let the AI base URL resolve to a private or loopback address, for local models. Metadata addresses stay blocked. |
 
 ## Web container
 

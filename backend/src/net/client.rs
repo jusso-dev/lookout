@@ -1,8 +1,9 @@
 //! The one constructor for outbound HTTP clients.
 //!
-//! Every outbound request (page fetches, health checks, and later webhooks
-//! and AI calls) must use [`GuardedClient`], so the SSRF guard applies in one
-//! place: before the request, on each redirect, and on every resolved address.
+//! Every outbound request (page fetches, health checks, webhooks and AI
+//! provider calls) must use [`GuardedClient`], so the SSRF guard applies in
+//! one place: before the request, on each redirect, and on every resolved
+//! address.
 
 use std::error::Error as StdError;
 use std::fmt;

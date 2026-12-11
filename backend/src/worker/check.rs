@@ -320,6 +320,7 @@ async fn record_page(
             };
             insert_change(
                 &mut tx,
+                analysis,
                 watch,
                 previous.id,
                 snapshot_id,
@@ -381,8 +382,10 @@ fn evaluate(
 }
 
 /// Store a change and queue its alerts in the same transaction.
+#[allow(clippy::too_many_arguments)]
 async fn insert_change(
     tx: &mut sqlx::PgConnection,
+    analysis: &AnalysisConfig,
     watch: &Claimed,
     from: uuid::Uuid,
     to: uuid::Uuid,
@@ -403,6 +406,10 @@ async fn insert_change(
             removed_lines: removed,
             signals: found,
             severity: severity.as_str(),
+            // Marked pending in this transaction, before alerts are queued
+            // below; the AI loop never writes severity, signals or deliveries.
+            // Status-only changes have no diff for a model to explain.
+            queue_ai: analysis.queue_ai && !diff.is_empty(),
         },
     )
     .await?;
@@ -472,6 +479,7 @@ async fn record_error(
         if !found.is_empty() {
             insert_change(
                 &mut tx,
+                analysis,
                 watch,
                 previous.id,
                 snapshot_id,

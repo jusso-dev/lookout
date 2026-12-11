@@ -37,6 +37,11 @@ pub struct Metrics {
     pub rate_limited: Counter,
     pub db_pool_in_use: Gauge,
     pub outbox_depth: Gauge,
+    /// AI provider calls, by operation and outcome. Never labelled by model
+    /// or prompt content.
+    pub ai_calls: Family<[(&'static str, &'static str); 2], Counter>,
+    pub ai_tokens: Family<Labels, Counter>,
+    pub ai_budget_exhausted: Counter,
     registry: Registry,
 }
 
@@ -107,6 +112,24 @@ impl Metrics {
             "Alert deliveries waiting to be sent (worker only)",
             outbox_depth.clone(),
         );
+        let ai_calls = Family::<[(&'static str, &'static str); 2], Counter>::default();
+        registry.register(
+            "ai_calls",
+            "AI provider calls, by operation (summarise, classify) and outcome (ok, error)",
+            ai_calls.clone(),
+        );
+        let ai_tokens = Family::<Labels, Counter>::default();
+        registry.register(
+            "ai_tokens",
+            "AI tokens reported by the provider, by direction (in, out)",
+            ai_tokens.clone(),
+        );
+        let ai_budget_exhausted = Counter::default();
+        registry.register(
+            "ai_budget_exhausted",
+            "AI calls skipped because the daily call budget was used up",
+            ai_budget_exhausted.clone(),
+        );
         Self {
             checks,
             check_duration,
@@ -118,6 +141,9 @@ impl Metrics {
             rate_limited,
             db_pool_in_use,
             outbox_depth,
+            ai_calls,
+            ai_tokens,
+            ai_budget_exhausted,
             registry,
         }
     }

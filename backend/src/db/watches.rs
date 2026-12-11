@@ -13,7 +13,7 @@ macro_rules! columns {
     () => {
         "w.id, w.name, w.url, w.interval_secs, w.enabled, \
     w.include_selectors, w.exclude_selectors, w.ignore_selectors, w.severity_overrides, \
-    w.baseline_snapshot_id, w.script_allowlist, w.ignore_robots, w.alert_min_severity, \
+    w.baseline_snapshot_id, w.script_allowlist, w.ignore_robots, w.alert_min_severity, w.ai_enabled, \
     w.last_checked_at, w.next_check_at, w.last_changed_at, \
     w.consecutive_failures, w.last_error, w.created_at, w.updated_at, \
     (SELECT count(*) FROM changes c WHERE c.watch_id = w.id AND c.reviewed_at IS NULL) \
@@ -38,6 +38,7 @@ pub struct Watch {
     pub ignore_robots: bool,
     /// Overrides each mapped channel's `min_severity` when set.
     pub alert_min_severity: Option<String>,
+    pub ai_enabled: bool,
     pub last_checked_at: Option<DateTime<Utc>>,
     pub next_check_at: DateTime<Utc>,
     pub last_changed_at: Option<DateTime<Utc>>,
@@ -62,6 +63,7 @@ pub struct NewWatch {
     pub script_allowlist: Vec<String>,
     pub ignore_robots: bool,
     pub alert_min_severity: Option<String>,
+    pub ai_enabled: bool,
 }
 
 /// Validated partial update; `None` leaves a field as it is.
@@ -79,6 +81,7 @@ pub struct WatchPatch {
     pub ignore_robots: Option<bool>,
     /// `Some(None)` clears the override.
     pub alert_min_severity: Option<Option<String>>,
+    pub ai_enabled: Option<bool>,
 }
 
 pub async fn create(pool: &PgPool, new: &NewWatch) -> sqlx::Result<Watch> {
@@ -86,8 +89,8 @@ pub async fn create(pool: &PgPool, new: &NewWatch) -> sqlx::Result<Watch> {
     sqlx::query(
         "INSERT INTO watches (id, name, url, interval_secs, enabled, \
              include_selectors, exclude_selectors, ignore_selectors, severity_overrides, \
-             script_allowlist, ignore_robots, alert_min_severity) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+             script_allowlist, ignore_robots, alert_min_severity, ai_enabled) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
     )
     .bind(id)
     .bind(&new.name)
@@ -101,6 +104,7 @@ pub async fn create(pool: &PgPool, new: &NewWatch) -> sqlx::Result<Watch> {
     .bind(&new.script_allowlist)
     .bind(new.ignore_robots)
     .bind(&new.alert_min_severity)
+    .bind(new.ai_enabled)
     .execute(pool)
     .await?;
     get(pool, id).await?.ok_or(sqlx::Error::RowNotFound)
@@ -148,6 +152,7 @@ pub async fn update(pool: &PgPool, id: Uuid, patch: &WatchPatch) -> sqlx::Result
              script_allowlist = COALESCE($10, script_allowlist), \
              ignore_robots = COALESCE($11, ignore_robots), \
              alert_min_severity = CASE WHEN $12 THEN $13 ELSE alert_min_severity END, \
+             ai_enabled = COALESCE($14, ai_enabled), \
              next_check_at = CASE \
                  WHEN $4::int IS NOT NULL AND $4::int <> interval_secs \
                  THEN COALESCE(last_checked_at, now()) + make_interval(secs => $4::int) \
@@ -169,6 +174,7 @@ pub async fn update(pool: &PgPool, id: Uuid, patch: &WatchPatch) -> sqlx::Result
     .bind(patch.ignore_robots)
     .bind(patch.alert_min_severity.is_some())
     .bind(patch.alert_min_severity.clone().flatten())
+    .bind(patch.ai_enabled)
     .execute(pool)
     .await?;
     if updated.rows_affected() == 0 {

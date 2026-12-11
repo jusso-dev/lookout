@@ -36,6 +36,9 @@ appear in metrics and cardinality stays fixed.
 | `lookout_http_requests_total` | counter | `class`: `2xx`, `3xx`, `4xx`, `5xx` |
 | `lookout_rate_limited_total` | counter | Requests refused with 429. |
 | `lookout_db_pool_in_use` | gauge | Database connections in use, sampled at scrape time. |
+| `lookout_ai_calls_total` | counter | `operation`: `summarise`, `classify`; `outcome`: `ok`, `error`. Worker only, when AI is on ([AI analysis](ai.md)). |
+| `lookout_ai_tokens_total` | counter | `direction`: `in`, `out`. Tokens the provider reported. |
+| `lookout_ai_budget_exhausted_total` | counter | AI calls skipped because `LOOKOUT_AI_DAILY_CALL_BUDGET` was used up. |
 
 AI call counters arrive with Epic 5.
 

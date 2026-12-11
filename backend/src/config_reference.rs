@@ -391,6 +391,62 @@ pub const ENV_VARS: &[EnvVar] = &[
         Unset,
         "Bearer token required on `/metrics` when set.",
     ),
+    // --- backend: AI analysis (docs/ai.md) ---------------------------------
+    var(
+        "LOOKOUT_AI_PROVIDER",
+        Backend,
+        AW,
+        Value("none"),
+        "`none`, `openai-compatible` or `mock` (canned answers, tests and demos only). Unknown values log a warning and leave AI off. AI output is advisory and never changes severity or alerts.",
+    ),
+    var(
+        "LOOKOUT_AI_BASE_URL",
+        Backend,
+        AW,
+        Unset,
+        "OpenAI-compatible API base, for example `https://api.openai.com/v1`; `/chat/completions` is appended. Required for `openai-compatible`. No credentials or query string.",
+    ),
+    var(
+        "LOOKOUT_AI_MODEL",
+        Backend,
+        AW,
+        Unset,
+        "Model name sent to the provider. Required for `openai-compatible`.",
+    ),
+    file_var(
+        "LOOKOUT_AI_API_KEY",
+        AW,
+        Unset,
+        "Provider API key, sent as a bearer token. Never stored or logged. Leave unset for local servers that need none.",
+    ),
+    var(
+        "LOOKOUT_AI_TIMEOUT_SECS",
+        Backend,
+        AW,
+        Value("30"),
+        "Timeout per provider request, in seconds (1 to 300). 429 and 5xx are retried up to 3 attempts.",
+    ),
+    var(
+        "LOOKOUT_AI_MAX_INPUT_CHARS",
+        Backend,
+        AW,
+        Value("12000"),
+        "Size limit for the redacted diff and signals sent per call (1000 to 200000). Larger diffs keep their biggest hunks.",
+    ),
+    var(
+        "LOOKOUT_AI_DAILY_CALL_BUDGET",
+        Backend,
+        AW,
+        Value("200"),
+        "Summarise and classify calls per UTC day for the whole instance; each change uses up to 2. `0` stops all calls.",
+    ),
+    var(
+        "LOOKOUT_AI_ALLOW_PRIVATE_BASE_URL",
+        Backend,
+        AW,
+        Value("false"),
+        "Let the AI base URL resolve to a private or loopback address, for local models. Metadata addresses stay blocked.",
+    ),
     // --- web container ----------------------------------------------------
     var(
         "LOOKOUT_WEB_API_BASE_URL",

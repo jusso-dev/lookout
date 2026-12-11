@@ -54,6 +54,8 @@ pub struct WatchBody {
     ignore_robots: Option<Value>,
     #[serde(default, deserialize_with = "present")]
     alert_min_severity: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    ai_enabled: Option<Value>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
@@ -148,6 +150,7 @@ pub async fn create(
         &body.alert_min_severity,
         validate_severity,
     );
+    let ai_enabled = optional(&mut errors, "ai_enabled", &body.ai_enabled, validate_bool);
     errors.into_result()?;
 
     let new = NewWatch {
@@ -162,6 +165,7 @@ pub async fn create(
         script_allowlist: allowlist.unwrap_or_default(),
         ignore_robots: ignore_robots.unwrap_or(false),
         alert_min_severity: alert_min_severity.flatten(),
+        ai_enabled: ai_enabled.unwrap_or(false),
     };
     let watch = watches::create(&state.pool, &new).await?;
     let location = format!("/api/v1/watches/{}", watch.id);
@@ -240,6 +244,7 @@ pub async fn update(
             &body.alert_min_severity,
             validate_severity,
         ),
+        ai_enabled: optional(&mut errors, "ai_enabled", &body.ai_enabled, validate_bool),
     };
     errors.into_result()?;
     let watch = watches::update(&state.pool, id, &patch)

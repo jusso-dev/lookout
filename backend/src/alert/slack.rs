@@ -68,9 +68,6 @@ pub fn message(event: &ChangeEvent) -> Value {
             event.digest.len()
         ));
     }
-    if let Some(ai) = &event.ai_summary {
-        summary.push_str(&format!("\n*Summary:* {}", escape(ai)));
-    }
     for signal in event.signals.iter().take(MAX_SIGNALS) {
         summary.push_str(&format!(
             "\n• [{}] {}",
@@ -154,6 +151,19 @@ mod tests {
             })
             .collect();
         e
+    }
+
+    /// AI output is advisory and never part of an alert (docs/ai.md).
+    #[test]
+    fn ai_text_is_never_sent() {
+        let mut e = event();
+        e.ai_summary = Some("AI says benign".into());
+        e.ai_verdict = Some("benign_churn".into());
+        let text = message(&e).to_string();
+        assert!(
+            !text.contains("AI says") && !text.contains("benign_churn"),
+            "{text}"
+        );
     }
 
     #[test]

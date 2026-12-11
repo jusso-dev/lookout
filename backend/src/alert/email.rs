@@ -243,6 +243,18 @@ mod tests {
         e
     }
 
+    /// AI output is advisory and never part of an alert (docs/ai.md).
+    #[test]
+    fn ai_text_is_never_sent() {
+        let mut e = event();
+        e.ai_summary = Some("AI says benign".into());
+        e.ai_verdict = Some("benign_churn".into());
+        let from: Mailbox = "Lookout <lookout@example.com>".parse().unwrap();
+        let to = parse_recipients(&["ops@example.com".into()]).unwrap();
+        let raw = String::from_utf8(build(&from, &to, &e).unwrap().formatted()).unwrap();
+        assert!(!raw.contains("AI says") && !raw.contains("benign_churn"));
+    }
+
     #[test]
     fn parts_are_escaped_and_headers_cannot_be_injected() {
         let from: Mailbox = "Lookout <lookout@example.com>".parse().unwrap();

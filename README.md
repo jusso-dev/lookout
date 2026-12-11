@@ -24,6 +24,7 @@ Then open <http://localhost:8080>. Only the web UI is published; Postgres and th
 
 - [Self-hosting guide](docs/self-hosting.md): install, configuration, TLS, upgrades, backups, uninstall
 - [Configuration reference](docs/configuration.md): every environment variable, generated from the code
+- [AI change analysis and data handling](docs/ai.md)
 - [Architecture](docs/architecture.md) and [decision records](docs/adr/)
 - [Threat model](docs/threat-model.md)
 - [Releasing and verifying images](docs/releasing.md): tags, signatures, SBOMs, rollback
@@ -91,6 +92,8 @@ All epics: [label:epic](https://github.com/jusso-dev/lookout/issues?q=is%3Aissue
 - Off by default. Bring your own key, read from the environment and never logged.
 - Only diffs and short excerpts get sent, never request headers, cookies or full page bodies.
 - AI output is advisory. Heuristics still drive alerts, so a model outage or a wrong answer cannot hide a real defacement.
+
+The exact fields sent to the provider, the redaction rules and local model setup are in [docs/ai.md](docs/ai.md).
 
 ## Be a good neighbour
 

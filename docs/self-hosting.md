@@ -99,6 +99,7 @@ Settings live in `.env`, which compose reads automatically. The most common ones
 | `LOOKOUT_PUBLIC_URL` | `http://localhost:8080` | External URL, used in alert links |
 | `LOOKOUT_CORS_ORIGIN` | empty | Only when the UI is served from a different origin than the api |
 | `LOOKOUT_LOG_FORMAT` | `json` | `json` or `text` |
+| `LOOKOUT_AI_PROVIDER` | `none` | `none`, `openai-compatible` or `mock` (tests and demos). Optional AI summaries and verdicts; see [AI change analysis](ai.md) for the other `LOOKOUT_AI_*` variables and exactly what is sent |
 | `RUST_LOG` | `info` | Log filter for api and worker |
 | `LOOKOUT_VERSION` | `edge` | Image tag |
 

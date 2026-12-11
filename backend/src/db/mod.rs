@@ -1,6 +1,7 @@
 //! Postgres access. Runtime queries only (no compile-time `query!` macros),
 //! so building never needs a database.
 
+pub mod ai;
 pub mod changes;
 pub mod channels;
 pub mod cursor;
