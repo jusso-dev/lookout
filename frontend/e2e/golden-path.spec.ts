@@ -114,7 +114,7 @@ test("channels: add, test and map to a watch", async ({ page }) => {
   await page.getByRole("link", { name: "Watches" }).click();
   await page.getByRole("link", { name: "Example home page" }).click();
   const picker = page.getByRole("region", { name: "Alert channels" });
-  await picker.getByRole("checkbox", { name: /hooks.example.org/ }).check();
+  await picker.getByRole("checkbox", { name: /^Webhook to hooks\.example\.org\b/ }).check();
   await picker.getByRole("button", { name: "Save channels" }).click();
   await expect(page.getByText("Alert channels saved.")).toBeVisible();
 });
