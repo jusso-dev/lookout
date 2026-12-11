@@ -1,0 +1,7 @@
+# Trivy findings accepted for Lookout images (#135).
+# The image workflow fails on fixable HIGH or CRITICAL vulnerabilities.
+# Accept one only with a reason, an owner and a review date, the same rule
+# as backend/deny.toml (see SECURITY.md "Dependency policy"), for example:
+#
+# CVE-0000-00000 exp:2027-03-31
+# # reason: not reachable because ...; owner @jusso-dev

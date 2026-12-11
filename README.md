@@ -23,6 +23,11 @@ Then open <http://localhost:8080>. Only the web UI is published; Postgres and th
 ## Documentation
 
 - [Self-hosting guide](docs/self-hosting.md): install, configuration, TLS, upgrades, backups, uninstall
+- [Configuration reference](docs/configuration.md): every environment variable, generated from the code
+- [Architecture](docs/architecture.md) and [decision records](docs/adr/)
+- [Threat model](docs/threat-model.md)
+- [Releasing and verifying images](docs/releasing.md): tags, signatures, SBOMs, rollback
+- [Acceptable use and monitoring etiquette](docs/acceptable-use.md)
 - [Contributing](CONTRIBUTING.md): development setup and pull request conventions
 - [Testing strategy](docs/testing.md)
 - [Security policy](SECURITY.md): report vulnerabilities privately
@@ -89,7 +94,7 @@ All epics: [label:epic](https://github.com/jusso-dev/lookout/issues?q=is%3Aissue
 
 ## Be a good neighbour
 
-Only watch sites you own or have permission to monitor, keep intervals sensible and respect each site's terms of use.
+Only watch sites you own or have permission to monitor, keep intervals sensible and respect each site's terms of use. See [acceptable use and monitoring etiquette](docs/acceptable-use.md).
 
 ## Licence
 

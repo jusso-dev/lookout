@@ -5,7 +5,8 @@ name: ci-lint
 # - every `uses:` is pinned to a full commit SHA
 # - every workflow declares top-level `permissions:`
 # - shellcheck on repository scripts
-# - compose file validates
+# - hadolint on both Dockerfiles
+# - every compose file and overlay validates
 
 on:
   pull_request:
@@ -23,6 +24,8 @@ concurrency:
 env:
   ACTIONLINT_VERSION: 1.7.12
   ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+  HADOLINT_VERSION: 2.16.1
+  HADOLINT_SHA256: a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244
 
 jobs:
   lint:
@@ -82,6 +85,20 @@ jobs:
           shellcheck scripts/*.sh
           if compgen -G 'frontend/nginx/*.sh' > /dev/null; then shellcheck -s sh frontend/nginx/*.sh; fi
 
+      - name: Install hadolint (checksum verified)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/hadolint" \
+            "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-linux-x86_64"
+          echo "${HADOLINT_SHA256}  $RUNNER_TEMP/hadolint" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/hadolint"
+
+      - name: hadolint
+        run: '"$RUNNER_TEMP/hadolint" backend/Dockerfile frontend/Dockerfile'
+
+      - name: Webhook echo server compiles
+        run: python3 -I -m py_compile scripts/webhook-echo.py
+
       - name: Scripts use LF line endings
         run: |
           set -euo pipefail
@@ -89,7 +106,16 @@ jobs:
             echo "::error::CRLF line endings found (see .gitattributes)"; exit 1
           fi
 
-      - name: Compose file validates
+      - name: Compose files validate
         env:
           POSTGRES_PASSWORD: ci-placeholder
-        run: docker compose config --quiet
+          LOOKOUT_DOMAIN: lookout.example.com
+          LOOKOUT_ACME_EMAIL: ops@example.com
+        run: |
+          set -euo pipefail
+          docker compose config --quiet
+          docker compose --profile mail-test --profile dev config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile dev config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.test.yml config --quiet
+          docker compose -f docker-compose.yml -f deploy/caddy/docker-compose.caddy.yml config --quiet
+          docker compose -f docker-compose.yml -f deploy/traefik/docker-compose.traefik.yml config --quiet

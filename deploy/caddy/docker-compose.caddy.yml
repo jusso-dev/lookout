@@ -1,0 +1,50 @@
+# Lookout behind Caddy with automatic HTTPS (#196).
+#
+#   # .env: LOOKOUT_DOMAIN=lookout.example.com  LOOKOUT_ACME_EMAIL=you@example.com
+#   #       LOOKOUT_PUBLIC_URL=https://lookout.example.com  LOOKOUT_ENV=production
+#   docker compose -f docker-compose.yml -f deploy/caddy/docker-compose.caddy.yml up -d --wait
+#
+# The DNS name must point at this host and ports 80 and 443 must be reachable
+# for Let's Encrypt. web stays unpublished; only Caddy listens publicly.
+# See docs/self-hosting.md#tls-with-a-reverse-proxy.
+
+services:
+  web:
+    # Reachable only through Caddy.
+    ports: !reset []
+
+  caddy:
+    image: docker.io/library/caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    # Binding 80 and 443 needs this one capability.
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      LOOKOUT_DOMAIN: ${LOOKOUT_DOMAIN:?set LOOKOUT_DOMAIN in .env}
+      LOOKOUT_ACME_EMAIL: ${LOOKOUT_ACME_EMAIL:?set LOOKOUT_ACME_EMAIL in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    tmpfs:
+      - /tmp:size=16m
+    networks: [frontend]
+    depends_on:
+      web:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  # Certificates and ACME account. Back this up with the database.
+  caddy-data: {}
+  caddy-config: {}

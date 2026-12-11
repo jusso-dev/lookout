@@ -85,6 +85,12 @@ Dependencies are scanned on every pull request, on `main` and daily:
 3. The pull request needs a code owner's review and must reference the advisory.
 4. Remove the entry as soon as a fixed version is available.
 
+Licence exceptions (`[licenses] exceptions` in `backend/deny.toml`):
+
+| Crates | Licence | Reason |
+| --- | --- | --- |
+| `cssparser`, `cssparser-macros`, `dtoa-short`, `selectors` | MPL-2.0 | Servo's CSS crates, pulled in by `scraper` for HTML parsing. MPL-2.0 is file-level copyleft: Lookout uses them unmodified, which is compatible with MIT and with shipping them in images. Any modified MPL file would have to be published. |
+
 Currently accepted risks:
 
 | Advisory | Crate | Reason | Review by |
