@@ -34,14 +34,16 @@ pub struct NewSnapshot<'a> {
     pub truncated: bool,
     pub error: Option<&'a str>,
     pub duration_ms: i32,
+    pub etag: Option<&'a str>,
+    pub last_modified: Option<&'a str>,
 }
 
 pub async fn insert(db: impl PgExecutor<'_>, s: &NewSnapshot<'_>) -> sqlx::Result<Uuid> {
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO snapshots (id, watch_id, fetched_at, status_code, final_url, \
-             content_type, content_hash, body, truncated, error, duration_ms) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+             content_type, content_hash, body, truncated, error, duration_ms, etag, last_modified) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
     )
     .bind(id)
     .bind(s.watch_id)
@@ -54,13 +56,14 @@ pub async fn insert(db: impl PgExecutor<'_>, s: &NewSnapshot<'_>) -> sqlx::Resul
     .bind(s.truncated)
     .bind(s.error)
     .bind(s.duration_ms)
+    .bind(s.etag)
+    .bind(s.last_modified)
     .execute(db)
     .await?;
     Ok(id)
 }
 
-/// The most recent successful snapshot: the baseline the next fetch is
-/// compared against.
+/// A successful snapshot with its body: what a new fetch is compared with.
 #[derive(Debug, Clone, FromRow)]
 pub struct Baseline {
     pub id: Uuid,
@@ -68,20 +71,69 @@ pub struct Baseline {
     pub content_hash: String,
     pub body: String,
     pub content_type: Option<String>,
+    pub status_code: Option<i32>,
+    pub final_url: Option<String>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
 }
 
+const BASELINE_COLUMNS: &str = "id, fetched_at, content_hash, body, content_type, status_code, \
+    final_url, etag, last_modified";
+
+/// The most recent successful snapshot: the one the next fetch is compared
+/// against.
 pub async fn latest_good(
     db: impl PgExecutor<'_>,
     watch_id: Uuid,
 ) -> sqlx::Result<Option<Baseline>> {
-    sqlx::query_as(
-        "SELECT id, fetched_at, content_hash, body, content_type FROM snapshots \
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {BASELINE_COLUMNS} FROM snapshots \
          WHERE watch_id = $1 AND error IS NULL \
+         ORDER BY fetched_at DESC, id DESC LIMIT 1"
+    )))
+    .bind(watch_id)
+    .fetch_optional(db)
+    .await
+}
+
+/// A successful snapshot by id (the trusted baseline).
+pub async fn good(db: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option<Baseline>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {BASELINE_COLUMNS} FROM snapshots WHERE id = $1 AND error IS NULL"
+    )))
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
+
+/// Status and final URL of the latest snapshot, failed or not.
+pub async fn latest_meta(
+    db: impl PgExecutor<'_>,
+    watch_id: Uuid,
+) -> sqlx::Result<Option<(Option<i32>, Option<String>, bool)>> {
+    sqlx::query_as(
+        "SELECT status_code, final_url, error IS NULL FROM snapshots WHERE watch_id = $1 \
          ORDER BY fetched_at DESC, id DESC LIMIT 1",
     )
     .bind(watch_id)
     .fetch_optional(db)
     .await
+}
+
+/// Keep the newest validators on the snapshot an unchanged fetch matched.
+pub async fn update_validators(
+    db: impl PgExecutor<'_>,
+    id: Uuid,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE snapshots SET etag = $2, last_modified = $3 WHERE id = $1")
+        .bind(id)
+        .bind(etag)
+        .bind(last_modified)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 pub async fn list(

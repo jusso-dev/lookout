@@ -76,7 +76,7 @@ impl Notifier for WebhookNotifier<'_> {
 
 /// Turn a transport error into a short message. reqwest's own message
 /// includes the URL, which may hold a token, so only the root cause is kept.
-fn classify(err: reqwest::Error) -> NotifyError {
+pub(super) fn classify(err: reqwest::Error) -> NotifyError {
     if let Some(blocked) = find_blocked(&err) {
         return NotifyError::permanent(blocked.to_string());
     }

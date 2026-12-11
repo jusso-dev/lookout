@@ -13,14 +13,17 @@ use uuid::Uuid;
 use super::AppState;
 use super::error::{ApiError, FieldErrors};
 use super::extract::{Json, Path, Query, page_size};
-use super::watches::{validate_name, validate_url};
+use super::watches::{validate_name, validate_severity, validate_url};
 use crate::alert::ChangeEvent;
 use crate::db::channels::{self, Channel, ChannelPatch, NewChannel, SetMappingError};
 use crate::db::deliveries::{self, Delivery};
 use crate::signals::Severity;
 
-/// Kinds that can be created today. Slack and email arrive in v0.2.
-const KINDS: &[&str] = &["webhook"];
+/// Channel kinds. A webhook has a URL and a signing secret; a Slack channel
+/// has an incoming webhook URL (stored encrypted, since it is a credential);
+/// an email channel has a list of recipients (`to`) and uses the server in
+/// `LOOKOUT_SMTP_URL`.
+const KINDS: &[&str] = &["webhook", "slack", "email"];
 const MIN_SECRET_LEN: usize = 16;
 const MAX_SECRET_LEN: usize = 512;
 const MAX_CHANNELS_PER_WATCH: usize = 50;
@@ -42,6 +45,8 @@ pub struct ChannelBody {
     min_severity: Option<Value>,
     #[serde(default, deserialize_with = "present")]
     enabled: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    to: Option<Value>,
 }
 
 // Hand-written so a secret sent in the body can never reach a log line.
@@ -82,19 +87,9 @@ pub async fn create(
     Json(body): Json<ChannelBody>,
 ) -> Result<impl IntoResponse, ApiError> {
     let mut errors = FieldErrors::default();
-    let kind = match &body.kind {
-        None | Some(Value::Null) => {
-            errors.add("kind", "is required");
-            None
-        }
-        Some(v) => errors.check("kind", validate_kind(v)),
-    };
-    let url = required(&mut errors, "url", &body.url, validate_url);
-    let secret = required(&mut errors, "secret", &body.secret, validate_secret);
-    let name = match &body.name {
-        None | Some(Value::Null) => url.as_deref().map(default_name),
-        Some(v) => errors.check("name", validate_name(v)),
-    };
+    let kind = required(&mut errors, "kind", &body.kind, |v| {
+        validate_kind(v, &state)
+    });
     let min_severity = optional(
         &mut errors,
         "min_severity",
@@ -102,16 +97,27 @@ pub async fn create(
         validate_severity,
     );
     let enabled = optional(&mut errors, "enabled", &body.enabled, validate_bool);
+    let settings = kind
+        .as_deref()
+        .map(|kind| Settings::read(&mut errors, kind, &body, true));
+    let name = match &body.name {
+        None | Some(Value::Null) => settings.as_ref().map(Settings::default_name),
+        Some(v) => errors.check("name", validate_name(v)),
+    };
     errors.into_result()?;
-    let keys = keys(&state)?;
+    let settings = settings.unwrap_or_default();
 
     let id = Uuid::new_v4();
+    let secret_ciphertext = match &settings.secret {
+        Some(s) => Some(keys(&state)?.seal(s, id.as_bytes())),
+        None => None,
+    };
     let new = NewChannel {
         id,
         kind: kind.unwrap_or_default(),
         name: name.unwrap_or_default(),
-        config: json!({ "url": url }),
-        secret_ciphertext: secret.map(|s| keys.seal(&s, id.as_bytes())),
+        config: settings.config.unwrap_or_else(|| json!({})),
+        secret_ciphertext,
         min_severity: min_severity.unwrap_or_else(|| Severity::None.as_str().into()),
         enabled: enabled.unwrap_or(true),
     };
@@ -124,6 +130,80 @@ pub async fn create(
     ))
 }
 
+/// Kind-specific fields from a create or patch body, validated. `config` is
+/// the non-secret part stored and returned; `secret` is encrypted.
+#[derive(Default)]
+struct Settings {
+    config: Option<Value>,
+    secret: Option<String>,
+}
+
+impl Settings {
+    fn read(errors: &mut FieldErrors, kind: &str, body: &ChannelBody, creating: bool) -> Self {
+        fn need<T>(
+            creating: bool,
+            errors: &mut FieldErrors,
+            field: &'static str,
+            value: &Option<Value>,
+            validate: impl FnOnce(&Value) -> Result<T, String>,
+        ) -> Option<T> {
+            if creating {
+                required(errors, field, value, validate)
+            } else {
+                optional(errors, field, value, validate)
+            }
+        }
+        let unused = |errors: &mut FieldErrors, field: &'static str, value: &Option<Value>| {
+            if value.is_some() {
+                errors.add(field, format!("is not used by {kind} channels"));
+            }
+        };
+        match kind {
+            "webhook" => {
+                unused(errors, "to", &body.to);
+                let url = need(creating, errors, "url", &body.url, validate_url);
+                Self {
+                    config: url.map(|url| json!({ "url": url })),
+                    secret: need(creating, errors, "secret", &body.secret, validate_secret),
+                }
+            }
+            "slack" => {
+                unused(errors, "to", &body.to);
+                unused(errors, "secret", &body.secret);
+                let url = need(creating, errors, "url", &body.url, validate_slack_url);
+                Self {
+                    config: url.as_ref().map(|u| json!({ "host": host_of(u) })),
+                    secret: url,
+                }
+            }
+            "email" => {
+                unused(errors, "url", &body.url);
+                unused(errors, "secret", &body.secret);
+                let to = need(creating, errors, "to", &body.to, validate_recipients);
+                Self {
+                    config: to.map(|to| json!({ "to": to })),
+                    secret: None,
+                }
+            }
+            _ => Self::default(),
+        }
+    }
+
+    fn default_name(&self) -> String {
+        let config = self.config.as_ref();
+        if let Some(url) = config.and_then(|c| c.get("url")).and_then(Value::as_str) {
+            return default_name(url);
+        }
+        if let Some(first) = config
+            .and_then(|c| c.get("to"))
+            .and_then(|t| t.get(0))
+            .and_then(Value::as_str)
+        {
+            return format!("Email to {first}");
+        }
+        "Slack".into()
+    }
+}
 pub async fn get(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -139,13 +219,15 @@ pub async fn update(
     Path(id): Path<Uuid>,
     Json(body): Json<ChannelBody>,
 ) -> Result<Json<Channel>, ApiError> {
+    let current = channels::get(&state.pool, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("channel"))?;
     let mut errors = FieldErrors::default();
     if body.kind.is_some() {
         errors.add("kind", "cannot be changed; create a new channel instead");
     }
     let name = optional(&mut errors, "name", &body.name, validate_name);
-    let url = optional(&mut errors, "url", &body.url, validate_url);
-    let secret = optional(&mut errors, "secret", &body.secret, validate_secret);
+    let settings = Settings::read(&mut errors, &current.kind, &body, false);
     let min_severity = optional(
         &mut errors,
         "min_severity",
@@ -154,13 +236,13 @@ pub async fn update(
     );
     let enabled = optional(&mut errors, "enabled", &body.enabled, validate_bool);
     errors.into_result()?;
-    let secret_ciphertext = match secret {
+    let secret_ciphertext = match settings.secret {
         Some(s) => Some(keys(&state)?.seal(&s, id.as_bytes())),
         None => None,
     };
     let patch = ChannelPatch {
         name,
-        config: url.map(|url| json!({ "url": url })),
+        config: settings.config,
         secret_ciphertext,
         min_severity,
         enabled,
@@ -201,7 +283,9 @@ pub async fn test(
     let target = channels::target(&state.pool, id)
         .await?
         .ok_or_else(|| ApiError::not_found("channel"))?;
-    keys(&state)?;
+    if target.secret_ciphertext.is_some() {
+        keys(&state)?;
+    }
     let event = ChangeEvent::test(&state.alerting.public_url);
     let result = state.alerting.send(&target, &event).await;
     tracing::info!(
@@ -346,17 +430,46 @@ fn default_name(url: &str) -> String {
         .unwrap_or_else(|| "Webhook".into())
 }
 
-fn validate_kind(value: &Value) -> Result<String, String> {
+fn validate_kind(value: &Value, state: &AppState) -> Result<String, String> {
     let kind = value.as_str().ok_or("must be a string")?;
-    if KINDS.contains(&kind) {
-        Ok(kind.to_owned())
-    } else if matches!(kind, "slack" | "email") {
-        Err(format!(
-            "{kind} channels are not supported yet; use webhook"
-        ))
-    } else {
-        Err("must be webhook".into())
+    if !KINDS.contains(&kind) {
+        return Err("must be webhook, slack or email".into());
     }
+    if !state.alerting.supports(kind) {
+        return Err(format!(
+            "{kind} channels need LOOKOUT_SMTP_URL and LOOKOUT_SMTP_FROM to be set"
+        ));
+    }
+    Ok(kind.to_owned())
+}
+
+/// A Slack incoming webhook: https only. Any host is accepted (Slack-
+/// compatible receivers exist); the SSRF guard still applies when sending.
+fn validate_slack_url(value: &Value) -> Result<String, String> {
+    let url = validate_url(value)?;
+    if !url.starts_with("https://") {
+        return Err("must be an https URL".into());
+    }
+    Ok(url)
+}
+
+fn host_of(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+fn validate_recipients(value: &Value) -> Result<Vec<String>, String> {
+    let list: Vec<String> = value
+        .as_array()
+        .ok_or("must be an array of email addresses")?
+        .iter()
+        .map(|v| v.as_str().map(|s| s.trim().to_owned()))
+        .collect::<Option<_>>()
+        .ok_or("must be an array of email addresses")?;
+    crate::alert::email::parse_recipients(&list)?;
+    Ok(list)
 }
 
 /// The secret itself never appears in a message.
@@ -374,14 +487,6 @@ fn validate_secret(value: &Value) -> Result<String, String> {
     Ok(secret.to_owned())
 }
 
-fn validate_severity(value: &Value) -> Result<String, String> {
-    value
-        .as_str()
-        .and_then(Severity::parse)
-        .map(|s| s.as_str().to_owned())
-        .ok_or_else(|| "must be one of none, low, medium, high, critical".into())
-}
-
 fn validate_bool(value: &Value) -> Result<bool, String> {
     value
         .as_bool()
@@ -393,15 +498,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kind_rules() {
-        assert_eq!(validate_kind(&json!("webhook")).unwrap(), "webhook");
-        assert!(
-            validate_kind(&json!("slack"))
-                .unwrap_err()
-                .contains("not supported yet")
+    fn slack_and_recipient_rules() {
+        assert!(validate_slack_url(&json!("https://hooks.slack.com/services/T/B/x")).is_ok());
+        assert!(validate_slack_url(&json!("http://hooks.slack.com/x")).is_err());
+        assert_eq!(
+            validate_recipients(&json!([" ops@example.com "])).unwrap(),
+            vec!["ops@example.com"]
         );
-        assert!(validate_kind(&json!("sms")).is_err());
-        assert!(validate_kind(&json!(1)).is_err());
+        assert!(validate_recipients(&json!(["nope"])).is_err());
+        assert!(validate_recipients(&json!([])).is_err());
+        assert!(validate_recipients(&json!("ops@example.com")).is_err());
     }
 
     #[test]

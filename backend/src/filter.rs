@@ -157,6 +157,9 @@ pub fn apply_to_page(
     limits: &HtmlLimits,
     watch_id: Uuid,
 ) -> Result<Page, FetchError> {
+    if page.not_modified() {
+        return Ok(page);
+    }
     match apply(&page.text, page.content_type.as_deref(), filters, limits) {
         Ok(filtered) => {
             if filtered.applied && filtered.matches.include_selectors.iter().all(|&n| n == 0) {
@@ -437,7 +440,7 @@ mod tests {
             final_url: "https://example.com/".into(),
             content_type: Some("text/html".into()),
             text: "<div>".repeat(600),
-            truncated: false,
+            ..Page::default()
         };
         let main = list(&["main"]);
         let err = apply_to_page(

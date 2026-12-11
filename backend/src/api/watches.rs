@@ -24,6 +24,7 @@ pub const MAX_URL_LEN: usize = 2048;
 pub const MAX_NAME_LEN: usize = 200;
 pub const MAX_SELECTORS: usize = 50;
 pub const MAX_SELECTOR_LEN: usize = 500;
+pub const MAX_ALLOWLIST: usize = 100;
 
 /// POST and PATCH body. Fields are raw JSON so a wrong type gets a per-field
 /// message instead of a generic parse error. An absent field is `None`; an
@@ -47,6 +48,12 @@ pub struct WatchBody {
     ignore_selectors: Option<Value>,
     #[serde(default, deserialize_with = "present")]
     severity_overrides: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    script_allowlist: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    ignore_robots: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    alert_min_severity: Option<Value>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
@@ -123,6 +130,24 @@ pub async fn create(
         &body.severity_overrides,
         validate_overrides,
     );
+    let allowlist = optional(
+        &mut errors,
+        "script_allowlist",
+        &body.script_allowlist,
+        validate_allowlist,
+    );
+    let ignore_robots = optional(
+        &mut errors,
+        "ignore_robots",
+        &body.ignore_robots,
+        validate_bool,
+    );
+    let alert_min_severity = nullable(
+        &mut errors,
+        "alert_min_severity",
+        &body.alert_min_severity,
+        validate_severity,
+    );
     errors.into_result()?;
 
     let new = NewWatch {
@@ -134,6 +159,9 @@ pub async fn create(
         exclude_selectors: exclude.unwrap_or_default(),
         ignore_selectors: ignore.unwrap_or_default(),
         severity_overrides: overrides.unwrap_or_default(),
+        script_allowlist: allowlist.unwrap_or_default(),
+        ignore_robots: ignore_robots.unwrap_or(false),
+        alert_min_severity: alert_min_severity.flatten(),
     };
     let watch = watches::create(&state.pool, &new).await?;
     let location = format!("/api/v1/watches/{}", watch.id);
@@ -194,9 +222,68 @@ pub async fn update(
             &body.severity_overrides,
             validate_overrides,
         ),
+        script_allowlist: optional(
+            &mut errors,
+            "script_allowlist",
+            &body.script_allowlist,
+            validate_allowlist,
+        ),
+        ignore_robots: optional(
+            &mut errors,
+            "ignore_robots",
+            &body.ignore_robots,
+            validate_bool,
+        ),
+        alert_min_severity: nullable(
+            &mut errors,
+            "alert_min_severity",
+            &body.alert_min_severity,
+            validate_severity,
+        ),
     };
     errors.into_result()?;
-    watches::update(&state.pool, id, &patch)
+    let watch = watches::update(&state.pool, id, &patch)
+        .await?
+        .ok_or_else(|| ApiError::not_found("watch"))?;
+    if let Some(hosts) = &patch.script_allowlist {
+        // Until the audit log lands (Epic 6), allowlist edits go to the log.
+        tracing::info!(watch_id = %id, ?hosts, "script allowlist changed");
+    }
+    Ok(Json(watch))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetBaseline {
+    snapshot_id: Uuid,
+}
+
+/// `PUT /watches/{id}/baseline`: trust a successful snapshot of this watch.
+pub async fn set_baseline(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<SetBaseline>,
+) -> Result<Json<Watch>, ApiError> {
+    match watches::set_baseline(&state.pool, id, body.snapshot_id).await? {
+        None => Err(ApiError::not_found("watch")),
+        Some(Ok(watch)) => {
+            tracing::info!(watch_id = %id, snapshot_id = %body.snapshot_id, "trusted baseline set");
+            Ok(Json(watch))
+        }
+        Some(Err(())) => {
+            let mut fields = FieldErrors::default();
+            fields.add("snapshot_id", "must be a successful snapshot of this watch");
+            Err(ApiError::validation(fields))
+        }
+    }
+}
+
+/// `DELETE /watches/{id}/baseline`: compare with the previous fetch only.
+pub async fn clear_baseline(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Watch>, ApiError> {
+    watches::clear_baseline(&state.pool, id)
         .await?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("watch"))
@@ -302,6 +389,20 @@ fn optional<T>(
     }
 }
 
+/// Like `optional`, but an explicit `null` clears the field (`Some(None)`).
+fn nullable<T>(
+    errors: &mut FieldErrors,
+    field: &'static str,
+    value: &Option<Value>,
+    validate: impl FnOnce(&Value) -> Result<T, String>,
+) -> Option<Option<T>> {
+    match value {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(v) => errors.check(field, validate(v)).map(Some),
+    }
+}
+
 fn default_name(url: &str) -> String {
     url::Url::parse(url)
         .ok()
@@ -389,6 +490,45 @@ pub fn validate_selectors(value: &Value) -> Result<Vec<String>, String> {
             Ok(s.to_owned())
         })
         .collect()
+}
+
+pub fn validate_severity(value: &Value) -> Result<String, String> {
+    value
+        .as_str()
+        .and_then(Severity::parse)
+        .map(|s| s.as_str().to_owned())
+        .ok_or_else(|| "must be one of none, low, medium, high, critical".into())
+}
+
+/// Script hosts allowed for `new_script_src`: host names (their subdomains
+/// are allowed too), stored lowercase in IDNA (`xn--`) form, deduplicated.
+pub fn validate_allowlist(value: &Value) -> Result<Vec<String>, String> {
+    let items = value.as_array().ok_or("must be an array of host names")?;
+    if items.len() > MAX_ALLOWLIST {
+        return Err(format!("must have at most {MAX_ALLOWLIST} hosts"));
+    }
+    let mut hosts: Vec<String> = Vec::with_capacity(items.len());
+    for item in items {
+        let raw = item
+            .as_str()
+            .ok_or("must be an array of host names")?
+            .trim();
+        let host = match url::Host::parse(raw.trim_end_matches('.')) {
+            Ok(url::Host::Domain(d))
+                if !raw.is_empty()
+                    && raw.len() <= 253
+                    && d.contains('.')
+                    && !d.contains(['/', ':', '@', '*']) =>
+            {
+                d.to_ascii_lowercase()
+            }
+            _ => return Err(format!("\"{raw}\" is not a host name like cdn.example.com")),
+        };
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    Ok(hosts)
 }
 
 /// An object of rule id to severity. `none` turns a rule off.
@@ -495,6 +635,32 @@ mod tests {
         );
         assert!(validate_overrides(&json!({"title_changed": "urgent"})).is_err());
         assert!(validate_overrides(&json!({"title_changed": 3})).is_err());
+    }
+
+    #[test]
+    fn allowlist_rules() {
+        assert_eq!(
+            validate_allowlist(&json!([
+                " CDN.Example.com ",
+                "cdn.example.com",
+                "bücher.example"
+            ]))
+            .unwrap(),
+            vec!["cdn.example.com", "xn--bcher-kva.example"]
+        );
+        for bad in [
+            json!(["https://cdn.example.com/x"]),
+            json!(["*.example.com"]),
+            json!(["localhost"]),
+            json!(["10.0.0.1"]),
+            json!([""]),
+            json!("cdn.example.com"),
+            json!([1]),
+        ] {
+            assert!(validate_allowlist(&bad).is_err(), "{bad}");
+        }
+        let many: Vec<_> = (0..101).map(|i| format!("h{i}.example")).collect();
+        assert!(validate_allowlist(&json!(many)).is_err());
     }
 
     #[test]

@@ -7,6 +7,8 @@
 //! [`Notifier`] and retries failures with backoff. See `docs/alerting.md`.
 
 pub mod dispatch;
+pub mod email;
+pub mod slack;
 pub mod webhook;
 
 use std::future::Future;
@@ -21,6 +23,8 @@ use crate::crypto::Keyring;
 use crate::db::channels::Target;
 use crate::net::{ClientOptions, GuardedClient, SsrfPolicy};
 use crate::signals::{Severity, Signal};
+use email::{EmailNotifier, Mailer};
+use slack::SlackNotifier;
 use webhook::WebhookNotifier;
 
 /// Version of the [`ChangeEvent`] JSON. Bumped only for breaking changes.
@@ -55,6 +59,19 @@ pub struct ChangeEvent {
     pub ai_verdict: Option<String>,
     /// Link to the change in the Lookout UI.
     pub change_url: String,
+    /// Earlier changes held back by throttling and rolled into this alert,
+    /// oldest first. Empty unless this alert is a digest.
+    #[serde(default)]
+    pub digest: Vec<DigestItem>,
+}
+
+/// A change rolled into a digest alert.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, sqlx::FromRow)]
+pub struct DigestItem {
+    pub change_id: Uuid,
+    pub detected_at: DateTime<Utc>,
+    pub severity: Severity,
+    pub change_url: String,
 }
 
 impl ChangeEvent {
@@ -75,6 +92,7 @@ impl ChangeEvent {
             ai_summary: None,
             ai_verdict: None,
             change_url: public_url.to_string(),
+            digest: Vec::new(),
         }
     }
 }
@@ -159,6 +177,8 @@ pub struct Alerting {
     pub keys: Option<Keyring>,
     pub client: GuardedClient,
     pub public_url: Url,
+    /// `None` when `LOOKOUT_SMTP_URL` is unset.
+    pub mailer: Option<Mailer>,
 }
 
 impl Alerting {
@@ -176,10 +196,16 @@ impl Alerting {
             },
             ssrf,
         )?;
+        let mailer = config.smtp.as_ref().and_then(|smtp| {
+            Mailer::new(smtp, config.timeout)
+                .inspect_err(|e| tracing::error!(error = e, "email channels are unavailable"))
+                .ok()
+        });
         Ok(Self {
             keys,
             client,
             public_url: config.public_url.clone(),
+            mailer,
         })
     }
 
@@ -192,6 +218,15 @@ impl Alerting {
         )
     }
 
+    /// Whether channels of `kind` can be sent from this process.
+    pub fn supports(&self, kind: &str) -> bool {
+        match kind {
+            "webhook" | "slack" => true,
+            "email" => self.mailer.is_some(),
+            _ => false,
+        }
+    }
+
     /// Send `event` to a channel with the notifier for its kind.
     pub async fn send(
         &self,
@@ -200,24 +235,51 @@ impl Alerting {
     ) -> Result<Delivered, NotifyError> {
         match channel.kind.as_str() {
             "webhook" => self.webhook(channel)?.notify(event).await,
+            "slack" => self.slack(channel)?.notify(event).await,
+            "email" => self.email(channel)?.notify(event).await,
             other => Err(NotifyError::permanent(format!(
-                "{other} channels are not supported yet"
+                "{other} channels are not supported"
             ))),
         }
     }
 
-    fn webhook(&self, channel: &Target) -> Result<WebhookNotifier<'_>, NotifyError> {
-        let url = channel
+    fn slack(&self, channel: &Target) -> Result<SlackNotifier<'_>, NotifyError> {
+        // The Slack URL is itself the credential, so it is stored as the secret.
+        let url = self.open_secret(channel, "channel has no webhook URL")?;
+        let url = Url::parse(url.expose())
+            .map_err(|_| NotifyError::permanent("channel has no valid webhook URL"))?;
+        Ok(SlackNotifier {
+            client: &self.client,
+            url,
+        })
+    }
+
+    fn email(&self, channel: &Target) -> Result<EmailNotifier<'_>, NotifyError> {
+        let mailer = self.mailer.as_ref().ok_or_else(|| NotifyError {
+            message: "LOOKOUT_SMTP_URL is not set".into(),
+            status: None,
+            retryable: true,
+        })?;
+        let to: Vec<String> = channel
             .config
-            .get("url")
-            .and_then(|u| u.as_str())
-            .and_then(|u| Url::parse(u).ok())
-            .ok_or_else(|| NotifyError::permanent("channel has no valid url"))?;
+            .get("to")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let to = email::parse_recipients(&to).map_err(NotifyError::permanent)?;
+        Ok(EmailNotifier { mailer, to })
+    }
+
+    /// Decrypt a channel's secret. Configuration problems may be fixed by
+    /// the operator, so they retry.
+    fn open_secret(
+        &self,
+        channel: &Target,
+        missing: &str,
+    ) -> Result<crate::config::Secret, NotifyError> {
         let sealed = channel
             .secret_ciphertext
             .as_deref()
-            .ok_or_else(|| NotifyError::permanent("channel has no signing secret"))?;
-        // Configuration problems may be fixed by the operator, so they retry.
+            .ok_or_else(|| NotifyError::permanent(missing))?;
         let config_error = |message: String| NotifyError {
             message,
             status: None,
@@ -227,9 +289,18 @@ impl Alerting {
             .keys
             .as_ref()
             .ok_or_else(|| config_error("LOOKOUT_SECRET_KEY is not set".into()))?;
-        let secret = keys
-            .open(sealed, channel.id.as_bytes())
-            .map_err(|e| config_error(e.to_string()))?;
+        keys.open(sealed, channel.id.as_bytes())
+            .map_err(|e| config_error(e.to_string()))
+    }
+
+    fn webhook(&self, channel: &Target) -> Result<WebhookNotifier<'_>, NotifyError> {
+        let url = channel
+            .config
+            .get("url")
+            .and_then(|u| u.as_str())
+            .and_then(|u| Url::parse(u).ok())
+            .ok_or_else(|| NotifyError::permanent("channel has no valid url"))?;
+        let secret = self.open_secret(channel, "channel has no signing secret")?;
         Ok(WebhookNotifier {
             client: &self.client,
             url,
@@ -260,11 +331,13 @@ mod tests {
                 severity: Severity::High,
                 message: "Page contains \"hacked by\"".into(),
                 details: json!({}),
+                compared_to: crate::signals::Comparison::Previous,
             }],
             ai_summary: None,
             ai_verdict: None,
             change_url: "https://lookout.example/changes/0b7d4c1e-8f2a-4d6b-a1c3-5e9f7a2b4c6d"
                 .into(),
+            digest: Vec::new(),
         }
     }
 
@@ -288,11 +361,13 @@ mod tests {
                     "rule_id": "defacement_phrase",
                     "severity": "high",
                     "message": "Page contains \"hacked by\"",
-                    "details": {}
+                    "details": {},
+                    "compared_to": "previous"
                 }],
                 "ai_summary": null,
                 "ai_verdict": null,
-                "change_url": "https://lookout.example/changes/0b7d4c1e-8f2a-4d6b-a1c3-5e9f7a2b4c6d"
+                "change_url": "https://lookout.example/changes/0b7d4c1e-8f2a-4d6b-a1c3-5e9f7a2b4c6d",
+                "digest": []
             })
         );
         let back: ChangeEvent = serde_json::from_value(value).unwrap();

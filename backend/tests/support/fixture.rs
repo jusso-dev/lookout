@@ -127,6 +127,8 @@ struct Scripts {
     steps: HashMap<String, Vec<Step>>,
     hits: HashMap<String, usize>,
     received: HashMap<String, Vec<Received>>,
+    /// Requests being answered now, and the most at once, per path.
+    in_flight: HashMap<String, (usize, usize)>,
 }
 
 #[derive(Clone)]
@@ -174,6 +176,16 @@ impl FixtureServer {
             .unwrap_or_default()
     }
 
+    /// The most requests for `path` that were being answered at once.
+    pub fn max_in_flight(&self, path: &str) -> usize {
+        self.scripts
+            .lock()
+            .unwrap()
+            .in_flight
+            .get(path)
+            .map_or(0, |(_, max)| *max)
+    }
+
     /// Requests received for `path` since it was last scripted.
     pub fn hits(&self, path: &str) -> usize {
         self.scripts
@@ -202,18 +214,25 @@ async fn serve(State(scripts): State<Arc<Mutex<Scripts>>>, request: Request) -> 
             headers: parts.headers,
             body,
         });
+        let (now, max) = s.in_flight.entry(path.clone()).or_default();
+        *now += 1;
+        *max = (*max).max(*now);
         s.steps
             .get(&path)
             .and_then(|steps| steps.get(index).or(steps.last()))
             .cloned()
     };
+    // Counted until the response headers are sent (after the delay).
+    let done = InFlight(scripts.clone(), path.clone());
     let Some(step) = step else {
+        drop(done);
         return Response::builder()
             .status(StatusCode::NOT_FOUND)
             .body(Body::from("not scripted"))
             .unwrap();
     };
     tokio::time::sleep(step.delay).await;
+    drop(done);
 
     let body = match step.chunk {
         None => Body::from(step.body),
@@ -234,4 +253,14 @@ async fn serve(State(scripts): State<Arc<Mutex<Scripts>>>, request: Request) -> 
         response = response.header(name, value);
     }
     response.body(body).unwrap()
+}
+
+struct InFlight(Arc<Mutex<Scripts>>, String);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        if let Some((now, _)) = self.0.lock().unwrap().in_flight.get_mut(&self.1) {
+            *now -= 1;
+        }
+    }
 }

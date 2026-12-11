@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use axum::http::HeaderValue;
 
+use ipnet::IpNet;
+
 use crate::crypto::{Keyring, SecretKey};
 use crate::html::HtmlLimits;
 use crate::net::ssrf::{AllowEntry, SsrfPolicy};
@@ -121,6 +123,47 @@ pub struct Config {
     /// features that need it report that it is missing.
     pub secret_keys: Option<Keyring>,
     pub alerts: AlertConfig,
+    pub api: ApiLimits,
+    pub metrics: MetricsConfig,
+    /// How long `serve` and `worker` wait for in-flight work after SIGTERM.
+    pub shutdown_grace: Duration,
+}
+
+/// Request limits for `/api/v1`.
+#[derive(Debug, Clone)]
+pub struct ApiLimits {
+    /// Requests per minute per client IP and per bearer token; 0 disables.
+    pub rate_limit_per_min: u32,
+    pub max_request_bytes: usize,
+    /// Peers whose `X-Forwarded-For` is believed.
+    pub trusted_proxies: Vec<IpNet>,
+}
+
+impl Default for ApiLimits {
+    fn default() -> Self {
+        Self {
+            rate_limit_per_min: 600,
+            max_request_bytes: 64 * 1024,
+            trusted_proxies: Vec::new(),
+        }
+    }
+}
+
+/// The Prometheus endpoint. Off unless `bind` is set.
+#[derive(Debug, Clone, Default)]
+pub struct MetricsConfig {
+    pub bind: Option<SocketAddr>,
+    /// Bearer token required on `/metrics` when set.
+    pub token: Option<Secret>,
+}
+
+/// Outgoing mail server for email channels.
+#[derive(Debug, Clone)]
+pub struct SmtpConfig {
+    /// `smtps://`, `smtp://...?tls=required` or plain `smtp://`; may hold
+    /// credentials.
+    pub url: Secret,
+    pub from: String,
 }
 
 /// Limits and settings for filtering pages and evaluating signals.
@@ -138,8 +181,12 @@ pub struct AlertConfig {
     pub tick: Duration,
     /// Total attempts per delivery, including the first.
     pub max_attempts: u32,
-    /// Per webhook request.
+    /// Per webhook request or SMTP command.
     pub timeout: Duration,
+    /// At most one alert per watch and channel per window; later changes
+    /// are rolled into a digest. Zero turns throttling off.
+    pub throttle: Duration,
+    pub smtp: Option<SmtpConfig>,
 }
 
 impl Default for AlertConfig {
@@ -149,6 +196,8 @@ impl Default for AlertConfig {
             tick: Duration::from_secs(5),
             max_attempts: 6,
             timeout: Duration::from_secs(10),
+            throttle: Duration::from_secs(900),
+            smtp: None,
         }
     }
 }
@@ -160,6 +209,25 @@ pub struct WorkerConfig {
     pub concurrency: usize,
     pub per_host_concurrency: usize,
     pub lease: Duration,
+    /// Minimum time between requests to one host, across all workers.
+    pub host_min_gap: Duration,
+    pub respect_robots: bool,
+    pub shutdown_grace: Duration,
+}
+
+impl Default for WorkerConfig {
+    fn default() -> Self {
+        Self {
+            tick: Duration::from_secs(15),
+            batch: 20,
+            concurrency: 8,
+            per_host_concurrency: 2,
+            lease: Duration::from_secs(300),
+            host_min_gap: Duration::from_millis(1000),
+            respect_robots: true,
+            shutdown_grace: Duration::from_secs(25),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +247,7 @@ impl Config {
     pub fn load(env: &impl Env) -> Result<Self, ConfigError> {
         let r = Reader(env);
         let defaults = AnalysisConfig::default();
+        let shutdown_grace = secs(r.bounded("LOOKOUT_SHUTDOWN_GRACE_SECS", 25, 1, 3600)?);
         let config = Config {
             env: r.parse_with("LOOKOUT_ENV", Environment::Development, |v| match v {
                 "development" | "dev" => Ok(Environment::Development),
@@ -195,6 +264,14 @@ impl Config {
                 concurrency: r.bounded("LOOKOUT_WORKER_CONCURRENCY", 8, 1, 256)?,
                 per_host_concurrency: r.bounded("LOOKOUT_PER_HOST_CONCURRENCY", 2, 1, 64)?,
                 lease: secs(r.bounded("LOOKOUT_LEASE_SECS", 300, 30, 86_400)?),
+                host_min_gap: Duration::from_millis(r.bounded(
+                    "LOOKOUT_HOST_MIN_GAP_MS",
+                    1000,
+                    0,
+                    600_000,
+                )?),
+                respect_robots: r.parse("LOOKOUT_RESPECT_ROBOTS", true)?,
+                shutdown_grace,
             },
             fetch: FetchConfig {
                 timeout: secs(r.bounded("LOOKOUT_FETCH_TIMEOUT_SECS", 20, 1, 300)?),
@@ -246,6 +323,12 @@ impl Config {
                         0,
                         100 * 1024 * 1024,
                     )?,
+                    dom_distance_threshold: r.bounded(
+                        "LOOKOUT_DOM_DISTANCE_THRESHOLD",
+                        defaults.signals.dom_distance_threshold,
+                        0.0,
+                        1.0,
+                    )?,
                     ..defaults.signals.clone()
                 },
             },
@@ -259,7 +342,30 @@ impl Config {
                 tick: secs(r.bounded("LOOKOUT_ALERT_TICK_SECS", 5, 1, 3600)?),
                 max_attempts: r.bounded("LOOKOUT_ALERT_MAX_ATTEMPTS", 6, 1, 20)?,
                 timeout: secs(r.bounded("LOOKOUT_ALERT_TIMEOUT_SECS", 10, 1, 60)?),
+                throttle: secs(r.bounded("LOOKOUT_ALERT_THROTTLE_SECS", 900, 0, 86_400)?),
+                smtp: smtp(&r)?,
             },
+            api: ApiLimits {
+                rate_limit_per_min: r.bounded("LOOKOUT_RATE_LIMIT_PER_MIN", 600, 0, 1_000_000)?,
+                max_request_bytes: r.bounded(
+                    "LOOKOUT_MAX_REQUEST_BYTES",
+                    64 * 1024,
+                    1024,
+                    16 * 1024 * 1024,
+                )?,
+                trusted_proxies: r.parse_with(
+                    "LOOKOUT_TRUSTED_PROXIES",
+                    Vec::new(),
+                    parse_networks,
+                )?,
+            },
+            metrics: MetricsConfig {
+                bind: r.parse_with("LOOKOUT_METRICS_BIND", None, |v| {
+                    v.parse().map(Some).map_err(|e| format!("{e}"))
+                })?,
+                token: r.optional_secret("LOOKOUT_METRICS_TOKEN")?,
+            },
+            shutdown_grace,
         };
         let config = match r.raw("LOOKOUT_PHRASES_FILE") {
             None => config,
@@ -394,6 +500,78 @@ fn parse_public_url(value: &str) -> Result<url::Url, String> {
     Ok(url)
 }
 
+/// CIDRs or bare addresses, comma separated.
+fn parse_networks(value: &str) -> Result<Vec<IpNet>, String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            s.parse::<IpNet>()
+                .or_else(|_| s.parse::<std::net::IpAddr>().map(IpNet::from))
+                .map(|n| n.trunc())
+                .map_err(|_| format!("{s:?} is not a CIDR or IP address"))
+        })
+        .collect()
+}
+
+/// `LOOKOUT_SMTP_URL` (accepts `_FILE`) and `LOOKOUT_SMTP_FROM`.
+///
+/// TLS is either implicit (`smtps://`) or required STARTTLS
+/// (`smtp://...?tls=required`), with certificate verification always on.
+/// Plain `smtp://` is allowed only without credentials, for a local relay.
+/// `tls=opportunistic` is refused because it silently falls back to plain
+/// text.
+fn smtp<E: Env>(r: &Reader<'_, E>) -> Result<Option<SmtpConfig>, ConfigError> {
+    let Some(url) = r.optional_secret("LOOKOUT_SMTP_URL")? else {
+        return Ok(None);
+    };
+    let invalid = |message: &str| ConfigError::Invalid {
+        var: "LOOKOUT_SMTP_URL".into(),
+        message: message.into(),
+    };
+    let parsed = url::Url::parse(url.expose())
+        .map_err(|_| invalid("expected smtps://host:465 or smtp://host:587?tls=required"))?;
+    let tls = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "tls")
+        .map(|(_, v)| v.into_owned());
+    let encrypted = match (parsed.scheme(), tls.as_deref()) {
+        ("smtps", None) | ("smtp", Some("required")) => true,
+        ("smtp", None) => false,
+        ("smtp", Some("opportunistic")) => {
+            return Err(invalid(
+                "tls=opportunistic can fall back to plain text; use tls=required or smtps://",
+            ));
+        }
+        _ => {
+            return Err(invalid(
+                "expected smtps://host:465 or smtp://host:587?tls=required",
+            ));
+        }
+    };
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err(invalid("must include a host"));
+    }
+    if !encrypted && (parsed.password().is_some() || !parsed.username().is_empty()) {
+        return Err(invalid(
+            "credentials need TLS; use smtps:// or ?tls=required",
+        ));
+    }
+    let from = r
+        .raw("LOOKOUT_SMTP_FROM")
+        .ok_or_else(|| ConfigError::Missing {
+            var: "LOOKOUT_SMTP_FROM (LOOKOUT_SMTP_URL is set)".into(),
+        })?;
+    let from = from.trim().to_owned();
+    from.parse::<lettre::message::Mailbox>()
+        .map_err(|e| ConfigError::Invalid {
+            var: "LOOKOUT_SMTP_FROM".into(),
+            message: e.to_string(),
+        })?;
+    Ok(Some(SmtpConfig { url, from }))
+}
+
 fn parse_allow_list(value: &str) -> Result<Vec<AllowEntry>, String> {
     value
         .split(',')
@@ -524,6 +702,51 @@ mod tests {
         assert!(!c.ssrf.allow_private);
         assert_eq!(c.analysis.html, HtmlLimits::default());
         assert_eq!(c.analysis.signals, signals::Config::default());
+        assert_eq!(c.worker.host_min_gap, Duration::from_secs(1));
+        assert!(c.worker.respect_robots);
+        assert_eq!(c.shutdown_grace, Duration::from_secs(25));
+        assert_eq!(c.alerts.throttle, Duration::from_secs(900));
+        assert!(c.alerts.smtp.is_none());
+        assert_eq!(c.api.rate_limit_per_min, 600);
+        assert_eq!(c.api.max_request_bytes, 65_536);
+        assert!(c.metrics.bind.is_none(), "metrics are opt-in");
+    }
+
+    #[test]
+    fn v02_settings_parse() {
+        let c = Config::load(&env(&[
+            DB,
+            ("LOOKOUT_TRUSTED_PROXIES", "172.16.0.0/12, 10.0.0.1"),
+            ("LOOKOUT_METRICS_BIND", "127.0.0.1:9090"),
+            ("LOOKOUT_METRICS_TOKEN", "metrics-token-value"),
+            ("LOOKOUT_SMTP_URL", "smtps://user:pw@mail.example:465"),
+            ("LOOKOUT_SMTP_FROM", "Lookout <lookout@example.com>"),
+            ("LOOKOUT_ALERT_THROTTLE_SECS", "0"),
+        ]))
+        .unwrap();
+        assert_eq!(c.api.trusted_proxies.len(), 2);
+        assert_eq!(c.metrics.bind.unwrap().port(), 9090);
+        assert_eq!(c.alerts.throttle, Duration::ZERO);
+        let debug = format!("{c:?}");
+        assert!(!debug.contains("metrics-token-value") && !debug.contains("user:pw"));
+
+        for (url, ok) in [
+            ("smtp://mail.example:587?tls=required", true),
+            ("smtp://127.0.0.1:1025", true),
+            ("smtp://u:p@mail.example:25", false),
+            ("smtp://mail.example?tls=opportunistic", false),
+            ("http://mail.example", false),
+        ] {
+            let r = Config::load(&env(&[
+                DB,
+                ("LOOKOUT_SMTP_URL", url),
+                ("LOOKOUT_SMTP_FROM", "a@example.com"),
+            ]));
+            assert_eq!(r.is_ok(), ok, "{url}: {r:?}");
+        }
+        let err =
+            Config::load(&env(&[DB, ("LOOKOUT_SMTP_URL", "smtps://mail.example")])).unwrap_err();
+        assert!(matches!(err, ConfigError::Missing { .. }), "{err}");
     }
 
     #[test]
@@ -581,6 +804,11 @@ mod tests {
             ("LOOKOUT_HTML_MAX_DEPTH", "1"),
             ("LOOKOUT_ALERT_MAX_ATTEMPTS", "0"),
             ("LOOKOUT_PUBLIC_URL", "mailto:a@b"),
+            ("LOOKOUT_TRUSTED_PROXIES", "proxy.example"),
+            ("LOOKOUT_METRICS_BIND", "nope"),
+            ("LOOKOUT_RESPECT_ROBOTS", "sometimes"),
+            ("LOOKOUT_DOM_DISTANCE_THRESHOLD", "2"),
+            ("LOOKOUT_MAX_REQUEST_BYTES", "10"),
         ] {
             let err = Config::load(&env(&[DB, (var, value)])).unwrap_err();
             assert!(
