@@ -42,8 +42,9 @@ pub struct EnvVar {
     /// Processes or services that read it, for example `api, worker`.
     pub read_by: &'static str,
     pub default: DefaultValue,
-    /// Accepts `<name>_FILE` pointing at a file holding the value.
-    pub secret: bool,
+    /// Holds a credential, so it also accepts `<name>_FILE` pointing at a
+    /// file with the value.
+    pub file_variant: bool,
     pub description: &'static str,
 }
 
@@ -59,12 +60,12 @@ const fn var(
         component,
         read_by,
         default,
-        secret: false,
+        file_variant: false,
         description,
     }
 }
 
-const fn secret(
+const fn file_var(
     name: &'static str,
     read_by: &'static str,
     default: DefaultValue,
@@ -75,7 +76,7 @@ const fn secret(
         component: Component::Backend,
         read_by,
         default,
-        secret: true,
+        file_variant: true,
         description,
     }
 }
@@ -95,7 +96,7 @@ pub const ENV_VARS: &[EnvVar] = &[
         Value("development"),
         "`development` or `production`. Production refuses to start with a default or example database password, or without a real `LOOKOUT_SECRET_KEY`.",
     ),
-    secret(
+    file_var(
         "DATABASE_URL",
         "api, worker, migrate",
         Required,
@@ -144,13 +145,13 @@ pub const ENV_VARS: &[EnvVar] = &[
         "Log filter in `tracing` `EnvFilter` syntax.",
     ),
     // --- backend: secrets -------------------------------------------------
-    secret(
+    file_var(
         "LOOKOUT_SECRET_KEY",
         AW,
         Unset,
         "32 bytes, base64 (`openssl rand -base64 32`). Encrypts alert channel secrets at rest. Required in production; back it up.",
     ),
-    secret(
+    file_var(
         "LOOKOUT_SECRET_KEY_PREVIOUS",
         AW,
         Unset,
@@ -456,7 +457,7 @@ pub const ENV_VARS: &[EnvVar] = &[
 pub fn find(name: &str) -> Option<&'static EnvVar> {
     ENV_VARS.iter().find(|v| v.name == name).or_else(|| {
         let base = name.strip_suffix("_FILE")?;
-        ENV_VARS.iter().find(|v| v.name == base && v.secret)
+        ENV_VARS.iter().find(|v| v.name == base && v.file_variant)
     })
 }
 
@@ -507,14 +508,14 @@ pub fn markdown() -> String {
                 Value(value) => format!("`{value}`"),
                 Text(text) => text.to_owned(),
             };
-            let secret = if v.secret {
+            let file_note = if v.file_variant {
                 format!(" **Secret:** also `{}_FILE`.", v.name)
             } else {
                 String::new()
             };
             let _ = writeln!(
                 out,
-                "| `{}` | {default} | {} | {}{secret} |",
+                "| `{}` | {default} | {} | {}{file_note} |",
                 v.name, v.read_by, v.description
             );
         }
