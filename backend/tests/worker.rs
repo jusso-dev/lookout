@@ -45,6 +45,9 @@ async fn worker_detects_a_change_within_two_ticks() {
         concurrency: 4,
         per_host_concurrency: 2,
         lease: Duration::from_secs(60),
+        respect_robots: false,
+        host_min_gap: Duration::ZERO,
+        ..WorkerConfig::default()
     };
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let worker = tokio::spawn(

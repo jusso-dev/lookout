@@ -400,7 +400,8 @@ async fn check_pipeline_baseline_unchanged_changed_and_error() {
     let w = watches::get(&db.pool, id).await.unwrap().unwrap();
     assert!(w.last_checked_at > before);
 
-    // 3. Error: stored as an error snapshot, baseline untouched.
+    // 3. Error: stored as an error snapshot, baseline untouched. Going from
+    //    2xx to 404 is itself a `status_regressed` change (once).
     server.script("/page", [Step::status(404)]);
     assert_eq!(
         check::run(
@@ -413,7 +414,7 @@ async fn check_pipeline_baseline_unchanged_changed_and_error() {
         .unwrap(),
         Outcome::Error
     );
-    assert_eq!((snapshots().await, changes().await), (2, 0));
+    assert_eq!((snapshots().await, changes().await), (2, 1));
     let w = watches::get(&db.pool, id).await.unwrap().unwrap();
     assert_eq!(w.consecutive_failures, 1);
     assert_eq!(w.last_error.as_deref(), Some("HTTP 404"));
@@ -481,10 +482,11 @@ async fn check_pipeline_baseline_unchanged_changed_and_error() {
         .unwrap(),
         Outcome::Changed
     );
-    assert_eq!((snapshots().await, changes().await), (4, 1));
+    assert_eq!((snapshots().await, changes().await), (4, 2));
     let (diff, signals, severity, added, removed): (String, serde_json::Value, String, i32, i32) =
         sqlx::query_as(
-            "SELECT diff, signals, severity, added_lines, removed_lines FROM changes WHERE watch_id = $1",
+            "SELECT diff, signals, severity, added_lines, removed_lines FROM changes \
+             WHERE watch_id = $1 ORDER BY created_at DESC LIMIT 1",
         )
         .bind(id)
         .fetch_one(&db.pool)
@@ -500,7 +502,7 @@ async fn check_pipeline_baseline_unchanged_changed_and_error() {
     assert_eq!((added, removed), (1, 1));
     let w = watches::get(&db.pool, id).await.unwrap().unwrap();
     assert!(w.last_changed_at.is_some());
-    assert_eq!(w.unreviewed_count, 1);
+    assert_eq!(w.unreviewed_count, 2);
     assert!(w.next_check_at > chrono::Utc::now());
 }
 

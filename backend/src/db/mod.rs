@@ -5,6 +5,7 @@ pub mod changes;
 pub mod channels;
 pub mod cursor;
 pub mod deliveries;
+pub mod hosts;
 pub mod snapshots;
 pub mod watches;
 

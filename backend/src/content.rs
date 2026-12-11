@@ -4,10 +4,15 @@ use sha2::{Digest, Sha256};
 use similar::{ChangeTag, TextDiff};
 
 /// Trim every line, drop blank lines and use `\n` line endings, so
-/// whitespace-only edits do not count as changes.
+/// whitespace-only edits do not count as changes. `\n`, `\r\n` and a lone
+/// `\r` all end a line (the diff treats them the same way).
 pub fn normalise(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    for line in text
+        .split(['\n', '\r'])
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+    {
         out.push_str(line);
         out.push('\n');
     }
@@ -65,8 +70,8 @@ mod tests {
         assert_eq!(normalise(" \n\t\r\n"), "");
         assert_eq!(
             normalise("one\rtwo"),
-            "one\rtwo\n",
-            "bare CR is not a line break"
+            "one\ntwo\n",
+            "a lone CR ends a line, as it does for the diff"
         );
     }
 
