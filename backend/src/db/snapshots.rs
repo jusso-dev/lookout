@@ -165,3 +165,13 @@ pub async fn list(
         id: s.id,
     }))
 }
+
+/// The stored (normalised) body of one snapshot. `Ok(None)` when the
+/// snapshot does not exist; `Ok(Some(None))` when it has no body (a failed
+/// fetch).
+pub async fn body(db: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option<Option<String>>> {
+    sqlx::query_scalar("SELECT body FROM snapshots WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}

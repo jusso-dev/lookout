@@ -48,7 +48,8 @@ function cleanSelectors(list: string[]): string[] {
   return list.map((s) => s.trim()).filter(Boolean);
 }
 
-function validateSelectors(list: string[]): string | undefined {
+/** Client-side selector checks, shared with the filter preview. */
+export function validateSelectorField(list: string[]): string | undefined {
   const cleaned = cleanSelectors(list);
   if (cleaned.length > MAX_SELECTORS) return `Use ${MAX_SELECTORS} selectors or fewer`;
   const long = cleaned.find((s) => s.length > MAX_SELECTOR_LENGTH);
@@ -76,7 +77,7 @@ export function validateWatch(v: WatchFormValues): WatchErrors {
   if (secs === null) errors.interval = "Enter a whole number for the custom interval";
   else if (secs < MIN_INTERVAL_SECS) errors.interval = "Interval must be at least 60 seconds";
   for (const field of ["include_selectors", "exclude_selectors", "ignore_selectors"] as const) {
-    const e = validateSelectors(v[field]);
+    const e = validateSelectorField(v[field]);
     if (e) errors[field] = e;
   }
   return errors;

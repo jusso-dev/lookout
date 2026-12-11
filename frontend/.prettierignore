@@ -1,3 +1,6 @@
 dist
 coverage
 pnpm-lock.yaml
+dist-e2e
+test-results
+playwright-report

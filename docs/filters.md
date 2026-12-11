@@ -31,6 +31,13 @@ The stored snapshot body and the diff are the output of step 8, and the
 [defacement rules](signals.md) run on it, so they only see what the watch
 compares.
 
+`GET /api/v1/snapshots/{id}/body` returns that stored body for the change
+view. It is always `text/plain; charset=utf-8` with
+`X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and
+`Content-Security-Policy: default-src 'none'; sandbox`, so even opening the
+URL directly cannot run anything a defaced page contained. A snapshot from a
+failed fetch has no body and returns 404.
+
 Pages that are not HTML (JSON, plain text) and watches with no selectors
 skip steps 2 to 7.
 

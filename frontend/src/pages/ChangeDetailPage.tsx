@@ -9,10 +9,14 @@ import { SeverityBadge } from "../components/SeverityBadge";
 import { Skeleton } from "../components/Skeleton";
 import { Time } from "../components/Time";
 import { useToast } from "../components/toast-context";
-import { useConfig } from "../config";
-import { DiffViewer } from "../features/diff/DiffViewer";
+import { AddIgnoreSelector } from "../features/changes/AddIgnoreSelector";
+import { AiPanel } from "../features/changes/AiPanel";
+import { DeliveryLog } from "../features/changes/DeliveryLog";
 import { useChange, useSetReviewed } from "../features/changes/hooks";
 import { SignalList } from "../features/changes/SignalList";
+import { SnapshotPreview } from "../features/changes/SnapshotPreview";
+import { DiffViewer } from "../features/diff/DiffViewer";
+import { firstChangedLine } from "../features/diff/parse";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 import { NotFoundPage } from "./NotFoundPage";
 
@@ -21,7 +25,6 @@ export function ChangeDetailPage() {
   const change = useChange(id);
   const setReviewed = useSetReviewed();
   const toast = useToast();
-  const config = useConfig();
   useDocumentTitle("Change");
 
   if (change.isPending) return <Skeleton rows={10} label="Loading change" />;
@@ -40,7 +43,6 @@ export function ChangeDetailPage() {
   const c = change.data;
   const reviewed = Boolean(c.reviewed_at);
   const watchName = c.watch_name ?? c.watch_url ?? "watch";
-  const showAi = config.aiEnabled && (c.ai_summary || c.ai_verdict);
 
   return (
     <>
@@ -73,6 +75,7 @@ export function ChangeDetailPage() {
                 Newer
               </Link>
             ) : null}
+            <AddIgnoreSelector watchId={c.watch_id} hint={firstChangedLine(c.diff)} />
             <Button
               variant={reviewed ? "secondary" : "primary"}
               loading={setReviewed.isPending}
@@ -133,19 +136,7 @@ export function ChangeDetailPage() {
           <SignalList signals={c.signals} />
         </section>
 
-        {showAi ? (
-          <section className="card stack-sm" aria-labelledby="ai-h">
-            <h2 id="ai-h" className="section-title">
-              AI analysis <span className="muted">(advisory)</span>
-            </h2>
-            {c.ai_verdict ? (
-              <p>
-                Verdict: <strong>{c.ai_verdict}</strong>
-              </p>
-            ) : null}
-            {c.ai_summary ? <p className="ai-summary">{c.ai_summary}</p> : null}
-          </section>
-        ) : null}
+        <AiPanel change={c} />
 
         <section className="stack-sm" aria-labelledby="diff-h">
           <h2 id="diff-h" className="section-title">
@@ -153,6 +144,10 @@ export function ChangeDetailPage() {
           </h2>
           <DiffViewer diff={c.diff} label="Text diff" />
         </section>
+
+        <SnapshotPreview change={c} />
+
+        <DeliveryLog changeId={c.id} />
       </div>
     </>
   );
