@@ -1,0 +1,494 @@
+//! Configuration from environment variables.
+//!
+//! Every value has a default except `DATABASE_URL`. Errors name the variable
+//! that failed. Secret variables may be given as `<NAME>_FILE` pointing at a
+//! file; the file wins when both are set.
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::str::FromStr;
+use std::time::Duration;
+
+use axum::http::HeaderValue;
+
+use crate::net::ssrf::{AllowEntry, SsrfPolicy};
+
+/// Passwords that ship in examples and must never reach production.
+const DEFAULT_PASSWORDS: &[&str] = &[
+    "lookout",
+    "postgres",
+    "password",
+    "changeme",
+    "change-me",
+    "change_me",
+    "example",
+    "secret",
+];
+
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum ConfigError {
+    #[error("{var} is required but not set")]
+    Missing { var: String },
+    #[error("{var} is invalid: {message}")]
+    Invalid { var: String, message: String },
+    #[error("{var}_FILE could not be read ({path}): {message}")]
+    File {
+        var: String,
+        path: String,
+        message: String,
+    },
+    #[error(
+        "refusing to start: {var} uses a default or example password while LOOKOUT_ENV=production. \
+         Set a strong, unique database password (for example in POSTGRES_PASSWORD and DATABASE_URL, \
+         or via DATABASE_URL_FILE) and restart"
+    )]
+    DefaultCredentials { var: String },
+}
+
+/// Source of raw environment values. Lets tests use a map instead of the
+/// process environment.
+pub trait Env {
+    fn var(&self, name: &str) -> Option<String>;
+}
+
+pub struct ProcessEnv;
+
+impl Env for ProcessEnv {
+    fn var(&self, name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
+}
+
+impl<S: std::hash::BuildHasher> Env for std::collections::HashMap<String, String, S> {
+    fn var(&self, name: &str) -> Option<String> {
+        self.get(name).cloned()
+    }
+}
+
+/// A string that never appears in `Debug` or `Display` output.
+#[derive(Clone)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Environment {
+    Development,
+    Production,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFormat {
+    Json,
+    Text,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub env: Environment,
+    pub database_url: Secret,
+    pub bind: SocketAddr,
+    pub cors_origins: Vec<HeaderValue>,
+    pub api_max_page_size: u32,
+    pub worker: WorkerConfig,
+    pub fetch: FetchConfig,
+    pub ssrf: SsrfPolicy,
+}
+
+#[derive(Debug, Clone)]
+pub struct WorkerConfig {
+    pub tick: Duration,
+    pub batch: u32,
+    pub concurrency: usize,
+    pub per_host_concurrency: usize,
+    pub lease: Duration,
+}
+
+#[derive(Debug, Clone)]
+pub struct FetchConfig {
+    pub timeout: Duration,
+    pub max_body_bytes: usize,
+    pub max_redirects: usize,
+    pub attempts: u32,
+    pub user_agent: String,
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::load(&ProcessEnv)
+    }
+
+    pub fn load(env: &impl Env) -> Result<Self, ConfigError> {
+        let r = Reader(env);
+        let config = Config {
+            env: r.parse_with("LOOKOUT_ENV", Environment::Development, |v| match v {
+                "development" | "dev" => Ok(Environment::Development),
+                "production" | "prod" => Ok(Environment::Production),
+                _ => Err("expected development or production".into()),
+            })?,
+            database_url: r.secret("DATABASE_URL")?,
+            bind: r.parse("LOOKOUT_BIND", "0.0.0.0:8080".parse().expect("valid"))?,
+            cors_origins: r.parse_with("LOOKOUT_CORS_ORIGIN", Vec::new(), parse_origins)?,
+            api_max_page_size: r.bounded("LOOKOUT_API_MAX_PAGE_SIZE", 200, 1, 1000)?,
+            worker: WorkerConfig {
+                tick: secs(r.bounded("LOOKOUT_WORKER_TICK_SECS", 15, 1, 3600)?),
+                batch: r.bounded("LOOKOUT_WORKER_BATCH", 20, 1, 1000)?,
+                concurrency: r.bounded("LOOKOUT_WORKER_CONCURRENCY", 8, 1, 256)?,
+                per_host_concurrency: r.bounded("LOOKOUT_PER_HOST_CONCURRENCY", 2, 1, 64)?,
+                lease: secs(r.bounded("LOOKOUT_LEASE_SECS", 300, 30, 86_400)?),
+            },
+            fetch: FetchConfig {
+                timeout: secs(r.bounded("LOOKOUT_FETCH_TIMEOUT_SECS", 20, 1, 300)?),
+                max_body_bytes: r.bounded(
+                    "LOOKOUT_MAX_BODY_BYTES",
+                    5 * 1024 * 1024,
+                    1024,
+                    100 * 1024 * 1024,
+                )?,
+                max_redirects: r.bounded("LOOKOUT_MAX_REDIRECTS", 5, 0, 20)?,
+                attempts: r.bounded("LOOKOUT_FETCH_RETRIES", 3, 1, 10)?,
+                user_agent: r.parse("LOOKOUT_USER_AGENT", default_user_agent())?,
+            },
+            ssrf: SsrfPolicy {
+                allow: r.parse_with("LOOKOUT_SSRF_ALLOW", Vec::new(), parse_allow_list)?,
+                allow_private: r.parse("LOOKOUT_SSRF_ALLOW_PRIVATE", false)?,
+            },
+        };
+        config.check_production()?;
+        Ok(config)
+    }
+
+    /// Refuse example credentials when running in production.
+    fn check_production(&self) -> Result<(), ConfigError> {
+        if self.env != Environment::Production {
+            return Ok(());
+        }
+        let password = url::Url::parse(self.database_url.expose())
+            .ok()
+            .and_then(|u| u.password().map(str::to_owned));
+        match password {
+            Some(p) if is_default_password(&p) => Err(ConfigError::DefaultCredentials {
+                var: "DATABASE_URL".into(),
+            }),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn is_default_password(password: &str) -> bool {
+    let p = password.to_ascii_lowercase();
+    DEFAULT_PASSWORDS.contains(&p.as_str())
+        || p.contains("changeme")
+        || p.contains("change_me")
+        || p.contains("change-me")
+        || p.contains("example")
+        || p.contains("placeholder")
+}
+
+/// `LOOKOUT_LOG_FORMAT`, read on its own because logging starts before the
+/// rest of the configuration is loaded.
+pub fn log_format(env: &impl Env) -> Result<LogFormat, ConfigError> {
+    Reader(env).parse_with("LOOKOUT_LOG_FORMAT", LogFormat::Json, |v| match v {
+        "json" => Ok(LogFormat::Json),
+        "text" => Ok(LogFormat::Text),
+        _ => Err("expected json or text".into()),
+    })
+}
+
+pub fn default_user_agent() -> String {
+    format!(
+        "Lookout/{} (+https://github.com/jusso-dev/lookout)",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+fn parse_origins(value: &str) -> Result<Vec<HeaderValue>, String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|origin| {
+            let url = url::Url::parse(origin).map_err(|e| format!("{origin:?}: {e}"))?;
+            let is_bare_origin = matches!(url.scheme(), "http" | "https")
+                && url.host().is_some()
+                && url.path() == "/"
+                && url.query().is_none()
+                && !origin.ends_with('/');
+            if !is_bare_origin {
+                return Err(format!(
+                    "{origin:?} must be an origin like https://lookout.example.com (no path)"
+                ));
+            }
+            HeaderValue::from_str(origin).map_err(|e| format!("{origin:?}: {e}"))
+        })
+        .collect()
+}
+
+fn parse_allow_list(value: &str) -> Result<Vec<AllowEntry>, String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(AllowEntry::from_str)
+        .collect()
+}
+
+struct Reader<'a, E: Env>(&'a E);
+
+impl<E: Env> Reader<'_, E> {
+    /// Non-empty raw value of a variable.
+    fn raw(&self, var: &str) -> Option<String> {
+        self.0.var(var).filter(|v| !v.trim().is_empty())
+    }
+
+    fn parse_with<T>(
+        &self,
+        var: &str,
+        default: T,
+        parse: impl FnOnce(&str) -> Result<T, String>,
+    ) -> Result<T, ConfigError> {
+        match self.raw(var) {
+            None => Ok(default),
+            Some(v) => parse(v.trim()).map_err(|message| ConfigError::Invalid {
+                var: var.into(),
+                message,
+            }),
+        }
+    }
+
+    fn parse<T: FromStr>(&self, var: &str, default: T) -> Result<T, ConfigError>
+    where
+        T::Err: fmt::Display,
+    {
+        self.parse_with(var, default, |v| {
+            v.parse().map_err(|e: T::Err| e.to_string())
+        })
+    }
+
+    fn bounded<T>(&self, var: &str, default: T, min: T, max: T) -> Result<T, ConfigError>
+    where
+        T: FromStr + PartialOrd + fmt::Display + Copy,
+        T::Err: fmt::Display,
+    {
+        let value = self.parse(var, default)?;
+        if value < min || value > max {
+            return Err(ConfigError::Invalid {
+                var: var.into(),
+                message: format!("must be between {min} and {max}, got {value}"),
+            });
+        }
+        Ok(value)
+    }
+
+    /// A required secret, from `<var>_FILE` if set, else `<var>`.
+    fn secret(&self, var: &str) -> Result<Secret, ConfigError> {
+        let file_var = format!("{var}_FILE");
+        if let Some(path) = self.raw(&file_var) {
+            if self.raw(var).is_some() {
+                tracing::warn!(
+                    variable = var,
+                    "both {var} and {file_var} are set; using {file_var}"
+                );
+            }
+            let contents = std::fs::read_to_string(&path).map_err(|e| ConfigError::File {
+                var: var.into(),
+                path: path.clone(),
+                message: e.to_string(),
+            })?;
+            let value = contents.trim_end_matches(['\n', '\r']);
+            if value.is_empty() {
+                return Err(ConfigError::File {
+                    var: var.into(),
+                    path,
+                    message: "file is empty".into(),
+                });
+            }
+            return Ok(Secret::new(value));
+        }
+        self.raw(var)
+            .map(Secret::new)
+            .ok_or_else(|| ConfigError::Missing { var: var.into() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::io::Write;
+
+    fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    const DB: (&str, &str) = ("DATABASE_URL", "postgres://app:Str0ng-unique-pw@db/lookout");
+
+    #[test]
+    fn defaults_apply() {
+        let c = Config::load(&env(&[DB])).unwrap();
+        assert_eq!(c.env, Environment::Development);
+        assert_eq!(c.bind.to_string(), "0.0.0.0:8080");
+        assert_eq!(c.worker.tick, Duration::from_secs(15));
+        assert_eq!(c.worker.batch, 20);
+        assert_eq!(c.worker.concurrency, 8);
+        assert_eq!(c.worker.per_host_concurrency, 2);
+        assert_eq!(c.worker.lease, Duration::from_secs(300));
+        assert_eq!(c.fetch.timeout, Duration::from_secs(20));
+        assert_eq!(c.fetch.max_body_bytes, 5_242_880);
+        assert_eq!(c.fetch.max_redirects, 5);
+        assert_eq!(c.fetch.attempts, 3);
+        assert!(c.fetch.user_agent.starts_with("Lookout/"));
+        assert_eq!(c.api_max_page_size, 200);
+        assert!(c.cors_origins.is_empty());
+        assert!(!c.ssrf.allow_private);
+    }
+
+    #[test]
+    fn missing_database_url_names_variable() {
+        let err = Config::load(&env(&[])).unwrap_err();
+        assert_eq!(err.to_string(), "DATABASE_URL is required but not set");
+    }
+
+    #[test]
+    fn invalid_values_name_the_variable() {
+        for (var, value) in [
+            ("LOOKOUT_BIND", "nope"),
+            ("LOOKOUT_WORKER_TICK_SECS", "abc"),
+            ("LOOKOUT_WORKER_CONCURRENCY", "0"),
+            ("LOOKOUT_LEASE_SECS", "5"),
+            ("LOOKOUT_SSRF_ALLOW_PRIVATE", "maybe"),
+            ("LOOKOUT_SSRF_ALLOW", "10.0.0.0/99"),
+            ("LOOKOUT_CORS_ORIGIN", "https://ui.example/path"),
+            ("LOOKOUT_ENV", "staging"),
+        ] {
+            let err = Config::load(&env(&[DB, (var, value)])).unwrap_err();
+            assert!(
+                matches!(&err, ConfigError::Invalid { var: v, .. } if v == var),
+                "{var}={value} gave {err}"
+            );
+            assert!(err.to_string().starts_with(var), "{err}");
+        }
+    }
+
+    #[test]
+    fn cors_origins_parse_as_list() {
+        let c = Config::load(&env(&[
+            DB,
+            (
+                "LOOKOUT_CORS_ORIGIN",
+                "https://ui.example.com, http://localhost:5173",
+            ),
+        ]))
+        .unwrap();
+        assert_eq!(c.cors_origins.len(), 2);
+        assert_eq!(c.cors_origins[1], "http://localhost:5173");
+    }
+
+    #[test]
+    fn debug_output_redacts_secrets() {
+        let c = Config::load(&env(&[DB])).unwrap();
+        let debug = format!("{c:?}");
+        assert!(!debug.contains("Str0ng-unique-pw"), "{debug}");
+        assert!(debug.contains("[redacted]"));
+    }
+
+    #[test]
+    fn secret_file_is_read_and_wins_over_env() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(file, "postgres://app:from-file-pw@db/lookout").unwrap();
+        let path = file.path().to_str().unwrap();
+
+        let only_file = Config::load(&env(&[("DATABASE_URL_FILE", path)])).unwrap();
+        assert_eq!(
+            only_file.database_url.expose(),
+            "postgres://app:from-file-pw@db/lookout"
+        );
+
+        let (logs, both) = crate::logging::capture(|| {
+            Config::load(&env(&[DB, ("DATABASE_URL_FILE", path)])).unwrap()
+        });
+        assert_eq!(
+            both.database_url.expose(),
+            "postgres://app:from-file-pw@db/lookout"
+        );
+        assert!(
+            logs.contains("both DATABASE_URL and DATABASE_URL_FILE are set"),
+            "{logs}"
+        );
+        assert!(!logs.contains("from-file-pw") && !logs.contains("Str0ng"));
+    }
+
+    #[test]
+    fn unreadable_or_empty_secret_file_is_an_error() {
+        let err = Config::load(&env(&[("DATABASE_URL_FILE", "/nonexistent/lookout")])).unwrap_err();
+        assert!(matches!(err, ConfigError::File { ref var, .. } if var == "DATABASE_URL"));
+
+        let empty = tempfile::NamedTempFile::new().unwrap();
+        let err = Config::load(&env(&[(
+            "DATABASE_URL_FILE",
+            empty.path().to_str().unwrap(),
+        )]))
+        .unwrap_err();
+        assert!(err.to_string().contains("file is empty"), "{err}");
+    }
+
+    #[test]
+    fn production_refuses_default_passwords() {
+        for url in [
+            "postgres://lookout:lookout@db/lookout",
+            "postgres://lookout:CHANGEME@db/lookout",
+            "postgres://lookout:change-me-please@db/lookout",
+            "postgres://lookout:postgres@db/lookout",
+        ] {
+            let err = Config::load(&env(&[
+                ("LOOKOUT_ENV", "production"),
+                ("DATABASE_URL", url),
+            ]))
+            .unwrap_err();
+            assert_eq!(
+                err,
+                ConfigError::DefaultCredentials {
+                    var: "DATABASE_URL".into()
+                }
+            );
+            assert!(
+                err.to_string()
+                    .contains("Set a strong, unique database password")
+            );
+            // Same URL is fine outside production.
+            Config::load(&env(&[("DATABASE_URL", url)])).unwrap();
+        }
+        Config::load(&env(&[("LOOKOUT_ENV", "production"), DB])).unwrap();
+    }
+
+    #[test]
+    fn log_format_parses() {
+        assert_eq!(log_format(&env(&[])).unwrap(), LogFormat::Json);
+        assert_eq!(
+            log_format(&env(&[("LOOKOUT_LOG_FORMAT", "text")])).unwrap(),
+            LogFormat::Text
+        );
+        assert!(log_format(&env(&[("LOOKOUT_LOG_FORMAT", "xml")])).is_err());
+    }
+}
