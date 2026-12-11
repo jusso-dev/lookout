@@ -1,5 +1,6 @@
 //! Lookout: watch websites and record when they change.
 
+pub mod ai;
 pub mod alert;
 pub mod api;
 pub mod config;

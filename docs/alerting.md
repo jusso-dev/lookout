@@ -81,7 +81,7 @@ Webhooks receive `POST` with `Content-Type: application/json` and this body:
 | `severity` | string | `none`, `low`, `medium`, `high` or `critical`. |
 | `diff_excerpt` | string | The start of the unified diff, without the `---`/`+++` file headers: at most 40 lines and about 2000 bytes. Ends with `[diff truncated]` if it was cut. This is **untrusted page content**: escape it before showing it in HTML, chat markup or a terminal. Snapshot bodies are never sent. |
 | `signals` | array | Defacement signals `{rule_id, severity, message, details}` (Epic 4). The array may be empty. |
-| `ai_summary`, `ai_verdict` | string or null | Filled once AI analysis exists (Epic 5). |
+| `ai_summary`, `ai_verdict` | null | Reserved; always null. Alerts go out before AI analysis runs and never carry model output, so retries of the same delivery send the same payload. See [AI change analysis](ai.md). |
 | `change_url` | string | Link to the change in the Lookout UI, built from `LOOKOUT_PUBLIC_URL`. |
 
 ## Verifying webhooks

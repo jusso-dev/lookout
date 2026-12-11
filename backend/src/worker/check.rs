@@ -170,6 +170,7 @@ async fn record_page(
                     removed_lines: diff.removed,
                     signals: &found,
                     severity: signals::overall_severity(&found).as_str(),
+                    queue_ai: analysis.queue_ai,
                 },
             )
             .await?;

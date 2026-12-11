@@ -13,7 +13,7 @@ macro_rules! columns {
     () => {
         "w.id, w.name, w.url, w.interval_secs, w.enabled, \
     w.include_selectors, w.exclude_selectors, w.ignore_selectors, w.severity_overrides, \
-    w.last_checked_at, w.next_check_at, w.last_changed_at, \
+    w.ai_enabled, w.last_checked_at, w.next_check_at, w.last_changed_at, \
     w.consecutive_failures, w.last_error, w.created_at, w.updated_at, \
     (SELECT count(*) FROM changes c WHERE c.watch_id = w.id AND c.reviewed_at IS NULL) \
         AS unreviewed_count"
@@ -31,6 +31,7 @@ pub struct Watch {
     pub exclude_selectors: Vec<String>,
     pub ignore_selectors: Vec<String>,
     pub severity_overrides: Json<Overrides>,
+    pub ai_enabled: bool,
     pub last_checked_at: Option<DateTime<Utc>>,
     pub next_check_at: DateTime<Utc>,
     pub last_changed_at: Option<DateTime<Utc>>,
@@ -52,6 +53,7 @@ pub struct NewWatch {
     pub exclude_selectors: Vec<String>,
     pub ignore_selectors: Vec<String>,
     pub severity_overrides: Overrides,
+    pub ai_enabled: bool,
 }
 
 /// Validated partial update; `None` leaves a field as it is.
@@ -65,14 +67,16 @@ pub struct WatchPatch {
     pub exclude_selectors: Option<Vec<String>>,
     pub ignore_selectors: Option<Vec<String>>,
     pub severity_overrides: Option<Overrides>,
+    pub ai_enabled: Option<bool>,
 }
 
 pub async fn create(pool: &PgPool, new: &NewWatch) -> sqlx::Result<Watch> {
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO watches (id, name, url, interval_secs, enabled, \
-             include_selectors, exclude_selectors, ignore_selectors, severity_overrides) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+             include_selectors, exclude_selectors, ignore_selectors, severity_overrides, \
+             ai_enabled) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(id)
     .bind(&new.name)
@@ -83,6 +87,7 @@ pub async fn create(pool: &PgPool, new: &NewWatch) -> sqlx::Result<Watch> {
     .bind(&new.exclude_selectors)
     .bind(&new.ignore_selectors)
     .bind(Json(&new.severity_overrides))
+    .bind(new.ai_enabled)
     .execute(pool)
     .await?;
     get(pool, id).await?.ok_or(sqlx::Error::RowNotFound)
@@ -127,6 +132,7 @@ pub async fn update(pool: &PgPool, id: Uuid, patch: &WatchPatch) -> sqlx::Result
              exclude_selectors = COALESCE($7, exclude_selectors), \
              ignore_selectors = COALESCE($8, ignore_selectors), \
              severity_overrides = COALESCE($9, severity_overrides), \
+             ai_enabled = COALESCE($10, ai_enabled), \
              next_check_at = CASE \
                  WHEN $4::int IS NOT NULL AND $4::int <> interval_secs \
                  THEN COALESCE(last_checked_at, now()) + make_interval(secs => $4::int) \
@@ -144,6 +150,7 @@ pub async fn update(pool: &PgPool, id: Uuid, patch: &WatchPatch) -> sqlx::Result
     .bind(&patch.exclude_selectors)
     .bind(&patch.ignore_selectors)
     .bind(patch.severity_overrides.as_ref().map(Json))
+    .bind(patch.ai_enabled)
     .execute(pool)
     .await?;
     if updated.rows_affected() == 0 {

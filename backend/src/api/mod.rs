@@ -1,5 +1,6 @@
 //! HTTP API: health endpoints plus everything under `/api/v1`.
 
+pub mod ai;
 pub mod changes;
 pub mod channels;
 pub mod error;
@@ -31,6 +32,7 @@ pub struct AppState {
     pub max_page_size: u32,
     pub previewer: preview::Previewer,
     pub alerting: Alerting,
+    pub ai: ai::AiInfo,
 }
 
 pub fn router(state: AppState, cors_origins: Vec<axum::http::HeaderValue>) -> Router {
@@ -64,6 +66,8 @@ pub fn router(state: AppState, cors_origins: Vec<axum::http::HeaderValue>) -> Ro
             "/changes/{id}/review",
             post(changes::review).delete(changes::unreview),
         )
+        .route("/changes/{id}/analyse", post(ai::analyse))
+        .route("/ai/status", get(ai::status))
         .route("/rules", get(rules::list))
         .route("/filters/preview", post(preview::preview))
         .fallback(not_found)

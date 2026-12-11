@@ -87,7 +87,8 @@ pub async fn claim_due(pool: &PgPool, batch: i64, lease_secs: i64) -> sqlx::Resu
              RETURNING d.id, d.attempts, d.change_id, d.channel_id, d.created_at) \
          SELECT cl.id, cl.attempts, c.id AS change_id, c.watch_id, \
              w.name AS watch_name, w.url AS watch_url, c.created_at AS detected_at, \
-             c.severity, c.diff, c.signals, c.ai_summary, c.ai_verdict, \
+             c.severity, c.diff, c.signals, \
+             NULL::text AS ai_summary, NULL::text AS ai_verdict, \
              ch.id AS channel_id, ch.kind AS channel_kind, ch.enabled AS channel_enabled, \
              ch.config AS channel_config, ch.secret_ciphertext \
          FROM claimed cl \

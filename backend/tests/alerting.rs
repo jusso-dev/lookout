@@ -608,6 +608,7 @@ fn app(pool: PgPool, ssrf: SsrfPolicy) -> Router {
             max_page_size: 200,
             previewer: Previewer::new(fetcher(), AnalysisConfig::default()),
             alerting: alerting(ssrf),
+            ai: Default::default(),
         },
         Vec::new(),
     )
@@ -789,6 +790,7 @@ async fn secret_endpoints_need_the_key() {
                 default_user_agent(),
             )
             .unwrap(),
+            ai: Default::default(),
         },
         Vec::new(),
     );

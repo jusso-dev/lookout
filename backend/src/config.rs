@@ -121,6 +121,7 @@ pub struct Config {
     /// features that need it report that it is missing.
     pub secret_keys: Option<Keyring>,
     pub alerts: AlertConfig,
+    pub ai: AiConfig,
 }
 
 /// Limits and settings for filtering pages and evaluating signals.
@@ -128,6 +129,68 @@ pub struct Config {
 pub struct AnalysisConfig {
     pub html: HtmlLimits,
     pub signals: signals::Config,
+    /// Queue AI analysis for new changes on watches with `ai_enabled`.
+    /// Set when an AI provider is configured.
+    pub queue_ai: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AiProvider {
+    #[default]
+    None,
+    OpenAiCompatible,
+    /// Canned answers, no network. For tests and demos only.
+    Mock,
+}
+
+impl AiProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AiProvider::None => "none",
+            AiProvider::OpenAiCompatible => "openai-compatible",
+            AiProvider::Mock => "mock",
+        }
+    }
+}
+
+/// Optional AI change analysis (Epic 5). Off unless `LOOKOUT_AI_PROVIDER`
+/// names a provider. The key is a [`Secret`]: never logged or serialised.
+#[derive(Debug, Clone)]
+pub struct AiConfig {
+    pub provider: AiProvider,
+    /// For example `https://api.openai.com/v1` or `http://ollama:11434/v1`.
+    pub base_url: Option<url::Url>,
+    pub model: String,
+    pub api_key: Option<Secret>,
+    /// Per request.
+    pub timeout: Duration,
+    /// Characters of redacted input sent per call.
+    pub max_input_chars: usize,
+    /// Provider calls per UTC day, across the instance.
+    pub daily_call_budget: u32,
+    /// Let the base URL's host resolve to a private address (local models).
+    pub allow_private_base_url: bool,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            provider: AiProvider::None,
+            base_url: None,
+            model: String::new(),
+            api_key: None,
+            timeout: Duration::from_secs(30),
+            max_input_chars: 12_000,
+            daily_call_budget: 200,
+            allow_private_base_url: false,
+        }
+    }
+}
+
+impl AiConfig {
+    pub fn enabled(&self) -> bool {
+        self.provider != AiProvider::None
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -179,7 +242,7 @@ impl Config {
     pub fn load(env: &impl Env) -> Result<Self, ConfigError> {
         let r = Reader(env);
         let defaults = AnalysisConfig::default();
-        let config = Config {
+        let mut config = Config {
             env: r.parse_with("LOOKOUT_ENV", Environment::Development, |v| match v {
                 "development" | "dev" => Ok(Environment::Development),
                 "production" | "prod" => Ok(Environment::Production),
@@ -248,6 +311,7 @@ impl Config {
                     )?,
                     ..defaults.signals.clone()
                 },
+                queue_ai: false,
             },
             secret_keys: secret_keys(&r)?,
             alerts: AlertConfig {
@@ -260,7 +324,9 @@ impl Config {
                 max_attempts: r.bounded("LOOKOUT_ALERT_MAX_ATTEMPTS", 6, 1, 20)?,
                 timeout: secs(r.bounded("LOOKOUT_ALERT_TIMEOUT_SECS", 10, 1, 60)?),
             },
+            ai: ai_config(&r)?,
         };
+        config.analysis.queue_ai = config.ai.enabled();
         let config = match r.raw("LOOKOUT_PHRASES_FILE") {
             None => config,
             Some(path) => {
@@ -269,7 +335,6 @@ impl Config {
                         var: "LOOKOUT_PHRASES_FILE".into(),
                         message: format!("could not read {path}: {e}"),
                     })?;
-                let mut config = config;
                 config.analysis.signals = config.analysis.signals.with_extra_phrases(&text);
                 config
             }
@@ -377,6 +442,68 @@ fn secret_keys<E: Env>(r: &Reader<'_, E>) -> Result<Option<Keyring>, ConfigError
         }),
         (None, None) => Ok(None),
     }
+}
+
+/// `LOOKOUT_AI_*`. An unknown provider logs a warning and leaves AI off; a
+/// real provider needs a base URL and a model.
+fn ai_config<E: Env>(r: &Reader<'_, E>) -> Result<AiConfig, ConfigError> {
+    let defaults = AiConfig::default();
+    let provider = match r.raw("LOOKOUT_AI_PROVIDER").as_deref().map(str::trim) {
+        None | Some("none") => AiProvider::None,
+        Some("openai-compatible") => AiProvider::OpenAiCompatible,
+        Some("mock") => AiProvider::Mock,
+        Some(other) => {
+            tracing::warn!(
+                provider = other,
+                "unknown LOOKOUT_AI_PROVIDER; AI analysis is off (expected none or openai-compatible)"
+            );
+            AiProvider::None
+        }
+    };
+    let base_url = r.parse_with("LOOKOUT_AI_BASE_URL", None, |v| {
+        let url = url::Url::parse(v).map_err(|e| e.to_string())?;
+        if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+            return Err("must be an http or https URL".into());
+        }
+        if !url.username().is_empty() || url.password().is_some() || url.query().is_some() {
+            return Err("must not contain credentials or a query; use LOOKOUT_AI_API_KEY".into());
+        }
+        Ok(Some(url))
+    })?;
+    let model = r.raw("LOOKOUT_AI_MODEL").map(|m| m.trim().to_owned());
+    let config = AiConfig {
+        provider,
+        base_url,
+        model: model.clone().unwrap_or_default(),
+        api_key: r.optional_secret("LOOKOUT_AI_API_KEY")?,
+        timeout: secs(r.bounded("LOOKOUT_AI_TIMEOUT_SECS", 30, 1, 300)?),
+        max_input_chars: r.bounded(
+            "LOOKOUT_AI_MAX_INPUT_CHARS",
+            defaults.max_input_chars,
+            1000,
+            200_000,
+        )?,
+        daily_call_budget: r.bounded(
+            "LOOKOUT_AI_DAILY_CALL_BUDGET",
+            defaults.daily_call_budget,
+            0,
+            1_000_000,
+        )?,
+        allow_private_base_url: r.parse("LOOKOUT_AI_ALLOW_PRIVATE_BASE_URL", false)?,
+    };
+    if config.provider == AiProvider::OpenAiCompatible {
+        for (var, missing) in [
+            ("LOOKOUT_AI_BASE_URL", config.base_url.is_none()),
+            ("LOOKOUT_AI_MODEL", model.is_none()),
+        ] {
+            if missing {
+                return Err(ConfigError::Missing {
+                    var: format!("{var} (LOOKOUT_AI_PROVIDER is set)"),
+                });
+            }
+        }
+    }
+    Ok(config)
 }
 
 fn parse_public_url(value: &str) -> Result<url::Url, String> {
@@ -581,6 +708,9 @@ mod tests {
             ("LOOKOUT_HTML_MAX_DEPTH", "1"),
             ("LOOKOUT_ALERT_MAX_ATTEMPTS", "0"),
             ("LOOKOUT_PUBLIC_URL", "mailto:a@b"),
+            ("LOOKOUT_AI_TIMEOUT_SECS", "0"),
+            ("LOOKOUT_AI_DAILY_CALL_BUDGET", "-1"),
+            ("LOOKOUT_AI_ALLOW_PRIVATE_BASE_URL", "sometimes"),
         ] {
             let err = Config::load(&env(&[DB, (var, value)])).unwrap_err();
             assert!(
@@ -749,6 +879,60 @@ mod tests {
         for bad in ["ftp://x", "https://x/?a=b", "nope"] {
             assert!(Config::load(&env(&[DB, ("LOOKOUT_PUBLIC_URL", bad)])).is_err());
         }
+    }
+
+    #[test]
+    fn ai_is_off_by_default_and_unknown_provider_falls_back() {
+        let c = Config::load(&env(&[DB])).unwrap();
+        assert_eq!(c.ai.provider, AiProvider::None);
+        assert!(!c.analysis.queue_ai);
+        assert_eq!(c.ai.daily_call_budget, 200);
+        assert_eq!(c.ai.max_input_chars, 12_000);
+        assert_eq!(c.ai.timeout, Duration::from_secs(30));
+
+        let (logs, c) = crate::logging::capture(|| {
+            Config::load(&env(&[DB, ("LOOKOUT_AI_PROVIDER", "skynet")])).unwrap()
+        });
+        assert_eq!(c.ai.provider, AiProvider::None);
+        assert!(logs.contains("unknown LOOKOUT_AI_PROVIDER"), "{logs}");
+    }
+
+    #[test]
+    fn ai_provider_needs_url_and_model_and_hides_the_key() {
+        let provider = ("LOOKOUT_AI_PROVIDER", "openai-compatible");
+        let url = ("LOOKOUT_AI_BASE_URL", "https://api.example.com/v1");
+        let model = ("LOOKOUT_AI_MODEL", "small-model");
+        for partial in [[DB, provider, model], [DB, provider, url]] {
+            assert!(matches!(
+                Config::load(&env(&partial)).unwrap_err(),
+                ConfigError::Missing { .. }
+            ));
+        }
+        for bad in ["ftp://x", "https://user:pw@x/v1", "https://x/v1?key=abc"] {
+            let err = Config::load(&env(&[DB, provider, model, ("LOOKOUT_AI_BASE_URL", bad)]))
+                .unwrap_err();
+            assert!(err.to_string().starts_with("LOOKOUT_AI_BASE_URL"), "{err}");
+            assert!(!err.to_string().contains("abc"), "{err}");
+        }
+
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(file, "sk-test-file-key-0123456789").unwrap();
+        let c = Config::load(&env(&[
+            DB,
+            provider,
+            url,
+            model,
+            ("LOOKOUT_AI_API_KEY_FILE", file.path().to_str().unwrap()),
+            ("LOOKOUT_AI_DAILY_CALL_BUDGET", "10"),
+        ]))
+        .unwrap();
+        assert!(c.ai.enabled() && c.analysis.queue_ai);
+        assert_eq!(c.ai.daily_call_budget, 10);
+        assert_eq!(
+            c.ai.api_key.as_ref().unwrap().expose(),
+            "sk-test-file-key-0123456789"
+        );
+        assert!(!format!("{c:?}").contains("sk-test-file-key"));
     }
 
     #[test]

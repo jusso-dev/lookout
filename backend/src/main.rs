@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use lookout::alert::Alerting;
 use lookout::alert::dispatch::Dispatcher;
 use lookout::config::{self, Config, ProcessEnv};
-use lookout::{api, db, fetch, healthcheck, logging, worker};
+use lookout::{ai, api, db, fetch, healthcheck, logging, worker};
 
 #[derive(Parser)]
 #[command(
@@ -112,6 +112,7 @@ async fn serve(config: Config) -> Result<(), BoxError> {
         max_page_size: config.api_max_page_size,
         previewer: api::preview::Previewer::new(preview_fetcher, config.analysis.clone()),
         alerting: Alerting::from_config(&config)?,
+        ai: api::ai::AiInfo::from_config(&config.ai),
     };
     let app = api::router(state, config.cors_origins.clone());
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
@@ -135,6 +136,19 @@ async fn run_worker(config: Config) -> Result<(), BoxError> {
     let wait = |mut rx: tokio::sync::watch::Receiver<()>| async move {
         let _ = rx.changed().await;
     };
+    let runner = if config.ai.enabled() {
+        let analyser = ai::from_config(&config.ai, &config.fetch.user_agent)?;
+        Some(ai::runner::Runner::new(
+            pool.clone(),
+            analyser,
+            config.ai.clone(),
+            config.worker.tick,
+        ))
+    } else {
+        // Nothing would ever pick these up.
+        db::ai::cancel_pending(&pool, false).await?;
+        None
+    };
     let checks = worker::Worker::new(
         pool,
         fetcher,
@@ -142,12 +156,22 @@ async fn run_worker(config: Config) -> Result<(), BoxError> {
         config.analysis.clone(),
     )
     .run(wait(stopped.clone()));
+    // AI runs on its own task so a slow provider (or a large diff being
+    // redacted) never delays checks or alerts, and a panic there stays there.
+    let analysis = runner.map(|r| tokio::spawn(r.run(wait(stopped.clone()))));
+    let analysis = async move {
+        if let Some(task) = analysis
+            && let Err(e) = task.await
+        {
+            tracing::error!(error = %e, "AI analysis task failed");
+        }
+    };
     let alerts = dispatcher.run(wait(stopped));
     let signal = async move {
         shutdown_signal().await;
         let _ = stop.send(());
     };
-    tokio::join!(checks, alerts, signal);
+    tokio::join!(checks, alerts, analysis, signal);
     Ok(())
 }
 

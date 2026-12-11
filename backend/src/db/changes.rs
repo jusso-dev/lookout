@@ -22,6 +22,8 @@ pub struct ChangeSummary {
     pub added_lines: i32,
     pub removed_lines: i32,
     pub reviewed_at: Option<DateTime<Utc>>,
+    pub ai_status: Option<String>,
+    pub ai_verdict: Option<String>,
 }
 
 /// Full change, including the diff. Still no snapshot bodies.
@@ -41,8 +43,21 @@ pub struct ChangeDetail {
     pub removed_lines: i32,
     pub signals: Json<Vec<Signal>>,
     pub severity: String,
+    /// Advisory AI fields (Epic 5); all null when AI is off for the watch.
+    /// `ai_status`: `pending`, `done`, `failed` or `budget_exhausted`.
+    pub ai_status: Option<String>,
     pub ai_summary: Option<String>,
+    /// `likely_defacement`, `benign_churn` or `uncertain`.
     pub ai_verdict: Option<String>,
+    pub ai_confidence: Option<f32>,
+    pub ai_reasons: Option<Json<Vec<String>>>,
+    pub ai_model: Option<String>,
+    pub ai_prompt_version: Option<String>,
+    pub ai_latency_ms: Option<i32>,
+    pub ai_tokens_in: Option<i32>,
+    pub ai_tokens_out: Option<i32>,
+    pub ai_error: Option<String>,
+    pub ai_analysed_at: Option<DateTime<Utc>>,
     pub reviewed_at: Option<DateTime<Utc>>,
     /// Older change on the same watch.
     pub prev_id: Option<Uuid>,
@@ -61,14 +76,19 @@ pub struct NewChange<'a> {
     pub removed_lines: i32,
     pub signals: &'a [Signal],
     pub severity: &'a str,
+    /// Queue AI analysis if the watch has it on. Never affects severity.
+    pub queue_ai: bool,
 }
 
 pub async fn insert(db: impl PgExecutor<'_>, c: &NewChange<'_>) -> sqlx::Result<Uuid> {
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO changes (id, watch_id, from_snapshot_id, to_snapshot_id, created_at, \
-             diff, added_lines, removed_lines, signals, severity) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+             diff, added_lines, removed_lines, signals, severity, ai_status, ai_next_attempt_at) \
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, \
+             CASE WHEN $11 AND w.ai_enabled THEN 'pending' END, \
+             CASE WHEN $11 AND w.ai_enabled THEN now() END \
+         FROM watches w WHERE w.id = $2",
     )
     .bind(id)
     .bind(c.watch_id)
@@ -80,6 +100,7 @@ pub async fn insert(db: impl PgExecutor<'_>, c: &NewChange<'_>) -> sqlx::Result<
     .bind(c.removed_lines)
     .bind(Json(c.signals))
     .bind(c.severity)
+    .bind(c.queue_ai)
     .execute(db)
     .await?;
     Ok(id)
@@ -101,7 +122,7 @@ pub async fn list(
     let rows: Vec<ChangeSummary> = sqlx::query_as(
         "SELECT c.id, c.watch_id, w.name AS watch_name, w.url AS watch_url, c.created_at, \
              c.severity, jsonb_array_length(c.signals) AS signal_count, \
-             c.added_lines, c.removed_lines, c.reviewed_at \
+             c.added_lines, c.removed_lines, c.reviewed_at, c.ai_status, c.ai_verdict \
          FROM changes c JOIN watches w ON w.id = c.watch_id \
          WHERE ($1::uuid IS NULL OR c.watch_id = $1) \
            AND ($2::bool IS NULL OR (c.reviewed_at IS NOT NULL) = $2) \
@@ -128,7 +149,9 @@ pub async fn get(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<ChangeDetail>> 
              c.from_snapshot_id, c.to_snapshot_id, \
              fs.fetched_at AS from_fetched_at, ts.fetched_at AS to_fetched_at, \
              c.diff, c.added_lines, c.removed_lines, c.signals, c.severity, \
-             c.ai_summary, c.ai_verdict, c.reviewed_at, \
+             c.ai_status, c.ai_summary, c.ai_verdict, c.ai_confidence, c.ai_reasons, \
+             c.ai_model, c.ai_prompt_version, c.ai_latency_ms, c.ai_tokens_in, \
+             c.ai_tokens_out, c.ai_error, c.ai_analysed_at, c.reviewed_at, \
              (SELECT p.id FROM changes p \
                 WHERE p.watch_id = c.watch_id AND (p.created_at, p.id) < (c.created_at, c.id) \
                 ORDER BY p.created_at DESC, p.id DESC LIMIT 1) AS prev_id, \

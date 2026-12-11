@@ -47,6 +47,8 @@ pub struct WatchBody {
     ignore_selectors: Option<Value>,
     #[serde(default, deserialize_with = "present")]
     severity_overrides: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    ai_enabled: Option<Value>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
@@ -123,6 +125,7 @@ pub async fn create(
         &body.severity_overrides,
         validate_overrides,
     );
+    let ai_enabled = optional(&mut errors, "ai_enabled", &body.ai_enabled, validate_bool);
     errors.into_result()?;
 
     let new = NewWatch {
@@ -134,6 +137,7 @@ pub async fn create(
         exclude_selectors: exclude.unwrap_or_default(),
         ignore_selectors: ignore.unwrap_or_default(),
         severity_overrides: overrides.unwrap_or_default(),
+        ai_enabled: ai_enabled.unwrap_or(false),
     };
     let watch = watches::create(&state.pool, &new).await?;
     let location = format!("/api/v1/watches/{}", watch.id);
@@ -194,6 +198,7 @@ pub async fn update(
             &body.severity_overrides,
             validate_overrides,
         ),
+        ai_enabled: optional(&mut errors, "ai_enabled", &body.ai_enabled, validate_bool),
     };
     errors.into_result()?;
     watches::update(&state.pool, id, &patch)
