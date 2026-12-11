@@ -114,10 +114,19 @@ impl Step {
     }
 }
 
+/// A request the server received (for webhook receiver tests).
+#[derive(Clone, Debug)]
+pub struct Received {
+    pub method: String,
+    pub headers: axum::http::HeaderMap,
+    pub body: Bytes,
+}
+
 #[derive(Default)]
 struct Scripts {
     steps: HashMap<String, Vec<Step>>,
     hits: HashMap<String, usize>,
+    received: HashMap<String, Vec<Received>>,
 }
 
 #[derive(Clone)]
@@ -151,6 +160,18 @@ impl FixtureServer {
         let mut s = self.scripts.lock().unwrap();
         s.steps.insert(path.to_owned(), steps.into_iter().collect());
         s.hits.insert(path.to_owned(), 0);
+        s.received.remove(path);
+    }
+
+    /// Requests received for `path` since it was last scripted, oldest first.
+    pub fn received(&self, path: &str) -> Vec<Received> {
+        self.scripts
+            .lock()
+            .unwrap()
+            .received
+            .get(path)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Requests received for `path` since it was last scripted.
@@ -167,11 +188,20 @@ impl FixtureServer {
 
 async fn serve(State(scripts): State<Arc<Mutex<Scripts>>>, request: Request) -> Response {
     let path = request.uri().path().to_owned();
+    let (parts, body) = request.into_parts();
+    let body = axum::body::to_bytes(body, 1024 * 1024)
+        .await
+        .unwrap_or_default();
     let step = {
         let mut s = scripts.lock().unwrap();
         let n = s.hits.entry(path.clone()).or_default();
         let index = *n;
         *n += 1;
+        s.received.entry(path.clone()).or_default().push(Received {
+            method: parts.method.to_string(),
+            headers: parts.headers,
+            body,
+        });
         s.steps
             .get(&path)
             .and_then(|steps| steps.get(index).or(steps.last()))

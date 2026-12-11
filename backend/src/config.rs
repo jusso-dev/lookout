@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use axum::http::HeaderValue;
 
+use crate::crypto::{Keyring, SecretKey};
 use crate::net::ssrf::{AllowEntry, SsrfPolicy};
 
 /// Passwords that ship in examples and must never reach production.
@@ -43,6 +44,12 @@ pub enum ConfigError {
          or via DATABASE_URL_FILE) and restart"
     )]
     DefaultCredentials { var: String },
+    #[error(
+        "refusing to start: LOOKOUT_SECRET_KEY is {problem} while LOOKOUT_ENV=production. \
+         It encrypts alert channel secrets; generate one with `openssl rand -base64 32`, \
+         set LOOKOUT_SECRET_KEY (or LOOKOUT_SECRET_KEY_FILE) and restart"
+    )]
+    SecretKey { problem: &'static str },
 }
 
 /// Source of raw environment values. Lets tests use a map instead of the
@@ -107,6 +114,33 @@ pub struct Config {
     pub worker: WorkerConfig,
     pub fetch: FetchConfig,
     pub ssrf: SsrfPolicy,
+    /// Encrypts channel secrets. Optional outside production; alerting
+    /// features that need it report that it is missing.
+    pub secret_keys: Option<Keyring>,
+    pub alerts: AlertConfig,
+}
+
+#[derive(Debug, Clone)]
+pub struct AlertConfig {
+    /// Base URL of the UI, for links in alerts.
+    pub public_url: url::Url,
+    /// How often the dispatcher looks for due deliveries.
+    pub tick: Duration,
+    /// Total attempts per delivery, including the first.
+    pub max_attempts: u32,
+    /// Per webhook request.
+    pub timeout: Duration,
+}
+
+impl Default for AlertConfig {
+    fn default() -> Self {
+        Self {
+            public_url: url::Url::parse("http://localhost:8080/").expect("valid"),
+            tick: Duration::from_secs(5),
+            max_attempts: 6,
+            timeout: Duration::from_secs(10),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -167,12 +201,24 @@ impl Config {
                 allow: r.parse_with("LOOKOUT_SSRF_ALLOW", Vec::new(), parse_allow_list)?,
                 allow_private: r.parse("LOOKOUT_SSRF_ALLOW_PRIVATE", false)?,
             },
+            secret_keys: secret_keys(&r)?,
+            alerts: AlertConfig {
+                public_url: r.parse_with(
+                    "LOOKOUT_PUBLIC_URL",
+                    AlertConfig::default().public_url,
+                    parse_public_url,
+                )?,
+                tick: secs(r.bounded("LOOKOUT_ALERT_TICK_SECS", 5, 1, 3600)?),
+                max_attempts: r.bounded("LOOKOUT_ALERT_MAX_ATTEMPTS", 6, 1, 20)?,
+                timeout: secs(r.bounded("LOOKOUT_ALERT_TIMEOUT_SECS", 10, 1, 60)?),
+            },
         };
         config.check_production()?;
         Ok(config)
     }
 
-    /// Refuse example credentials when running in production.
+    /// Refuse example credentials and a missing or placeholder secret key
+    /// when running in production.
     fn check_production(&self) -> Result<(), ConfigError> {
         if self.env != Environment::Production {
             return Ok(());
@@ -180,11 +226,17 @@ impl Config {
         let password = url::Url::parse(self.database_url.expose())
             .ok()
             .and_then(|u| u.password().map(str::to_owned));
-        match password {
-            Some(p) if is_default_password(&p) => Err(ConfigError::DefaultCredentials {
+        if password.is_some_and(|p| is_default_password(&p)) {
+            return Err(ConfigError::DefaultCredentials {
                 var: "DATABASE_URL".into(),
+            });
+        }
+        match &self.secret_keys {
+            None => Err(ConfigError::SecretKey { problem: "not set" }),
+            Some(keys) if keys.current.is_placeholder() => Err(ConfigError::SecretKey {
+                problem: "a placeholder value",
             }),
-            _ => Ok(()),
+            Some(_) => Ok(()),
         }
     }
 }
@@ -240,6 +292,45 @@ fn parse_origins(value: &str) -> Result<Vec<HeaderValue>, String> {
             HeaderValue::from_str(origin).map_err(|e| format!("{origin:?}: {e}"))
         })
         .collect()
+}
+
+/// `LOOKOUT_SECRET_KEY` (required in production) and, during a rotation,
+/// `LOOKOUT_SECRET_KEY_PREVIOUS`. Both accept `_FILE`.
+fn secret_keys<E: Env>(r: &Reader<'_, E>) -> Result<Option<Keyring>, ConfigError> {
+    let key = |var: &str| -> Result<Option<SecretKey>, ConfigError> {
+        r.optional_secret(var)?
+            .map(|s| {
+                SecretKey::from_base64(s.expose()).map_err(|message| ConfigError::Invalid {
+                    var: var.into(),
+                    message,
+                })
+            })
+            .transpose()
+    };
+    let current = key("LOOKOUT_SECRET_KEY")?;
+    let previous = key("LOOKOUT_SECRET_KEY_PREVIOUS")?;
+    match (current, previous) {
+        (Some(current), previous) => Ok(Some(Keyring { current, previous })),
+        (None, Some(_)) => Err(ConfigError::Missing {
+            var: "LOOKOUT_SECRET_KEY (LOOKOUT_SECRET_KEY_PREVIOUS is set)".into(),
+        }),
+        (None, None) => Ok(None),
+    }
+}
+
+fn parse_public_url(value: &str) -> Result<url::Url, String> {
+    let mut url = url::Url::parse(value).map_err(|e| e.to_string())?;
+    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+        return Err("must be an http or https URL".into());
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("must not have a query or fragment".into());
+    }
+    // A trailing slash makes `Url::join` keep any path prefix.
+    if !url.path().ends_with('/') {
+        url.set_path(&format!("{}/", url.path()));
+    }
+    Ok(url)
 }
 
 fn parse_allow_list(value: &str) -> Result<Vec<AllowEntry>, String> {
@@ -300,6 +391,12 @@ impl<E: Env> Reader<'_, E> {
 
     /// A required secret, from `<var>_FILE` if set, else `<var>`.
     fn secret(&self, var: &str) -> Result<Secret, ConfigError> {
+        self.optional_secret(var)?
+            .ok_or_else(|| ConfigError::Missing { var: var.into() })
+    }
+
+    /// An optional secret, from `<var>_FILE` if set, else `<var>`.
+    fn optional_secret(&self, var: &str) -> Result<Option<Secret>, ConfigError> {
         let file_var = format!("{var}_FILE");
         if let Some(path) = self.raw(&file_var) {
             if self.raw(var).is_some() {
@@ -321,11 +418,9 @@ impl<E: Env> Reader<'_, E> {
                     message: "file is empty".into(),
                 });
             }
-            return Ok(Secret::new(value));
+            return Ok(Some(Secret::new(value)));
         }
-        self.raw(var)
-            .map(Secret::new)
-            .ok_or_else(|| ConfigError::Missing { var: var.into() })
+        Ok(self.raw(var).map(Secret::new))
     }
 }
 
@@ -343,6 +438,10 @@ mod tests {
     }
 
     const DB: (&str, &str) = ("DATABASE_URL", "postgres://app:Str0ng-unique-pw@db/lookout");
+    const KEY: (&str, &str) = (
+        "LOOKOUT_SECRET_KEY",
+        "CoepXDjsk1Yd5V7jEX6Cn59+MiwYinZMRO3LfuQz4Lc=",
+    );
 
     #[test]
     fn defaults_apply() {
@@ -381,6 +480,8 @@ mod tests {
             ("LOOKOUT_SSRF_ALLOW", "10.0.0.0/99"),
             ("LOOKOUT_CORS_ORIGIN", "https://ui.example/path"),
             ("LOOKOUT_ENV", "staging"),
+            ("LOOKOUT_ALERT_MAX_ATTEMPTS", "0"),
+            ("LOOKOUT_PUBLIC_URL", "mailto:a@b"),
         ] {
             let err = Config::load(&env(&[DB, (var, value)])).unwrap_err();
             assert!(
@@ -479,7 +580,76 @@ mod tests {
             // Same URL is fine outside production.
             Config::load(&env(&[("DATABASE_URL", url)])).unwrap();
         }
-        Config::load(&env(&[("LOOKOUT_ENV", "production"), DB])).unwrap();
+        Config::load(&env(&[("LOOKOUT_ENV", "production"), DB, KEY])).unwrap();
+    }
+
+    #[test]
+    fn production_requires_a_real_secret_key() {
+        let prod = ("LOOKOUT_ENV", "production");
+        let err = Config::load(&env(&[prod, DB])).unwrap_err();
+        assert_eq!(err, ConfigError::SecretKey { problem: "not set" });
+        assert!(err.to_string().contains("openssl rand -base64 32"), "{err}");
+
+        let zeros = (
+            "LOOKOUT_SECRET_KEY",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        let err = Config::load(&env(&[prod, DB, zeros])).unwrap_err();
+        assert!(matches!(err, ConfigError::SecretKey { .. }), "{err}");
+
+        // Outside production the key is optional and placeholders are allowed.
+        assert!(Config::load(&env(&[DB])).unwrap().secret_keys.is_none());
+        Config::load(&env(&[DB, zeros])).unwrap();
+    }
+
+    #[test]
+    fn secret_key_parsing_and_rotation() {
+        let c = Config::load(&env(&[DB, KEY])).unwrap();
+        assert!(c.secret_keys.unwrap().previous.is_none());
+
+        let err = Config::load(&env(&[DB, ("LOOKOUT_SECRET_KEY", "changeme")])).unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::Invalid { var, .. } if var == "LOOKOUT_SECRET_KEY"),
+            "{err}"
+        );
+        assert!(!err.to_string().contains("changeme"), "{err}");
+
+        let previous = (
+            "LOOKOUT_SECRET_KEY_PREVIOUS",
+            "UyoERo6DyV4P2wJ/z+EfJEnLh9PEPYbIHiBOddeXqx8=",
+        );
+        let c = Config::load(&env(&[DB, KEY, previous])).unwrap();
+        assert!(c.secret_keys.unwrap().previous.is_some());
+        assert!(matches!(
+            Config::load(&env(&[DB, previous])).unwrap_err(),
+            ConfigError::Missing { .. }
+        ));
+
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(file, "{}", KEY.1).unwrap();
+        let c = Config::load(&env(&[
+            DB,
+            ("LOOKOUT_SECRET_KEY_FILE", file.path().to_str().unwrap()),
+        ]))
+        .unwrap();
+        assert!(c.secret_keys.is_some());
+        assert!(!format!("{c:?}").contains(KEY.1));
+    }
+
+    #[test]
+    fn public_url_gets_a_trailing_slash() {
+        let c = Config::load(&env(&[DB])).unwrap();
+        assert_eq!(c.alerts.public_url.as_str(), "http://localhost:8080/");
+        assert_eq!(c.alerts.max_attempts, 6);
+        let c = Config::load(&env(&[
+            DB,
+            ("LOOKOUT_PUBLIC_URL", "https://ops.example/lookout"),
+        ]))
+        .unwrap();
+        assert_eq!(c.alerts.public_url.as_str(), "https://ops.example/lookout/");
+        for bad in ["ftp://x", "https://x/?a=b", "nope"] {
+            assert!(Config::load(&env(&[DB, ("LOOKOUT_PUBLIC_URL", bad)])).is_err());
+        }
     }
 
     #[test]

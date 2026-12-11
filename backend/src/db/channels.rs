@@ -1,0 +1,250 @@
+//! Alert channels and their watch mappings.
+
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use serde_json::Value;
+use sqlx::types::Json;
+use sqlx::{FromRow, PgPool};
+use uuid::Uuid;
+
+use crate::crypto::Keyring;
+
+/// Columns returned to API clients. The secret is reduced to `secret_set`.
+const COLUMNS: &str = "id, kind, name, config, min_severity, enabled, \
+    secret_ciphertext IS NOT NULL AS secret_set, created_at, updated_at";
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Channel {
+    pub id: Uuid,
+    pub kind: String,
+    pub name: String,
+    pub config: Json<Value>,
+    pub min_severity: String,
+    pub enabled: bool,
+    pub secret_set: bool,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Validated fields for a new channel. The secret is already encrypted.
+#[derive(Debug, Clone)]
+pub struct NewChannel {
+    pub id: Uuid,
+    pub kind: String,
+    pub name: String,
+    pub config: Value,
+    pub secret_ciphertext: Option<Vec<u8>>,
+    pub min_severity: String,
+    pub enabled: bool,
+}
+
+/// Validated partial update; `None` leaves a field as it is.
+#[derive(Debug, Clone, Default)]
+pub struct ChannelPatch {
+    pub name: Option<String>,
+    pub config: Option<Value>,
+    pub secret_ciphertext: Option<Vec<u8>>,
+    pub min_severity: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+pub async fn create(pool: &PgPool, new: &NewChannel) -> sqlx::Result<Channel> {
+    sqlx::query(
+        "INSERT INTO alert_channels (id, kind, name, config, secret_ciphertext, min_severity, enabled) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(new.id)
+    .bind(&new.kind)
+    .bind(&new.name)
+    .bind(Json(&new.config))
+    .bind(&new.secret_ciphertext)
+    .bind(&new.min_severity)
+    .bind(new.enabled)
+    .execute(pool)
+    .await?;
+    get(pool, new.id).await?.ok_or(sqlx::Error::RowNotFound)
+}
+
+pub async fn get(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<Channel>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM alert_channels WHERE id = $1"
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn list(pool: &PgPool, limit: i64, offset: i64) -> sqlx::Result<(Vec<Channel>, i64)> {
+    let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM alert_channels \
+         ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2"
+    )))
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(pool)
+    .await?;
+    let total = sqlx::query_scalar("SELECT count(*) FROM alert_channels")
+        .fetch_one(pool)
+        .await?;
+    Ok((items, total))
+}
+
+pub async fn update(
+    pool: &PgPool,
+    id: Uuid,
+    patch: &ChannelPatch,
+) -> sqlx::Result<Option<Channel>> {
+    let updated = sqlx::query(
+        "UPDATE alert_channels SET \
+             name = COALESCE($2, name), \
+             config = COALESCE($3, config), \
+             secret_ciphertext = COALESCE($4, secret_ciphertext), \
+             min_severity = COALESCE($5, min_severity), \
+             enabled = COALESCE($6, enabled), \
+             updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&patch.name)
+    .bind(patch.config.as_ref().map(Json))
+    .bind(&patch.secret_ciphertext)
+    .bind(&patch.min_severity)
+    .bind(patch.enabled)
+    .execute(pool)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Ok(None);
+    }
+    get(pool, id).await
+}
+
+/// Delete a channel. Its mappings and any unsent deliveries go with it.
+pub async fn delete(pool: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+    let result = sqlx::query("DELETE FROM alert_channels WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// What sending needs: the kind, the non-secret config and the sealed secret.
+#[derive(Debug, Clone, FromRow)]
+pub struct Target {
+    pub id: Uuid,
+    pub kind: String,
+    pub config: Json<Value>,
+    pub secret_ciphertext: Option<Vec<u8>>,
+}
+
+pub async fn target(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<Target>> {
+    sqlx::query_as("SELECT id, kind, config, secret_ciphertext FROM alert_channels WHERE id = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// Channel ids mapped to a watch, or `None` if the watch does not exist.
+pub async fn for_watch(pool: &PgPool, watch_id: Uuid) -> sqlx::Result<Option<Vec<Uuid>>> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM watches WHERE id = $1)")
+        .bind(watch_id)
+        .fetch_one(pool)
+        .await?;
+    if !exists {
+        return Ok(None);
+    }
+    let ids = sqlx::query_scalar(
+        "SELECT channel_id FROM watch_channels WHERE watch_id = $1 ORDER BY channel_id",
+    )
+    .bind(watch_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(Some(ids))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SetMappingError {
+    WatchNotFound,
+    /// These ids are not channels.
+    UnknownChannels(Vec<Uuid>),
+}
+
+/// Replace the channels mapped to a watch, atomically.
+pub async fn set_for_watch(
+    pool: &PgPool,
+    watch_id: Uuid,
+    channel_ids: &[Uuid],
+) -> sqlx::Result<Result<Vec<Uuid>, SetMappingError>> {
+    let mut tx = pool.begin().await?;
+    // Lock the watch so concurrent replacements serialise.
+    let exists = sqlx::query("SELECT 1 FROM watches WHERE id = $1 FOR UPDATE")
+        .bind(watch_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .is_some();
+    if !exists {
+        return Ok(Err(SetMappingError::WatchNotFound));
+    }
+    let unknown: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT u.id FROM unnest($1::uuid[]) AS u(id) \
+         WHERE NOT EXISTS (SELECT 1 FROM alert_channels c WHERE c.id = u.id) ORDER BY u.id",
+    )
+    .bind(channel_ids)
+    .fetch_all(&mut *tx)
+    .await?;
+    if !unknown.is_empty() {
+        return Ok(Err(SetMappingError::UnknownChannels(unknown)));
+    }
+    sqlx::query("DELETE FROM watch_channels WHERE watch_id = $1")
+        .bind(watch_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO watch_channels (watch_id, channel_id) \
+         SELECT $1, u.id FROM unnest($2::uuid[]) AS u(id) ON CONFLICT DO NOTHING",
+    )
+    .bind(watch_id)
+    .bind(channel_ids)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let mut ids = channel_ids.to_vec();
+    ids.sort();
+    ids.dedup();
+    Ok(Ok(ids))
+}
+
+/// Re-encrypt every channel secret with the current key (after rotating
+/// `LOOKOUT_SECRET_KEY`). Returns how many secrets were rewritten. Fails
+/// without changing anything if any secret cannot be decrypted.
+pub async fn reencrypt_secrets(pool: &PgPool, keys: &Keyring) -> Result<u64, ReencryptError> {
+    let mut tx = pool.begin().await?;
+    let rows: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(
+        "SELECT id, secret_ciphertext FROM alert_channels \
+         WHERE secret_ciphertext IS NOT NULL FOR UPDATE",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for (id, sealed) in &rows {
+        let secret = keys
+            .open(sealed, id.as_bytes())
+            .map_err(|_| ReencryptError::Undecryptable(*id))?;
+        sqlx::query("UPDATE alert_channels SET secret_ciphertext = $2 WHERE id = $1")
+            .bind(id)
+            .bind(keys.seal(secret.expose(), id.as_bytes()))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(rows.len() as u64)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReencryptError {
+    #[error(
+        "the secret of channel {0} cannot be decrypted with LOOKOUT_SECRET_KEY or \
+         LOOKOUT_SECRET_KEY_PREVIOUS; nothing was changed"
+    )]
+    Undecryptable(Uuid),
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}

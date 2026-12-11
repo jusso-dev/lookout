@@ -1,8 +1,10 @@
 //! Lookout: watch websites and record when they change.
 
+pub mod alert;
 pub mod api;
 pub mod config;
 pub mod content;
+pub mod crypto;
 pub mod db;
 pub mod fetch;
 pub mod healthcheck;
