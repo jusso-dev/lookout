@@ -31,6 +31,9 @@ services:
           path: ./backend/Cargo.toml
 
   worker:
+    # Same image as api; a build section lets `--watch` rebuild it too.
+    build:
+      context: ./backend
     environment:
       LOOKOUT_LOG_FORMAT: text
       RUST_LOG: ${RUST_LOG:-info,lookout=debug}

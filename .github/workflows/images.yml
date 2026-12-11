@@ -335,38 +335,60 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" trivy
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
+      # Each platform is scanned separately: a multi-arch index otherwise
+      # resolves to the runner's own architecture only.
       - name: Scan (SARIF, all severities)
         env:
           TRIVY_USERNAME: ${{ github.actor }}
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_KIND: ${{ matrix.image }}
         run: |
           set -euo pipefail
-          ref=$(cat "$RUNNER_TEMP/published/${{ matrix.image }}")
-          trivy image --quiet --format sarif --output trivy.sarif "$ref"
+          ref=$(cat "$RUNNER_TEMP/published/$IMAGE_KIND")
+          for arch in amd64 arm64; do
+            trivy image --quiet --platform "linux/$arch" --format sarif \
+              --output "trivy-$arch.sarif" "$ref"
+          done
 
-      - name: Upload SARIF
-        if: ${{ !cancelled() && hashFiles('trivy.sarif') != '' }}
+      - name: Upload SARIF (amd64)
+        if: ${{ !cancelled() && hashFiles('trivy-amd64.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
-          sarif_file: trivy.sarif
-          category: trivy-${{ matrix.image }}
+          sarif_file: trivy-amd64.sarif
+          category: trivy-${{ matrix.image }}-amd64
+
+      - name: Upload SARIF (arm64)
+        if: ${{ !cancelled() && hashFiles('trivy-arm64.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: trivy-arm64.sarif
+          category: trivy-${{ matrix.image }}-arm64
 
       - name: Fail on fixable HIGH or CRITICAL
         env:
           TRIVY_USERNAME: ${{ github.actor }}
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_KIND: ${{ matrix.image }}
         run: |
-          set -euo pipefail
-          ref=$(cat "$RUNNER_TEMP/published/${{ matrix.image }}")
-          trivy image --quiet --ignore-unfixed --severity HIGH,CRITICAL \
-            --ignorefile .trivyignore --exit-code 1 --format table "$ref" | tee trivy.txt
-          {
-            echo "### Trivy: lookout-${{ matrix.image }}"
-            echo
-            echo '```'
-            cat trivy.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          set -uo pipefail
+          ref=$(cat "$RUNNER_TEMP/published/$IMAGE_KIND")
+          status=0
+          for arch in amd64 arm64; do
+            trivy image --quiet --platform "linux/$arch" --ignore-unfixed \
+              --severity HIGH,CRITICAL --ignorefile .trivyignore --exit-code 1 \
+              --format table --output "trivy-$arch.txt" "$ref" || status=1
+            {
+              echo "### Trivy: lookout-$IMAGE_KIND (linux/$arch), fixable HIGH and CRITICAL"
+              echo
+              echo '```'
+              cat "trivy-$arch.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+          if [ "$status" -ne 0 ]; then
+            echo "::error::lookout-$IMAGE_KIND has fixable HIGH or CRITICAL vulnerabilities (see the job summary)"
+          fi
+          exit "$status"
 
   # SBOM (#136), build provenance and keyless cosign signature (#137) for
   # the published manifest. Attestations are pushed to GHCR next to the
@@ -421,7 +443,7 @@ jobs:
           upload-release-assets: false
 
       - name: Attest SBOM
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ steps.ref.outputs.name }}
           subject-digest: ${{ steps.ref.outputs.digest }}
@@ -429,7 +451,7 @@ jobs:
           push-to-registry: true
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ steps.ref.outputs.name }}
           subject-digest: ${{ steps.ref.outputs.digest }}

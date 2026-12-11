@@ -43,6 +43,8 @@ open http://localhost:8080   # or xdg-open on Linux
 
 `make logs` follows logs, `make down` stops the stack and keeps data, and `make clean` deletes the database volume after asking.
 
+For hot reload, run `make dev` instead of `make up`. It adds the Vite dev server on <http://127.0.0.1:5173> (proxying `/api` to the api container), publishes the api on `127.0.0.1:8081`, and rebuilds the backend image when `backend/src` changes (`docker compose --watch`). Stop it with Ctrl-C.
+
 The first backend build compiles every dependency and can take several minutes. Later builds reuse the cached dependency layer. On small machines, limit parallelism with `docker compose build --build-arg CARGO_BUILD_JOBS=2`.
 
 ### Option B: native toolchains (fast inner loop)
@@ -88,7 +90,8 @@ See [docs/testing.md](docs/testing.md) for which kind of test to write and where
 | Command | What it runs |
 | --- | --- |
 | `make test` | backend `cargo test --locked` and frontend `pnpm test` |
-| `make lint` | rustfmt, clippy (`-D warnings`), eslint, prettier, tsc, actionlint, shellcheck |
+| `make lint` | rustfmt, clippy (`-D warnings`), eslint, prettier, tsc, actionlint, shellcheck, hadolint |
+| `make test-env` then `make e2e` | the stack plus webhook echo and Mailpit, then the smoke and alerting end-to-end checks |
 | `make audit` | `cargo deny check` and `pnpm audit --prod` |
 | `make smoke` | `scripts/smoke.sh` against a running stack |
 
@@ -144,7 +147,11 @@ AI analysis (Epic 5) is optional, off by default and advisory only.
 
 ### Adding an environment variable
 
-Use the `LOOKOUT_` prefix, pick a safe default, accept `<NAME>_FILE` if it holds a secret, add it to `.env.example` (placeholder only) and document it in [docs/self-hosting.md](docs/self-hosting.md).
+Use the `LOOKOUT_` prefix, pick a safe default, and accept `<NAME>_FILE` if it holds a secret. Add it to `backend/src/config_reference.rs` and run `make config-reference` to regenerate [docs/configuration.md](docs/configuration.md); `cargo test` fails if a variable read by the code, the web render script or a compose file is missing from the reference, or if a documented default does not match the code. Add it to `.env.example` (placeholder only) if self-hosters are likely to set it.
+
+### Writing an architecture decision record
+
+For a decision that is hard to reverse (a new dependency, a storage or protocol choice, a security boundary), add `docs/adr/NNNN-short-title.md` in the format of the existing ones and link it from [docs/architecture.md](docs/architecture.md).
 
 ## Licence
 
