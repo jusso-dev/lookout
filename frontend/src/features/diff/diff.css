@@ -1,0 +1,114 @@
+.diff {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.diff-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  font-family: var(--font-mono);
+}
+
+.diff-count-add {
+  color: var(--color-success);
+}
+
+.diff-count-del {
+  color: var(--color-danger);
+}
+
+.diff-warning {
+  color: var(--color-warning);
+  font-family: var(--font-sans);
+}
+
+.diff-headers {
+  margin: 0;
+  padding: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  overflow-x: auto;
+  background: var(--color-surface);
+  border-radius: var(--radius-sm);
+}
+
+/* Horizontal scroll lives here only, so the page itself never scrolls sideways. */
+.diff-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+}
+
+.diff-table {
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  min-width: 100%;
+}
+
+.diff-table td {
+  padding: 0 var(--space-2);
+  vertical-align: top;
+}
+
+.diff-no {
+  width: 1%;
+  min-width: 3ch;
+  text-align: right;
+  color: var(--color-text-muted);
+  user-select: none;
+  border-right: var(--border-width) solid var(--color-border);
+  white-space: nowrap;
+}
+
+.diff-text {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.diff-marker {
+  display: inline-block;
+  width: 1.5ch;
+  user-select: none;
+}
+
+.diff-add {
+  background: var(--color-diff-add-bg);
+  color: var(--color-diff-add-text);
+}
+
+.diff-del {
+  background: var(--color-diff-del-bg);
+  color: var(--color-diff-del-text);
+}
+
+.diff-meta .diff-text {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.diff-hunk td {
+  background: var(--color-diff-hunk-bg);
+  color: var(--color-text-muted);
+  padding: var(--space-1) var(--space-2);
+  white-space: pre;
+}
+
+.diff-collapsed td {
+  background: var(--color-surface);
+  padding: var(--space-1) var(--space-2);
+}
+
+@media (forced-colors: active) {
+  /* Backgrounds vanish in forced colours; the visible +/- marker still carries meaning. */
+  .diff-marker {
+    font-weight: var(--weight-bold);
+  }
+}
