@@ -193,6 +193,27 @@ pub const ENV_VARS: &[EnvVar] = &[
         Value("300"),
         "How long a claimed watch stays leased before another worker may take it, in seconds (30 to 86400).",
     ),
+    var(
+        "LOOKOUT_HOST_MIN_GAP_MS",
+        Backend,
+        "worker",
+        Value("1000"),
+        "Minimum time between requests to one site (scheme, host and port), shared by all workers through the database, in milliseconds (0 to 600000).",
+    ),
+    var(
+        "LOOKOUT_RESPECT_ROBOTS",
+        Backend,
+        "worker",
+        Value("true"),
+        "Honour robots.txt (cached per site for a day). A watch's `ignore_robots` overrides it.",
+    ),
+    var(
+        "LOOKOUT_SHUTDOWN_GRACE_SECS",
+        Backend,
+        AW,
+        Value("25"),
+        "After SIGTERM, how long open requests and running checks get to finish, in seconds (1 to 3600). Unfinished checks then release their claims. Keep it below the container's stop grace period.",
+    ),
     // --- backend: fetching ------------------------------------------------
     var(
         "LOOKOUT_FETCH_TIMEOUT_SECS",
@@ -286,6 +307,13 @@ pub const ENV_VARS: &[EnvVar] = &[
         Unset,
         "Path to extra defacement phrases, one per line, added to the built-in list.",
     ),
+    var(
+        "LOOKOUT_DOM_DISTANCE_THRESHOLD",
+        Backend,
+        AW,
+        Value("0.5"),
+        "`dom_structure_shift` fires when the tag-sequence distance reaches this value (0 identical, 1 nothing shared).",
+    ),
     // --- backend: alerting ------------------------------------------------
     var(
         "LOOKOUT_ALERT_TICK_SECS",
@@ -306,7 +334,62 @@ pub const ENV_VARS: &[EnvVar] = &[
         Backend,
         AW,
         Value("10"),
-        "Timeout for one webhook request, in seconds (1 to 60).",
+        "Timeout for one webhook request or SMTP command, in seconds (1 to 60).",
+    ),
+    var(
+        "LOOKOUT_ALERT_THROTTLE_SECS",
+        Backend,
+        "worker",
+        Value("900"),
+        "At most one alert per watch and channel per window; later changes go out as one digest. Critical changes are never held. 0 turns throttling off (0 to 86400).",
+    ),
+    file_var(
+        "LOOKOUT_SMTP_URL",
+        AW,
+        Unset,
+        "SMTP server for email channels: `smtps://user:pass@host:465` or `smtp://user:pass@host:587?tls=required`. Plain `smtp://` only without credentials. Certificates are always verified.",
+    ),
+    var(
+        "LOOKOUT_SMTP_FROM",
+        Backend,
+        AW,
+        Unset,
+        "Sender for email alerts, for example `Lookout <lookout@example.com>`. Required with `LOOKOUT_SMTP_URL`.",
+    ),
+    // --- backend: API limits and metrics ------------------------------------
+    var(
+        "LOOKOUT_RATE_LIMIT_PER_MIN",
+        Backend,
+        "api",
+        Value("600"),
+        "API requests per minute per client IP and per bearer token; over it the API answers 429 with `Retry-After`. 0 turns it off.",
+    ),
+    var(
+        "LOOKOUT_TRUSTED_PROXIES",
+        Backend,
+        "api",
+        Unset,
+        "Comma-separated CIDRs or addresses whose `X-Forwarded-For` is believed when finding the client IP.",
+    ),
+    var(
+        "LOOKOUT_MAX_REQUEST_BYTES",
+        Backend,
+        "api",
+        Value("65536"),
+        "Largest API request body; bigger ones get 413 (1 KiB to 16 MiB).",
+    ),
+    var(
+        "LOOKOUT_METRICS_BIND",
+        Backend,
+        AW,
+        Unset,
+        "Address for the Prometheus `/metrics` listener, for example `127.0.0.1:9090`. Off when unset. See docs/metrics.md.",
+    ),
+    file_var(
+        "LOOKOUT_METRICS_TOKEN",
+        AW,
+        Unset,
+        "Bearer token required on `/metrics` when set.",
     ),
     // --- web container ----------------------------------------------------
     var(

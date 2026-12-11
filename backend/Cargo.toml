@@ -20,6 +20,8 @@ hex = "0.4"
 html5ever = "0.40.1"
 httpdate = "1.0.3"
 ipnet = "2.12.3"
+lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "builder", "hostname", "tokio1", "tokio1-rustls", "aws-lc-rs", "rustls-platform-verifier"] }
+prometheus-client = "0.26"
 rand = "0.10.5"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "gzip", "brotli", "deflate", "stream"] }
 scraper = { version = "0.29.0", default-features = false }
@@ -30,7 +32,7 @@ similar = "3.2.1"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate", "uuid", "chrono", "json"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "time", "signal", "sync"] }
-tower-http = { version = "0.7.1", features = ["cors"] }
+tower-http = { version = "0.7.1", features = ["catch-panic", "cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 url = "2.5.9"
@@ -40,5 +42,7 @@ uuid = { version = "1.29.3", features = ["v4", "serde"] }
 bytes = "1.12.2"
 flate2 = "1.1.11"
 http-body-util = "0.1"
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 tempfile = "3"
+tokio = { version = "1.54.1", features = ["io-util"] }
 tower = { version = "0.5.3", features = ["util"] }
