@@ -39,7 +39,7 @@ When to use which:
 
 ## Frontend (TypeScript)
 
-- **Commands:** `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build` from `frontend/`.
+- **Commands:** `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm test:coverage`, `pnpm build` and `pnpm test:e2e` from `frontend/`.
 - **Tools:** Vitest with jsdom, Testing Library (query by role and label, as a user would), MSW for API responses, and axe for accessibility checks in component tests.
 - **Naming and layout:** `Component.test.tsx` beside `Component.tsx`. Shared test utilities live in `src/test/`.
 - **States:** every screen has tests for loading, empty, error and populated states. Every page test runs an axe check.
@@ -48,7 +48,8 @@ When to use which:
 ## End to end and packaging
 
 - **Compose smoke** (`.github/workflows/compose-smoke.yml`, `make smoke`): builds both images, starts the stack with `docker compose up --wait`, and runs `scripts/smoke.sh`, which checks the UI shell, SPA fallback, security headers, `/config.json`, `/healthz` through the proxy and a watch create, read and delete round trip. It also checks the web container runs read-only as uid 10001, and that only `web` publishes a port.
-- **Playwright** (Epic 12, #148): the golden path (create a watch, detect a clean change, detect a defacement, alert reaches the webhook echo and Mailpit, UI shows it) with axe checks, against `docker-compose.test.yml` (db, fixture server, Mailpit, webhook echo).
+- **Playwright** (`frontend/e2e/`, the `e2e` job in `frontend.yml`): the UI golden path, axe on every route in both themes, 360/768/1280 px and 200 percent zoom reflow, reduced motion, forced colours and a 5,000-line diff, against the production bundle with an in-browser MSW mock API. Traces and screenshots are uploaded on failure. See [frontend.md](frontend.md#end-to-end-tests).
+- **Full-stack e2e** (still to come): the same golden path against `docker-compose.test.yml` (db, fixture server, Mailpit, webhook echo), with an alert reaching the webhook echo and Mailpit.
 
 ## Fixtures and test data
 
@@ -62,11 +63,13 @@ When to use which:
 | --- | --- | --- |
 | fmt, clippy `-D warnings`, `cargo test --locked` | `backend.yml` | Required |
 | eslint, prettier, tsc, Vitest with axe, build | `frontend.yml` | Required |
+| Playwright with axe (mock API) | `frontend.yml` `e2e` job | Required once branch protection lists it |
 | Compose smoke | `compose-smoke.yml` | Required |
 | actionlint, SHA-pinned actions, shellcheck | `ci-lint.yml` | Required |
 | cargo-deny, cargo-audit, pnpm audit, dependency review | `security.yml` | Required |
 | CodeQL | `codeql.yml` | Required |
-| Coverage (`cargo llvm-cov`, Vitest v8) | planned (#149) | Advisory first, then a floor |
+| Frontend coverage (Vitest v8): statements 88, branches 80, functions 83, lines 90 | `frontend.yml` (floors in `vite.config.ts`, totals in the job summary, report artefact) | Enforced |
+| Backend coverage (`cargo llvm-cov`) | planned (#149) | Advisory first, then a floor |
 
 ## Flaky tests
 

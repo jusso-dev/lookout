@@ -1,5 +1,13 @@
 import { http, HttpResponse, type JsonBodyType } from "msw";
-import type { ChangeDetail, ChangeSummary, Watch, WatchInput } from "../api/types";
+import type {
+  Channel,
+  ChannelInput,
+  ChangeDetail,
+  ChangeSummary,
+  FilterPreviewInput,
+  Watch,
+  WatchInput,
+} from "../api/types";
 import { db } from "./db";
 
 /** Matches any origin so tests do not depend on jsdom's URL. */
@@ -50,6 +58,8 @@ function validate(body: Partial<WatchInput>): Record<string, string> | null {
   if (typeof body.interval_secs === "number" && body.interval_secs < 60) {
     fields.interval_secs = "interval_secs must be at least 60";
   }
+  const bad = body.ignore_selectors?.find((sel) => sel.includes(":has("));
+  if (bad) fields.ignore_selectors = `"${bad}" is not supported (:has() is too slow)`;
   return Object.keys(fields).length ? fields : null;
 }
 
@@ -159,7 +169,178 @@ export const handlers = [
     return json(summary(c));
   }),
 
-  http.post(`${API}/filters/preview`, () => json({ text: "", warnings: [] })),
+  http.get(`${API}/changes/:id/deliveries`, ({ params }) => {
+    if (!db.changes.some((c) => c.id === params.id)) {
+      return apiError(404, "not_found", "change not found");
+    }
+    return json({ items: db.deliveries.filter((d) => d.change_id === params.id) });
+  }),
+
+  http.post(`${API}/changes/:id/analyse`, ({ params }) => {
+    const c = db.changes.find((x) => x.id === params.id);
+    if (!c) return apiError(404, "not_found", "change not found");
+    c.ai_status = "pending";
+    return json({ queued: true }, 202);
+  }),
+
+  http.get(`${API}/snapshots/:id/body`, ({ params }) => {
+    const body = db.bodies[String(params.id)];
+    if (body === undefined) return apiError(404, "not_found", "snapshot not found");
+    return new HttpResponse(body, {
+      headers: { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" },
+    });
+  }),
+
+  http.get(`${API}/rules`, () =>
+    json({
+      items: [
+        {
+          id: "defacement_phrase",
+          description: "Text often left by defacers.",
+          default_severity: "high",
+        },
+        {
+          id: "new_script_src",
+          description: "A script now loads from a third-party host.",
+          default_severity: "high",
+        },
+      ],
+      weights: [],
+    }),
+  ),
+
+  http.get(`${API}/channels`, () => json({ items: db.channels, total: db.channels.length })),
+
+  http.post(`${API}/channels`, async ({ request }) => {
+    const body = (await request.json()) as ChannelInput;
+    const fields = validateChannel(body, true);
+    if (fields) return apiError(400, "validation_failed", "Invalid channel", { fields });
+    if (body.secret) db.secrets.push(body.secret);
+    const now = new Date().toISOString();
+    const channel: Channel = {
+      id: crypto.randomUUID(),
+      kind: body.kind ?? "webhook",
+      name: body.name ?? `Webhook to ${new URL(body.url ?? "").host}`,
+      config: { url: body.url },
+      min_severity: body.min_severity ?? "none",
+      enabled: body.enabled ?? true,
+      secret_set: Boolean(body.secret),
+      created_at: now,
+      updated_at: now,
+    };
+    db.channels.push(channel);
+    return json(channel, 201);
+  }),
+
+  http.get(`${API}/channels/:id`, ({ params }) => {
+    const c = db.channels.find((x) => x.id === params.id);
+    return c ? json(c) : apiError(404, "not_found", "channel not found");
+  }),
+
+  http.patch(`${API}/channels/:id`, async ({ params, request }) => {
+    const idx = db.channels.findIndex((x) => x.id === params.id);
+    const current = db.channels[idx];
+    if (!current) return apiError(404, "not_found", "channel not found");
+    const body = (await request.json()) as ChannelInput;
+    const fields = validateChannel(body, false);
+    if (fields) return apiError(400, "validation_failed", "Invalid channel", { fields });
+    if (body.secret) db.secrets.push(body.secret);
+    const updated: Channel = {
+      ...current,
+      ...(body.name !== undefined ? { name: body.name } : {}),
+      ...(body.url !== undefined ? { config: { url: body.url } } : {}),
+      ...(body.min_severity !== undefined ? { min_severity: body.min_severity } : {}),
+      ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+      ...(body.secret ? { secret_set: true } : {}),
+      updated_at: new Date().toISOString(),
+    };
+    db.channels[idx] = updated;
+    return json(updated);
+  }),
+
+  http.delete(`${API}/channels/:id`, ({ params }) => {
+    const before = db.channels.length;
+    db.channels = db.channels.filter((x) => x.id !== params.id);
+    if (db.channels.length === before) return apiError(404, "not_found", "channel not found");
+    for (const k of Object.keys(db.watchChannels)) {
+      db.watchChannels[k] = (db.watchChannels[k] ?? []).filter((id) => id !== params.id);
+    }
+    return new HttpResponse(null, { status: 204 });
+  }),
+
+  http.post(`${API}/channels/:id/test`, ({ params }) => {
+    const c = db.channels.find((x) => x.id === params.id);
+    if (!c) return apiError(404, "not_found", "channel not found");
+    const failing = (c.config.url ?? "").includes("fail");
+    return json({
+      ok: !failing,
+      status_code: failing ? 500 : 204,
+      error: failing ? "receiver returned HTTP 500" : null,
+      delivery_id: crypto.randomUUID(),
+    });
+  }),
+
+  http.get(`${API}/watches/:id/channels`, ({ params }) => {
+    if (!db.watches.some((w) => w.id === params.id)) {
+      return apiError(404, "not_found", "watch not found");
+    }
+    return json({ channel_ids: db.watchChannels[String(params.id)] ?? [] });
+  }),
+
+  http.put(`${API}/watches/:id/channels`, async ({ params, request }) => {
+    if (!db.watches.some((w) => w.id === params.id)) {
+      return apiError(404, "not_found", "watch not found");
+    }
+    const { channel_ids } = (await request.json()) as { channel_ids: string[] };
+    const unknown = channel_ids.filter((id) => !db.channels.some((c) => c.id === id));
+    if (unknown.length) {
+      return apiError(400, "validation_failed", "Invalid", {
+        fields: { channel_ids: `unknown channel ids: ${unknown.join(", ")}` },
+      });
+    }
+    db.watchChannels[String(params.id)] = channel_ids;
+    return json({ channel_ids });
+  }),
+
+  http.post(`${API}/filters/preview`, async ({ request }) => {
+    const body = (await request.json()) as FilterPreviewInput;
+    if (!/^https?:\/\//.test(body.url)) {
+      return apiError(400, "validation_failed", "Invalid", {
+        fields: { url: "url must be http or https" },
+      });
+    }
+    if (body.url.includes("unreachable")) {
+      return apiError(502, "fetch_failed", "could not fetch the page: connection refused");
+    }
+    const count = (sel: string) => (sel.startsWith(".missing") ? 0 : 1);
+    const matches = {
+      include_selectors: body.include_selectors.map(count),
+      exclude_selectors: body.exclude_selectors.map(count),
+      ignore_selectors: body.ignore_selectors.map(count),
+    };
+    const warnings = (["include_selectors", "exclude_selectors", "ignore_selectors"] as const)
+      .flatMap((k) => body[k].filter((sel) => count(sel) === 0))
+      .map((sel) => `Selector "${sel}" matched nothing.`);
+    return json({
+      text: `Example Domain\nThis domain is for use in examples.\n<script>not run</script>\n`,
+      warnings,
+      matches,
+      final_url: body.url,
+      status_code: 200,
+    });
+  }),
 ];
+
+function validateChannel(body: ChannelInput, create: boolean): Record<string, string> | null {
+  const fields: Record<string, string> = {};
+  if (create && body.kind !== "webhook") fields.kind = "must be webhook";
+  if ((create || body.url !== undefined) && !/^https?:\/\//.test(body.url ?? "")) {
+    fields.url = "url must be http or https";
+  }
+  if ((create || body.secret !== undefined) && (body.secret ?? "").length < 16) {
+    fields.secret = "must be between 16 and 512 characters";
+  }
+  return Object.keys(fields).length ? fields : null;
+}
 
 export { apiError };
