@@ -61,7 +61,7 @@ Settings → Actions → General:
 Settings → Code security (Advanced Security):
 
 - **Private vulnerability reporting: enable.** `SECURITY.md` points reporters at it. It was **off** when this page was written.
-- Dependency graph: on.
+- Dependency graph: on. Then set the repository variable `DEPENDENCY_REVIEW=true` (Settings → Secrets and variables → Actions → Variables) to turn on the `Dependency review` job in `security.yml`. It fails with "Forbidden" until the dependency graph is enabled, so it stays off until then.
 - Dependabot alerts: on.
 - Dependabot security updates: on.
 - Grouped security updates: on.
