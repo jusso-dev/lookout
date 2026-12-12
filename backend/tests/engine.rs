@@ -44,7 +44,7 @@ fn fetcher_with(policy: lookout::net::SsrfPolicy) -> Fetcher {
 
 async fn insert_watch(pool: &PgPool, url: &str) -> Uuid {
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO watches (id, name, url, interval_secs) VALUES ($1, 'w', $2, 60)")
+    sqlx::query("INSERT INTO watches (workspace_id, id, name, url, interval_secs) VALUES ('00000000-0000-0000-0000-000000000001', $1, 'w', $2, 60)")
         .bind(id)
         .bind(url)
         .execute(pool)
@@ -457,8 +457,8 @@ async fn backlog_on_one_host_respects_the_cap() {
     );
     let url = server.url("/slow");
     sqlx::query(
-        "INSERT INTO watches (id, name, url, interval_secs) \
-         SELECT gen_random_uuid(), 'w', $1 || '?n=' || n, 3600 FROM generate_series(1, 500) n",
+        "INSERT INTO watches (workspace_id, id, name, url, interval_secs) \
+         SELECT '00000000-0000-0000-0000-000000000001', gen_random_uuid(), 'w', $1 || '?n=' || n, 3600 FROM generate_series(1, 500) n",
     )
     .bind(url.as_str())
     .execute(&db.pool)

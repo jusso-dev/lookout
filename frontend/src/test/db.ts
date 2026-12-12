@@ -6,6 +6,7 @@ import type {
   Member,
   SessionInfo,
   SessionState,
+  Workspace,
   Snapshot,
   Watch,
 } from "../api/types";
@@ -31,7 +32,14 @@ export interface Db {
   sessions: SessionInfo[];
   /** CSRF tokens sent on unsafe requests, in order. */
   csrfSeen: (string | null)[];
+  /** The signed-in user's current password. */
+  password: string;
+  /** Workspaces the signed-in user belongs to. */
+  workspaces: Workspace[];
 }
+
+/** The mock user's password until a test changes it. */
+export const MOCK_PASSWORD = "correct horse battery";
 
 export const CSRF = "csrf-test-token";
 
@@ -95,6 +103,8 @@ function empty(): Db {
       },
     ],
     csrfSeen: [],
+    password: MOCK_PASSWORD,
+    workspaces: [{ id: "00000000-0000-0000-0000-000000000001", name: "Default", role: "owner" }],
   };
 }
 

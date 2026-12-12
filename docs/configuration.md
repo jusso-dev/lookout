@@ -64,7 +64,7 @@ Read by `lookout serve` (api), `lookout worker` and `lookout migrate`. In compos
 | `LOOKOUT_SMTP_URL` | unset | api, worker | SMTP server for email channels: `smtps://user:pass@host:465` or `smtp://user:pass@host:587?tls=required`. Plain `smtp://` only without credentials. Certificates are always verified. **Secret:** also `LOOKOUT_SMTP_URL_FILE`. |
 | `LOOKOUT_SMTP_FROM` | unset | api, worker | Sender for email alerts, for example `Lookout <lookout@example.com>`. Required with `LOOKOUT_SMTP_URL`. |
 | `LOOKOUT_RATE_LIMIT_PER_MIN` | `600` | api | API requests per minute per client IP and per bearer token; over it the API answers 429 with `Retry-After`. 0 turns it off. |
-| `LOOKOUT_TRUSTED_PROXIES` | unset | api | Comma-separated CIDRs or addresses whose `X-Forwarded-For` is believed when finding the client IP, for rate limiting and sign-in lockout. |
+| `LOOKOUT_TRUSTED_PROXIES` | unset | api | Comma-separated CIDRs or addresses whose `X-Forwarded-For` is believed when finding the client IP, for rate limiting and sign-in lockout. Compose sets it to web's fixed `backend` address (`LOOKOUT_WEB_BACKEND_IP`); add a TLS proxy's address as web sees it if it sets `X-Forwarded-For` too. |
 | `LOOKOUT_MAX_REQUEST_BYTES` | `65536` | api | Largest API request body; bigger ones get 413 (1 KiB to 16 MiB). |
 | `LOOKOUT_METRICS_BIND` | unset | api, worker | Address for the Prometheus `/metrics` listener, for example `127.0.0.1:9090`. Off when unset. See docs/metrics.md. |
 | `LOOKOUT_METRICS_TOKEN` | unset | api, worker | Bearer token required on `/metrics` when set. **Secret:** also `LOOKOUT_METRICS_TOKEN_FILE`. |
@@ -115,6 +115,8 @@ Read by `docker compose` while it renders the compose files. The last four belon
 | `POSTGRES_DB` | `lookout` | db, api, worker | Database name. |
 | `LOOKOUT_WEB_PORT` | `8080` | web | Host port for the UI. |
 | `LOOKOUT_WEB_BIND` | `127.0.0.1` | web | Host interface for the UI. Localhost until the owner account exists (see docs/auth.md); then `0.0.0.0`, or keep `127.0.0.1` behind a reverse proxy on the same host. |
+| `LOOKOUT_BACKEND_SUBNET` | `172.31.250.0/24` | db, api, worker, web | Subnet of the internal `backend` network. Fixed so web's address there is stable; change it with `LOOKOUT_WEB_BACKEND_IP` if it clashes with a host network. |
+| `LOOKOUT_WEB_BACKEND_IP` | `172.31.250.10` | web, api | web's address on `backend`. The api trusts `X-Forwarded-For` from it by default (`LOOKOUT_TRUSTED_PROXIES`). |
 | `LOOKOUT_VERSION` | `edge` | api, worker, web | Image tag to run or to tag local builds with, for example `0.2.0`. |
 | `LOOKOUT_BACKEND_IMAGE` | `ghcr.io/jusso-dev/lookout-backend` | api, worker | Backend image repository. |
 | `LOOKOUT_WEB_IMAGE` | `ghcr.io/jusso-dev/lookout-web` | web | Web image repository. |

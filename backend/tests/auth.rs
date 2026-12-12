@@ -623,13 +623,13 @@ async fn a_password_reset_mid_sign_in_wins() {
         .unwrap();
     // The password changes after the sign-in checked the old hash.
     let new = lookout::auth::hash_password(&other_password()).await;
-    lookout::db::auth::set_password(&db.pool, user, &new, None)
+    lookout::db::auth::set_password(&db.pool, user, &new, None, None)
         .await
         .unwrap();
     let created = lookout::db::auth::create_session(
         &db.pool,
         &lookout::db::auth::NewSession {
-            verified_hash: Some(&old),
+            verified_hash: &old,
             token_hash: &[1; 32],
             user_id: user,
             workspace: lookout::db::WorkspaceId::DEFAULT,
@@ -907,6 +907,202 @@ async fn auth_mode_none_is_open_and_says_so() {
     assert_eq!(r.json["error"]["code"], "auth_disabled");
     let r = send(&app, &anon, "GET", "/api/v1/tokens", None).await;
     assert_eq!(r.json["error"]["code"], "auth_disabled");
+    // Auth off never creates or changes accounts: the first account would
+    // use up first-run setup, leaving no owner once sign-in is turned on.
+    let pw = other_password();
+    for (method, uri, body) in [
+        (
+            "POST",
+            "/api/v1/members",
+            json!({ "email": "v@example.com", "role": "viewer", "password": pw }),
+        ),
+        ("POST", "/api/v1/workspaces", json!({ "name": "W" })),
+    ] {
+        let r = send(&app, &anon, method, uri, Some(body)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{method} {uri}");
+        assert_eq!(r.json["error"]["code"], "auth_disabled", "{method} {uri}");
+    }
+    let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(users, 0);
+    // Turning sign-in on afterwards still offers first-run setup.
+    let signed = app_with(db.pool.clone(), AuthConfig::default());
+    let r = send(&signed, &anon, "GET", "/api/v1/auth/session", None).await;
+    assert_eq!(r.json["setup_required"], true);
+}
+
+#[tokio::test]
+async fn a_password_change_does_not_overwrite_a_reset() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let owner = setup_owner(&app, "o@example.com").await;
+    let user: Uuid = sqlx::query_scalar("SELECT id FROM users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let verified: String = sqlx::query_scalar("SELECT password_hash FROM users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    // An operator resets the password after the browser change verified
+    // the old one but before it writes.
+    let reset = lookout::auth::hash_password(&other_password()).await;
+    assert!(
+        lookout::db::auth::set_password(&db.pool, user, &reset, None, None)
+            .await
+            .unwrap()
+    );
+    let stale = lookout::auth::hash_password(&other_password()).await;
+    assert!(
+        !lookout::db::auth::set_password(&db.pool, user, &stale, Some(&verified), None)
+            .await
+            .unwrap(),
+        "a change verified against the old hash must not apply"
+    );
+    let now: String = sqlx::query_scalar("SELECT password_hash FROM users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(now, reset);
+    // Through the API the stale browser session was ended by the reset.
+    let r = send(&app, &owner, "GET", "/api/v1/me", None).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn removed_members_get_no_new_tokens_or_sessions() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let owner = setup_owner(&app, "o@example.com").await;
+    let editor = member(&app, &owner, "e@example.com", "editor").await;
+    let r = send(&app, &owner, "GET", "/api/v1/members", None).await;
+    let editor_id = Uuid::parse_str(
+        r.json["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["email"] == "e@example.com")
+            .unwrap()["user_id"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+        .bind(editor_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    // Removal commits between authorisation and the insert.
+    let r = send(
+        &app,
+        &owner,
+        "DELETE",
+        &format!("/api/v1/members/{editor_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let ws = lookout::db::WorkspaceId::DEFAULT;
+    let token = lookout::db::auth::create_token(
+        &db.pool,
+        ws,
+        &lookout::db::auth::NewApiToken {
+            user_id: editor_id,
+            name: "late",
+            prefix: "lk_late0000",
+            hash: &[2; 32],
+            role: lookout::auth::Role::Editor,
+            expires_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(token.is_none(), "no token for a removed member");
+    let session = lookout::db::auth::create_session(
+        &db.pool,
+        &lookout::db::auth::NewSession {
+            verified_hash: &hash,
+            token_hash: &[3; 32],
+            user_id: editor_id,
+            workspace: ws,
+            csrf_token: "c",
+            ip: None,
+            user_agent: None,
+            ttl: Duration::from_secs(60),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(session.is_none(), "no session for a removed member");
+    // Re-adding them does not bring anything stale back to life.
+    member(&app, &owner, "e@example.com", "editor").await;
+    let left: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM api_tokens WHERE token_hash = $1) \
+              + (SELECT count(*) FROM sessions WHERE token_hash = $2)",
+    )
+    .bind(vec![2u8; 32])
+    .bind(vec![3u8; 32])
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(left, 0);
+    let _ = editor;
+}
+
+#[tokio::test]
+async fn lock_and_count_are_one_step_and_success_keeps_a_lock() {
+    let db = test_db!();
+    let window = Duration::from_secs(600);
+    let key = "email:test";
+    for i in 1..=3 {
+        let locked = lookout::db::auth::record_failure(&db.pool, key, 3, window)
+            .await
+            .unwrap();
+        assert_eq!(locked, i == 3, "failure {i}");
+    }
+    let (failures, locked): (i32, bool) =
+        sqlx::query_as("SELECT failures, locked_until > now() FROM login_throttle WHERE key = $1")
+            .bind(key)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(
+        locked,
+        "reaching the limit sets the lock in the same statement"
+    );
+    assert_eq!(failures, 0, "and restarts the count");
+    // A sign-in that raced the lock does not end it.
+    lookout::db::auth::clear_failures(&db.pool, key)
+        .await
+        .unwrap();
+    assert!(
+        lookout::db::auth::is_locked(&db.pool, &[key])
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn names_with_control_characters_are_field_errors() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let owner = setup_owner(&app, "o@example.com").await;
+    for (uri, body, field) in [
+        ("/api/v1/workspaces", json!({ "name": "a\u{0}b" }), "name"),
+        ("/api/v1/tokens", json!({ "name": "a\u{0}b" }), "name"),
+    ] {
+        let r = send(&app, &owner, "POST", uri, Some(body)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{uri}: {}", r.json);
+        assert!(
+            r.json["error"]["details"]["fields"][field].is_string(),
+            "{uri}"
+        );
+    }
+    let r = login(&app, "o\u{0}@example.com", &PASSWORD).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(r.json["error"]["code"], "invalid_credentials");
 }
 
 #[tokio::test]
@@ -1325,6 +1521,15 @@ async fn workspaces_cannot_see_or_change_each_other() {
         ] {
             let r = send(&app, who, "GET", uri, None).await;
             assert_eq!(r.status, StatusCode::OK, "{uri}: {}", r.json);
+            // A malformed body would parse to null and pass vacuously.
+            assert!(r.json.is_object(), "{uri} returned no JSON object");
+            if uri.starts_with("/api/v1/export") {
+                assert!(r.json["watches"].is_array() && r.json["history"].is_array());
+                assert!(
+                    !r.json["watches"].as_array().unwrap().is_empty(),
+                    "B's export holds B's watch"
+                );
+            }
             let text = r.json.to_string();
             assert!(
                 a_ids.iter().all(|id| !text.contains(id.as_str()))
@@ -1781,4 +1986,68 @@ async fn migration_backfills_existing_data_into_the_default_workspace() {
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.json["name"], "old");
     assert_eq!(AuthMode::Password, AuthConfig::default().mode);
+}
+
+/// A login sent from `peer` (the TCP address) with `forwarded_for`.
+async fn login_via(app: &Router, peer: &str, forwarded_for: &str, email: &str) -> StatusCode {
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/auth/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-forwarded-for", forwarded_for)
+        .body(Body::from(
+            json!({ "email": email, "password": other_password() }).to_string(),
+        ))
+        .unwrap();
+    req.extensions_mut().insert(axum::extract::ConnectInfo(
+        peer.parse::<std::net::SocketAddr>().unwrap(),
+    ));
+    app.clone().oneshot(req).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn clients_behind_a_trusted_proxy_are_throttled_separately() {
+    let db = test_db!();
+    let app = app_with(
+        db.pool.clone(),
+        AuthConfig {
+            login_max_attempts: 1,
+            trusted_proxies: vec!["172.31.250.10/32".parse().unwrap()],
+            ..AuthConfig::default()
+        },
+    );
+    let nginx = "172.31.250.10:40000";
+    // Client A uses up the per-IP limit (5 x 1) across different accounts.
+    for i in 0..5 {
+        let email = format!("a{i}@example.com");
+        assert_eq!(
+            login_via(&app, nginx, "198.51.100.1", &email).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        login_via(&app, nginx, "198.51.100.1", "fresh@example.com").await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "A is locked by IP"
+    );
+    // Client B, through the same proxy, is not.
+    assert_eq!(
+        login_via(&app, nginx, "198.51.100.2", "fresh@example.com").await,
+        StatusCode::UNAUTHORIZED,
+        "B has its own limit"
+    );
+    // From an untrusted peer the header is ignored: the peer is the client.
+    let rows: Vec<String> =
+        sqlx::query_scalar("SELECT key FROM login_throttle WHERE key LIKE 'ip:%' ORDER BY key")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, ["ip:198.51.100.1", "ip:198.51.100.2"]);
+    login_via(&app, "203.0.113.7:5000", "198.51.100.9", "x@example.com").await;
+    let spoofed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM login_throttle WHERE key = 'ip:198.51.100.9'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(spoofed, 0);
 }

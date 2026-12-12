@@ -19,8 +19,8 @@ use uuid::Uuid;
 async fn insert_watch(pool: &PgPool) -> Uuid {
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO watches (id, name, url, interval_secs) \
-         VALUES ($1, 'Home <b>', 'https://example.com/', 60)",
+        "INSERT INTO watches (workspace_id, id, name, url, interval_secs) \
+         VALUES ('00000000-0000-0000-0000-000000000001', $1, 'Home <b>', 'https://example.com/', 60)",
     )
     .bind(id)
     .execute(pool)
@@ -38,8 +38,9 @@ async fn insert_channel(
 ) -> Uuid {
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO alert_channels (id, kind, name, config, secret_ciphertext, min_severity) \
-         VALUES ($1, $2, 'c', $3, $4, $5)",
+        "INSERT INTO alert_channels (workspace_id, id, kind, name, config, secret_ciphertext, \
+             min_severity) \
+         VALUES ('00000000-0000-0000-0000-000000000001', $1, $2, 'c', $3, $4, $5)",
     )
     .bind(id)
     .bind(kind)

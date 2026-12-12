@@ -411,7 +411,7 @@ pub const ENV_VARS: &[EnvVar] = &[
         Backend,
         "api",
         Unset,
-        "Comma-separated CIDRs or addresses whose `X-Forwarded-For` is believed when finding the client IP, for rate limiting and sign-in lockout.",
+        "Comma-separated CIDRs or addresses whose `X-Forwarded-For` is believed when finding the client IP, for rate limiting and sign-in lockout. Compose sets it to web's fixed `backend` address (`LOOKOUT_WEB_BACKEND_IP`); add a TLS proxy's address as web sees it if it sets `X-Forwarded-For` too.",
     ),
     var(
         "LOOKOUT_MAX_REQUEST_BYTES",
@@ -666,6 +666,20 @@ pub const ENV_VARS: &[EnvVar] = &[
         "web",
         Value("127.0.0.1"),
         "Host interface for the UI. Localhost until the owner account exists (see docs/auth.md); then `0.0.0.0`, or keep `127.0.0.1` behind a reverse proxy on the same host.",
+    ),
+    var(
+        "LOOKOUT_BACKEND_SUBNET",
+        Compose,
+        "db, api, worker, web",
+        Value("172.31.250.0/24"),
+        "Subnet of the internal `backend` network. Fixed so web's address there is stable; change it with `LOOKOUT_WEB_BACKEND_IP` if it clashes with a host network.",
+    ),
+    var(
+        "LOOKOUT_WEB_BACKEND_IP",
+        Compose,
+        "web, api",
+        Value("172.31.250.10"),
+        "web's address on `backend`. The api trusts `X-Forwarded-For` from it by default (`LOOKOUT_TRUSTED_PROXIES`).",
     ),
     var(
         "LOOKOUT_VERSION",

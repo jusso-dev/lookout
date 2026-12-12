@@ -175,7 +175,7 @@ pub async fn setup(
         &state,
         user,
         (WorkspaceId::DEFAULT, Role::Owner),
-        None,
+        &hash,
         ip,
         &headers,
     )
@@ -224,11 +224,15 @@ pub async fn login(
         return Err(too_many_attempts());
     }
     let email = body.email.trim();
-    let credentials =
-        match email.len() <= MAX_EMAIL_LEN && body.password.len() <= auth::MAX_PASSWORD_LEN {
-            true => store::credentials_by_email(&state.pool, email).await?,
-            false => None,
-        };
+    // Postgres text cannot hold NUL; such input is just a wrong credential.
+    let storable = !email.contains('\0');
+    let credentials = match storable
+        && email.len() <= MAX_EMAIL_LEN
+        && body.password.len() <= auth::MAX_PASSWORD_LEN
+    {
+        true => store::credentials_by_email(&state.pool, email).await?,
+        false => None,
+    };
     let valid = auth::verify_password(
         &body.password,
         credentials.as_ref().map(|c| c.password_hash.as_str()),
@@ -254,24 +258,26 @@ pub async fn login(
             "this account is not a member of any workspace; ask an owner to add you",
         ));
     };
-    // Rotate: any session the browser already had ends here.
-    if let Some(old) = access::session_cookie(&headers) {
-        store::delete_session_by_hash(&state.pool, &auth::sha256(old)).await?;
-    }
     store::delete_expired_sessions(&state.pool).await?;
     let user = store::user(&state.pool, user.id)
         .await?
         .ok_or_else(ApiError::internal)?;
-    tracing::info!(user_id = %user.id, ip = ?ip, outcome = "success", "login");
-    start_session(
+    let response = start_session(
         &state,
         user,
         (first.id, first.role),
-        Some(&verified_hash),
+        &verified_hash,
         ip,
         &headers,
     )
-    .await
+    .await?;
+    // Rotate: once the new session exists, any session the browser already
+    // had ends. Done after, so a failed sign-in keeps a working session.
+    if let Some(old) = access::session_cookie(&headers) {
+        store::delete_session_by_hash(&state.pool, &auth::sha256(old)).await?;
+    }
+    tracing::info!(ip = ?ip, outcome = "success", "login");
+    Ok(response)
 }
 
 /// Count a failed password check for the account and, when known, the IP;
@@ -288,10 +294,7 @@ async fn record_failure(
         (ip_key, cfg.ip_max_attempts()),
     ] {
         let Some(key) = key else { continue };
-        if store::record_failure(&state.pool, key, max, cfg.lockout).await? {
-            store::lock(&state.pool, key, cfg.lockout).await?;
-            locked = true;
-        }
+        locked |= store::record_failure(&state.pool, key, max, cfg.lockout).await?;
     }
     Ok(locked)
 }
@@ -326,10 +329,13 @@ async fn start_session(
     state: &AppState,
     user: User,
     (ws, role): (WorkspaceId, Role),
-    verified_hash: Option<&str>,
+    verified_hash: &str,
     ip: Option<std::net::IpAddr>,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
+    // Everything that can fail runs before the insert, so a session row
+    // always comes with a cookie.
+    let workspace = workspace_ref(state, ws).await?;
     let secret = auth::random_secret();
     let csrf = auth::random_secret();
     let ip = ip.map(|ip| ip.to_string());
@@ -357,7 +363,7 @@ async fn start_session(
         auth_mode: state.auth.mode,
         setup_required: false,
         user: Some(user),
-        workspace: Some(workspace_ref(state, ws).await?),
+        workspace: Some(workspace),
         role: Some(role),
         csrf_token: Some(csrf),
     };
@@ -445,7 +451,14 @@ pub async fn change_password(
         Via::Session(id) => Some(id),
         _ => None,
     };
-    store::set_password(&state.pool, user_id, &new_hash, keep).await?;
+    // Only if the password is still the one just verified, so an
+    // operator's reset that landed meanwhile is not overwritten.
+    if !store::set_password(&state.pool, user_id, &new_hash, hash.as_deref(), keep).await? {
+        return Err(ApiError::conflict(
+            "password_changed",
+            "your password was changed meanwhile; sign in again",
+        ));
+    }
     tracing::info!(user_id = %user_id, "password changed");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -583,7 +596,10 @@ pub async fn create_token(
     let user_id = access.user()?;
     let mut errors = FieldErrors::default();
     let name = body.name.trim();
-    if name.is_empty() || name.chars().count() > MAX_TOKEN_NAME_LEN {
+    if name.is_empty()
+        || name.chars().count() > MAX_TOKEN_NAME_LEN
+        || name.chars().any(char::is_control)
+    {
         errors.add(
             "name",
             format!("must be 1 to {MAX_TOKEN_NAME_LEN} characters"),
@@ -617,7 +633,9 @@ pub async fn create_token(
                 .map(|d| Utc::now() + chrono::Duration::days(i64::from(d))),
         },
     )
-    .await?;
+    .await?
+    // Removed from the workspace while this request was running.
+    .ok_or_else(ApiError::unauthenticated)?;
     tracing::info!(user_id = %user_id, token_id = %token.id, "api token created");
     Ok((
         StatusCode::CREATED,
@@ -787,6 +805,9 @@ fn validate_name(raw: &str) -> Result<String, String> {
     let name = raw.trim();
     if name.is_empty() || name.chars().count() > MAX_NAME_LEN {
         return Err(format!("must be 1 to {MAX_NAME_LEN} characters"));
+    }
+    if name.chars().any(char::is_control) {
+        return Err("must not contain control characters".into());
     }
     Ok(name.to_owned())
 }

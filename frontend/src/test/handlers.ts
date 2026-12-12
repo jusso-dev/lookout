@@ -66,8 +66,6 @@ function validate(body: Partial<WatchInput>): Record<string, string> | null {
   return Object.keys(fields).length ? fields : null;
 }
 
-const PASSWORD = "correct horse battery";
-
 const PUBLIC_AUTH = ["/auth/session", "/auth/login", "/auth/setup"];
 
 /**
@@ -89,7 +87,7 @@ const authHandlers = [
 
   http.post(`${API}/auth/login`, async ({ request }) => {
     const body = (await request.json()) as { email: string; password: string };
-    if (body.password !== PASSWORD) {
+    if (body.password !== db.password) {
       return apiError(401, "invalid_credentials", "email or password is incorrect");
     }
     db.session = ownerSession({
@@ -102,7 +100,12 @@ const authHandlers = [
     if (!db.session.setup_required) {
       return apiError(409, "setup_complete", "setup has already been completed; sign in");
     }
-    const body = (await request.json()) as { email: string; workspace_name?: string };
+    const body = (await request.json()) as {
+      email: string;
+      password: string;
+      workspace_name?: string;
+    };
+    db.password = body.password;
     db.session = ownerSession({
       user: { id: "u-owner", email: body.email, display_name: "" },
       workspace: { id: "ws", name: body.workspace_name ?? "Default" },
@@ -123,17 +126,33 @@ const authHandlers = [
       user: s.user,
       workspace: s.workspace,
       role: s.role,
-      workspaces: s.workspace ? [{ ...s.workspace, role: s.role }] : [],
+      workspaces: db.workspaces,
     });
   }),
 
+  http.post(`${API}/workspaces`, async ({ request }) => {
+    const { name } = (await request.json()) as { name: string };
+    const ws = { id: crypto.randomUUID(), name, role: "owner" as Role };
+    db.workspaces.push(ws);
+    return json(ws, 201);
+  }),
+
+  http.post(`${API}/me/workspace`, async ({ request }) => {
+    const { workspace_id } = (await request.json()) as { workspace_id: string };
+    const ws = db.workspaces.find((w) => w.id === workspace_id);
+    if (!ws) return apiError(404, "not_found", "workspace not found");
+    db.session = { ...db.session, workspace: { id: ws.id, name: ws.name }, role: ws.role };
+    return json(db.session);
+  }),
+
   http.post(`${API}/me/password`, async ({ request }) => {
-    const body = (await request.json()) as { current_password: string };
-    if (body.current_password !== PASSWORD) {
+    const body = (await request.json()) as { current_password: string; new_password: string };
+    if (body.current_password !== db.password) {
       return apiError(400, "validation_failed", "1 field is invalid", {
         fields: { current_password: "is incorrect" },
       });
     }
+    db.password = body.new_password;
     return new HttpResponse(null, { status: 204 });
   }),
 

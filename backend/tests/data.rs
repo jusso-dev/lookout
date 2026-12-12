@@ -1890,8 +1890,8 @@ async fn export_streams_large_histories_in_pages() {
     let app = app(db.pool.clone());
     // Enough watches and changes to need several pages of each.
     sqlx::query(
-        "INSERT INTO watches (id, name, url, interval_secs) \
-         SELECT gen_random_uuid(), 'w' || i, 'https://e' || i || '.example/', 60 \
+        "INSERT INTO watches (workspace_id, id, name, url, interval_secs) \
+         SELECT '00000000-0000-0000-0000-000000000001', gen_random_uuid(), 'w' || i, 'https://e' || i || '.example/', 60 \
          FROM generate_series(1, 450) i",
     )
     .execute(&db.pool)

@@ -189,8 +189,8 @@ async fn reset_password(config: &Config, email: &str) -> Result<(), BoxError> {
         .await?
         .ok_or_else(|| format!("no user with email {email}"))?;
     let hash = lookout::auth::hash_password(password).await;
-    db::auth::set_password(&pool, user.id, &hash, None).await?;
-    db::auth::clear_failures(&pool, &lookout::auth::email_key(email)).await?;
+    db::auth::set_password(&pool, user.id, &hash, None, None).await?;
+    db::auth::unlock(&pool, &lookout::auth::email_key(email)).await?;
     tracing::info!(user_id = %user.id, "password reset from the command line");
     Ok(())
 }

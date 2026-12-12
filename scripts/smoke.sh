@@ -131,7 +131,10 @@ elif [[ $mode == password ]]; then
     if [[ -n ${SMOKE_TOKEN_FILE:-} ]]; then
         code=$(req POST /api/v1/tokens '{"name":"smoke","expires_in_days":1}')
         [[ $code == 201 ]] || fail "POST /api/v1/tokens returned $code: $(head -c 300 "$tmp/body")"
-        (umask 077 && json 'd["secret"]' > "$SMOKE_TOKEN_FILE")
+        # umask only covers new files; an existing file keeps its mode, so
+        # make it private before the secret goes in.
+        (umask 077 && touch "$SMOKE_TOKEN_FILE" && chmod 600 "$SMOKE_TOKEN_FILE" \
+            && json 'd["secret"]' > "$SMOKE_TOKEN_FILE")
         pass "API token written to $SMOKE_TOKEN_FILE"
     fi
 else

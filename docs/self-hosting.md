@@ -127,17 +127,29 @@ Operations settings added in v0.2 (set them on `api` and `worker`):
 | --- | --- | --- |
 | `LOOKOUT_SHUTDOWN_GRACE_SECS` | `25` | On SIGTERM the api stops accepting connections and the worker stops claiming watches; open requests and running checks get this long to finish. Checks still running after it are cut short and their claims released, so they run again straight away rather than after the lease. The compose file gives both containers a `stop_grace_period` of 30s so Docker does not kill them first. |
 | `LOOKOUT_RATE_LIMIT_PER_MIN` | `600` | API requests per minute per client IP, and per bearer token when one is sent. Over the limit the api answers `429 rate_limited` with `Retry-After`. 0 turns it off. Health checks are never limited. |
-| `LOOKOUT_TRUSTED_PROXIES` | empty | CIDRs or addresses whose `X-Forwarded-For` is believed. Only entries appended by trusted proxies are used, so a client cannot spoof its address. Empty means the TCP peer is the client. |
+| `LOOKOUT_TRUSTED_PROXIES` | web's `backend` address in compose (`172.31.250.10`); empty outside compose | CIDRs or addresses whose `X-Forwarded-For` is believed. Only entries appended by trusted proxies are used, so a client cannot spoof its address. Empty means the TCP peer is the client. |
+| `LOOKOUT_BACKEND_SUBNET`, `LOOKOUT_WEB_BACKEND_IP` | `172.31.250.0/24`, `172.31.250.10` | The compose `backend` network and web's fixed address on it. Change both if the subnet clashes with one on the host. |
 | `LOOKOUT_MAX_REQUEST_BYTES` | `65536` | Largest request body; bigger ones get `413 payload_too_large`. |
 | `LOOKOUT_HOST_MIN_GAP_MS` | `1000` | Minimum time between requests to one site (scheme, host and port), shared by all workers through the database. |
 | `LOOKOUT_RESPECT_ROBOTS` | `true` | Honour robots.txt. A watch with `ignore_robots: true` overrides it, for sites you run yourself. |
 | `LOOKOUT_METRICS_BIND`, `LOOKOUT_METRICS_TOKEN` | off | Prometheus endpoint on its own port; see [metrics.md](metrics.md). |
 
-Behind the bundled web container every API request reaches the api from
-nginx, so set `LOOKOUT_TRUSTED_PROXIES` to the compose `frontend` network's
-range (`docker network inspect` shows it; `172.16.0.0/12` covers Docker's
-defaults). Otherwise the rate limit, and the per-IP sign-in lockout, is
-shared by all clients.
+Every API request reaches the api from web's nginx over the compose
+`backend` network, so the api must trust web's address **on `backend`**
+(not the `frontend` network). Compose pins web to `172.31.250.10` there and
+sets `LOOKOUT_TRUSTED_PROXIES` to it by default, so each browser gets its
+own rate limit and sign-in lockout. If you set `LOOKOUT_TRUSTED_PROXIES`
+yourself, keep web's address in it.
+
+With a TLS proxy in front, the hops are: browser, TLS proxy, web (nginx),
+api. nginx appends the address it sees, which is the TLS proxy's. For the
+api to see the browser, the TLS proxy must also set `X-Forwarded-For`, and
+its address as web sees it must be trusted too. For a proxy on the host
+that is the `frontend` network gateway (`docker network inspect
+lookout_frontend`, often `172.18.0.1`):
+`LOOKOUT_TRUSTED_PROXIES=172.31.250.10,172.18.0.1`. Without it, everyone
+behind the proxy shares one per-IP limit; the per-account lockout still
+works.
 
 ### Being polite to watched sites
 
@@ -277,7 +289,11 @@ Point it at `http://127.0.0.1:8080` (or join it to the compose project's `fronte
 
 1. Read the release notes for breaking changes and manual steps.
 2. [Back up](#backups-and-restore) the database.
-3. Update and restart:
+3. **Upgrading to the first version with accounts (v0.2):** existing watches and channels move into the `Default` workspace, and the first account created owns them. An `.env` copied from an older example may still say `LOOKOUT_WEB_BIND=0.0.0.0`, which the new loopback default does not override. Before restarting:
+   - set `LOOKOUT_WEB_BIND=127.0.0.1` in `.env`, and take any public reverse proxy in front of Lookout offline or restrict it to your own address;
+   - restart, then create the owner on the setup page from the host or through `ssh -L 8080:127.0.0.1:8080 <host>`;
+   - only then restore the bind or the proxy.
+4. Update and restart:
 
    ```bash
    git pull                       # or set LOOKOUT_VERSION to the new tag

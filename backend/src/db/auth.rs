@@ -133,26 +133,39 @@ pub async fn password_hash(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Option<
         .await
 }
 
-/// Set a new password and end every other session of the user.
+/// Set a new password and end every other session of the user. With
+/// `verified_hash` (a user changing their own password) the update only
+/// happens if the password is still the one they proved they know, so it
+/// cannot overwrite an operator's reset that landed in between; returns
+/// false then. The command-line reset passes `None` and always applies.
 pub async fn set_password(
     pool: &PgPool,
     user_id: Uuid,
     hash: &str,
+    verified_hash: Option<&str>,
     keep_session: Option<Uuid>,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<bool> {
     let mut tx = pool.begin().await?;
     // Row lock: serialises with create_session.
-    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
-        .bind(user_id)
-        .bind(hash)
-        .execute(&mut *tx)
-        .await?;
+    let updated = sqlx::query(
+        "UPDATE users SET password_hash = $2 WHERE id = $1 \
+           AND ($3::text IS NULL OR password_hash = $3)",
+    )
+    .bind(user_id)
+    .bind(hash)
+    .bind(verified_hash)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Ok(false);
+    }
     sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND id IS DISTINCT FROM $2")
         .bind(user_id)
         .bind(keep_session)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// The user's workspaces, oldest membership first.
@@ -194,10 +207,10 @@ pub async fn create_workspace(pool: &PgPool, user_id: Uuid, name: &str) -> sqlx:
 // --- Sessions ----------------------------------------------------------------
 
 pub struct NewSession<'a> {
-    /// The password hash the sign-in was verified against. The session is
-    /// only created if it is still the user's hash, so a password reset
-    /// that lands mid sign-in cannot be bypassed. `None` for first-run setup.
-    pub verified_hash: Option<&'a str>,
+    /// The password hash the sign-in was verified against (or that setup
+    /// wrote). The session is only created if it is still the user's hash,
+    /// so a password reset that lands in between cannot be bypassed.
+    pub verified_hash: &'a str,
     pub token_hash: &'a [u8],
     pub user_id: Uuid,
     pub workspace: WorkspaceId,
@@ -207,15 +220,18 @@ pub struct NewSession<'a> {
     pub ttl: Duration,
 }
 
-/// Create a session. `None` if the password changed since it was verified
-/// or the user was disabled. The user row is locked, so this serialises with
-/// [`set_password`]: either the reset sees and deletes this session, or this
-/// sees the new hash and refuses.
+/// Create a session. `None` if the password changed since it was verified,
+/// the user was disabled or is no longer a member of the workspace. The
+/// user and membership rows are locked, so this serialises with
+/// [`set_password`] and [`remove_member`]: either they see and delete this
+/// session, or this sees their change and refuses.
 pub async fn create_session(pool: &PgPool, s: &NewSession<'_>) -> sqlx::Result<Option<Uuid>> {
     let id = Uuid::new_v4();
     let created = sqlx::query(
-        "WITH u AS (SELECT id FROM users WHERE id = $3 AND disabled_at IS NULL \
-             AND ($9::text IS NULL OR password_hash = $9) FOR UPDATE) \
+        "WITH u AS (SELECT users.id FROM users \
+             JOIN memberships m ON m.user_id = users.id AND m.workspace_id = $4 \
+             WHERE users.id = $3 AND users.disabled_at IS NULL \
+               AND users.password_hash = $9 FOR UPDATE) \
          INSERT INTO sessions (id, token_hash, user_id, workspace_id, csrf_token, ip, user_agent, \
              expires_at) \
          SELECT $1, $2, u.id, $4, $5, $6, $7, now() + make_interval(secs => $8) FROM u",
@@ -361,15 +377,21 @@ pub struct NewApiToken<'a> {
     pub expires_at: Option<DateTime<Utc>>,
 }
 
+/// Create a token. `None` if the user is no longer a member of the
+/// workspace: the membership row is locked, so this serialises with
+/// [`remove_member`], which either sees and revokes the new token or makes
+/// this insert nothing.
 pub async fn create_token(
     pool: &PgPool,
     ws: WorkspaceId,
     t: &NewApiToken<'_>,
-) -> sqlx::Result<ApiToken> {
+) -> sqlx::Result<Option<ApiToken>> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO api_tokens (id, workspace_id, user_id, name, prefix, token_hash, role, \
+        "WITH m AS (SELECT user_id FROM memberships \
+             WHERE workspace_id = $2 AND user_id = $3 FOR KEY SHARE) \
+         INSERT INTO api_tokens (id, workspace_id, user_id, name, prefix, token_hash, role, \
              expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING {TOKEN_COLUMNS}"
+         SELECT $1, $2, m.user_id, $4, $5, $6, $7, $8 FROM m RETURNING {TOKEN_COLUMNS}"
     )))
     .bind(Uuid::new_v4())
     .bind(ws)
@@ -379,7 +401,7 @@ pub async fn create_token(
     .bind(t.hash)
     .bind(t.role)
     .bind(t.expires_at)
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await
 }
 
@@ -505,8 +527,23 @@ pub async fn add_member(
             .await?;
     let user_id = match (existing, password_hash) {
         (Some(id), _) => id,
-        (None, Some(hash)) => insert_user(&mut tx, email, display_name, hash).await?.id,
         (None, None) => return Ok(Err(MemberError::PasswordRequired)),
+        // Another workspace may create the same email at the same time: on
+        // conflict, take the account that won and leave its password alone.
+        (None, Some(hash)) => {
+            sqlx::query_scalar(
+                "WITH new AS (INSERT INTO users (id, email, display_name, password_hash) \
+                     VALUES ($1, $2, $3, $4) ON CONFLICT (email) DO NOTHING RETURNING id) \
+                 SELECT id FROM new UNION ALL \
+                 SELECT id FROM users WHERE email = $2::citext LIMIT 1",
+            )
+            .bind(Uuid::new_v4())
+            .bind(email)
+            .bind(display_name)
+            .bind(hash)
+            .fetch_one(&mut *tx)
+            .await?
+        }
     };
     if !add_membership(&mut tx, user_id, ws, role).await? {
         return Ok(Err(MemberError::AlreadyMember));
@@ -612,22 +649,39 @@ pub async fn is_locked(pool: &PgPool, keys: &[&str]) -> sqlx::Result<bool> {
 }
 
 /// Count a failed sign-in for `key`. Failures older than `window` are
-/// forgotten; reaching `max` locks the key for `window`. Returns true when
-/// this failure caused the lock.
+/// forgotten. Reaching `max` sets `locked_until` and restarts the count in
+/// the same statement, so a count at the limit always comes with a lock.
+/// Returns true when this failure caused the lock.
 pub async fn record_failure(
     pool: &PgPool,
     key: &str,
     max: u32,
     window: Duration,
 ) -> sqlx::Result<bool> {
+    // One row write: reaching `$2` sets `locked_until` and restarts the
+    // count together, so a count at the limit never exists without its
+    // lock. `now()` is fixed for the transaction, so a lock ending exactly
+    // `window` from now was set by this statement.
     sqlx::query_scalar(
-        "INSERT INTO login_throttle AS t (key, failures, window_start) VALUES ($1, 1, now()) \
+        "INSERT INTO login_throttle AS t (key, failures, window_start, locked_until) \
+         VALUES ($1, CASE WHEN $2 <= 1 THEN 0 ELSE 1 END, now(), \
+             CASE WHEN $2 <= 1 THEN now() + make_interval(secs => $3) END) \
          ON CONFLICT (key) DO UPDATE SET \
-             failures = CASE WHEN t.window_start <= now() - make_interval(secs => $3) \
-                 THEN 1 ELSE t.failures + 1 END, \
-             window_start = CASE WHEN t.window_start <= now() - make_interval(secs => $3) \
-                 THEN now() ELSE t.window_start END \
-         RETURNING failures = $2",
+             failures = CASE \
+                 WHEN t.window_start <= now() - make_interval(secs => $3) \
+                     THEN CASE WHEN $2 <= 1 THEN 0 ELSE 1 END \
+                 WHEN t.failures + 1 >= $2 THEN 0 \
+                 ELSE t.failures + 1 END, \
+             locked_until = CASE \
+                 WHEN (CASE WHEN t.window_start <= now() - make_interval(secs => $3) \
+                         THEN 1 ELSE t.failures + 1 END) >= $2 \
+                     THEN now() + make_interval(secs => $3) \
+                 ELSE t.locked_until END, \
+             window_start = CASE \
+                 WHEN t.window_start <= now() - make_interval(secs => $3) \
+                   OR t.failures + 1 >= $2 THEN now() \
+                 ELSE t.window_start END \
+         RETURNING failures = 0 AND locked_until = now() + make_interval(secs => $3)",
     )
     .bind(key)
     .bind(i32::try_from(max).unwrap_or(i32::MAX))
@@ -636,23 +690,24 @@ pub async fn record_failure(
     .await
 }
 
-/// Lock `key` for `window` from now and restart its count.
-pub async fn lock(pool: &PgPool, key: &str, window: Duration) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE login_throttle SET locked_until = now() + make_interval(secs => $2), \
-             failures = 0, window_start = now() WHERE key = $1",
-    )
-    .bind(key)
-    .bind(secs(window))
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
-pub async fn clear_failures(pool: &PgPool, key: &str) -> sqlx::Result<()> {
+/// Lift a lockout and forget the failures for `key` (operator reset).
+pub async fn unlock(pool: &PgPool, key: &str) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM login_throttle WHERE key = $1")
         .bind(key)
         .execute(pool)
         .await?;
+    Ok(())
+}
+
+/// After a successful sign-in, forget the failures for `key`. A lock that
+/// is still running is kept: a sign-in that raced a lockout cannot end it.
+pub async fn clear_failures(pool: &PgPool, key: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "DELETE FROM login_throttle WHERE key = $1 \
+           AND (locked_until IS NULL OR locked_until <= now())",
+    )
+    .bind(key)
+    .execute(pool)
+    .await?;
     Ok(())
 }

@@ -74,7 +74,7 @@ fn runner(pool: &PgPool, analyser: impl ChangeAnalyser + 'static, budget: u32) -
 async fn insert_watch(pool: &PgPool, url: &str, ai_enabled: bool) -> Uuid {
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO watches (id, name, url, interval_secs, ai_enabled) VALUES ($1, 'w', $2, 60, $3)",
+        "INSERT INTO watches (workspace_id, id, name, url, interval_secs, ai_enabled) VALUES ('00000000-0000-0000-0000-000000000001', $1, 'w', $2, 60, $3)",
     )
     .bind(id)
     .bind(url)
@@ -143,8 +143,8 @@ async fn deliveries(pool: &PgPool) -> i64 {
 async fn add_channel(pool: &PgPool, watch: Uuid) {
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO alert_channels (id, kind, name, config) \
-         VALUES ($1, 'webhook', 'hook', '{\"url\":\"https://hooks.example/\"}')",
+        "INSERT INTO alert_channels (workspace_id, id, kind, name, config) \
+         VALUES ('00000000-0000-0000-0000-000000000001', $1, 'webhook', 'hook', '{\"url\":\"https://hooks.example/\"}')",
     )
     .bind(id)
     .execute(pool)

@@ -82,6 +82,11 @@ services:
     environment:
       <<: *backend-env
       LOOKOUT_BIND: 0.0.0.0:8080
+      # Every API request arrives from web's nginx on `backend`, at the fixed
+      # address below. Trusting it gives each browser its own rate limit
+      # and sign-in lockout. Add your TLS proxy's address (comma separated)
+      # if it sets X-Forwarded-For too; see docs/self-hosting.md.
+      LOOKOUT_TRUSTED_PROXIES: ${LOOKOUT_TRUSTED_PROXIES:-${LOOKOUT_WEB_BACKEND_IP:-172.31.250.10}}
     tmpfs:
       - /tmp:size=16m
     # egress: the api fetches pages for filter previews (SSRF-guarded).
@@ -147,7 +152,11 @@ services:
       # Localhost by default (LOOKOUT_WEB_BIND), so first-run setup is not
       # open to the network; widen it after creating the owner account.
       - "${LOOKOUT_WEB_BIND:-127.0.0.1}:${LOOKOUT_WEB_PORT:-8080}:8080"
-    networks: [backend, frontend]
+    networks:
+      # A fixed address on backend, so the api can trust exactly this proxy.
+      backend:
+        ipv4_address: ${LOOKOUT_WEB_BACKEND_IP:-172.31.250.10}
+      frontend: {}
     depends_on:
       api:
         condition: service_healthy
@@ -214,6 +223,12 @@ networks:
   # No external access: db and api only talk to each other and to web.
   backend:
     internal: true
+    # Fixed so web's address (and LOOKOUT_TRUSTED_PROXIES) is stable. Change
+    # both LOOKOUT_BACKEND_SUBNET and LOOKOUT_WEB_BACKEND_IP if it clashes
+    # with a network on the host.
+    ipam:
+      config:
+        - subnet: ${LOOKOUT_BACKEND_SUBNET:-172.31.250.0/24}
   # Published port for web.
   frontend: {}
   # Outbound internet for fetching watched sites (worker, api previews).

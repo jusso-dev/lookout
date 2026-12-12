@@ -575,8 +575,8 @@ async fn reencrypt_moves_secrets_to_the_new_key() {
         body: None,
     };
     sqlx::query(
-        "INSERT INTO watches (id, name, url, interval_secs, request_secret) \
-         VALUES ($1, 'w', 'https://e.example/', 60, $2)",
+        "INSERT INTO watches (workspace_id, id, name, url, interval_secs, request_secret) \
+         VALUES ('00000000-0000-0000-0000-000000000001', $1, 'w', 'https://e.example/', 60, $2)",
     )
     .bind(watch)
     .bind(request.seal(&keyring(), watch))

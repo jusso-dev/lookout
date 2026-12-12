@@ -1,10 +1,10 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { CSRF, db, signedOut } from "../../test/db";
+import { CSRF, MOCK_PASSWORD, db, signedOut } from "../../test/db";
 import { expectNoSeriousA11yViolations } from "../../test/axe";
 import { renderApp } from "../../test/render";
 import { safeNext } from "../../features/auth/form";
 
-const PASSWORD = "correct horse battery";
+const PASSWORD = MOCK_PASSWORD;
 
 /** The form's error summary (the toast region is also an alert). */
 async function errorSummary() {
@@ -130,6 +130,21 @@ describe("account page", () => {
     await user.type(screen.getByLabelText("Current password"), PASSWORD);
     await user.click(screen.getByRole("button", { name: "Change password" }));
     expect(await screen.findByText(/Password changed/)).toBeInTheDocument();
+    expect(db.password).toBe("a brand new password");
+  });
+
+  it("creates a workspace and switches to it from the header", async () => {
+    const { user } = renderApp("/account");
+    await screen.findByRole("heading", { level: 1, name: "Account" });
+    await user.type(screen.getByLabelText("Workspace name"), "Client B");
+    await user.click(screen.getByRole("button", { name: "Create workspace" }));
+    expect(await screen.findByText(/Created Client B/)).toBeInTheDocument();
+    const switcher = await screen.findByRole("combobox", { name: "Workspace" });
+    const option = within(switcher).getByRole("option", { name: "Client B" });
+    await user.selectOptions(switcher, option);
+    await waitFor(() => {
+      expect(db.session.workspace?.name).toBe("Client B");
+    });
   });
 });
 

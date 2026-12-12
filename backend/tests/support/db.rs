@@ -43,17 +43,6 @@ impl TestDb {
         lookout::db::migrate(&db.pool)
             .await
             .expect("apply migrations");
-        // Tests that insert rows directly get the default workspace. Only
-        // test databases have this default; the app always names one.
-        for table in ["watches", "alert_channels", "tags", "import_jobs"] {
-            db.pool
-                .execute(sqlx::AssertSqlSafe(format!(
-                    "ALTER TABLE {table} ALTER COLUMN workspace_id \
-                     SET DEFAULT '00000000-0000-0000-0000-000000000001'"
-                )))
-                .await
-                .expect("set test workspace default");
-        }
         Some(db)
     }
 

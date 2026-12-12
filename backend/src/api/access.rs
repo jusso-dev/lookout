@@ -104,9 +104,11 @@ pub const POLICY: &[(&str, &str, Role)] = &[
 pub const INSTANCE_ADMIN: &[(&str, &str)] =
     &[("PUT", "/settings/retention"), ("POST", "/admin/prune")];
 
-/// Routes an API token may not call: they change credentials or who has
-/// access, so a leaked script token cannot extend itself, lock people out
-/// or add members. They need a signed-in browser session (or auth `none`).
+/// Routes that change credentials or who has access. They need a signed-in
+/// browser session: an API token gets `session_required`, so a leaked
+/// script token cannot extend itself, lock people out or add members; and
+/// `LOOKOUT_AUTH_MODE=none` gets `auth_disabled`, so auth-off mode never
+/// creates accounts that would outlive it (or use up first-run setup).
 pub const SESSION_ONLY: &[(&str, &str)] = &[
     ("POST", "/tokens"),
     ("POST", "/me/password"),
@@ -229,12 +231,25 @@ pub async fn require(
     {
         return Err(ApiError::forbidden());
     }
-    if matches!(access.via, Via::Token(_)) && listed(SESSION_ONLY, request.method(), &route) {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "session_required",
-            "API tokens cannot do this; sign in to the UI instead",
-        ));
+    if listed(SESSION_ONLY, request.method(), &route) {
+        match access.via {
+            Via::Session(_) => {}
+            Via::Token(_) => {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "session_required",
+                    "API tokens cannot do this; sign in to the UI instead",
+                ));
+            }
+            // Auth off: no accounts may be created or changed, or the
+            // first one would use up first-run setup with no owner.
+            Via::Open => {
+                return Err(ApiError::bad_request(
+                    "auth_disabled",
+                    "accounts cannot be changed while LOOKOUT_AUTH_MODE=none",
+                ));
+            }
+        }
     }
     request.extensions_mut().insert(access);
     Ok(next.run(request).await)
