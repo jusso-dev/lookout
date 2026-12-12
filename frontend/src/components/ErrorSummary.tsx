@@ -11,6 +11,8 @@ export interface ErrorSummaryProps {
   /** Change this (e.g. a submit counter) to move focus to the summary again. */
   focusKey: number;
   title?: string;
+  /** Optional hook called before focusing a field (e.g. to switch tabs). */
+  onSelectField?: (fieldId: string) => void;
 }
 
 /**
@@ -21,6 +23,7 @@ export function ErrorSummary({
   errors,
   focusKey,
   title = "There is a problem",
+  onSelectField,
 }: ErrorSummaryProps) {
   const ref = useRef<HTMLDivElement>(null);
 
@@ -49,9 +52,18 @@ export function ErrorSummary({
               href={`#${e.fieldId}`}
               onClick={(ev) => {
                 ev.preventDefault();
+                onSelectField?.(e.fieldId);
                 const el = document.getElementById(e.fieldId);
-                el?.focus();
-                el?.scrollIntoView({ block: "center" });
+                if (el) {
+                  el.focus();
+                  el.scrollIntoView({ block: "center" });
+                } else {
+                  setTimeout(() => {
+                    const later = document.getElementById(e.fieldId);
+                    later?.focus();
+                    later?.scrollIntoView({ block: "center" });
+                  }, 0);
+                }
               }}
             >
               {e.message}

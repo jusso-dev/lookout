@@ -21,7 +21,8 @@ describe("Change detail", () => {
     const signals = screen.getByRole("region", { name: "Signals" });
     const items = within(signals).getAllByRole("listitem");
     expect(items[0]).toHaveTextContent("defacement_phrase");
-    expect(items[1]).toHaveTextContent("new_script_source");
+    expect(items[0]).toHaveTextContent("vs previous");
+    expect(items[1]).toHaveTextContent("new_script_src");
 
     const diff = screen.getByRole("region", { name: "Text diff" });
     const table = within(diff).getByRole("table");
@@ -307,6 +308,54 @@ describe("Change detail", () => {
       await user.click(within(dialog).getByRole("button", { name: "Add ignore selector" }));
       expect(await within(dialog).findByText(/:has\(\) is too slow/)).toBeInTheDocument();
       expect(db.watches[0]?.ignore_selectors).toEqual([]);
+    });
+  });
+
+  describe("trusted baseline, signal comparison, and allow this host", () => {
+    it("displays vs baseline comparison label and lets operators allow script hosts", async () => {
+      seedDefault();
+      db.changes[0] = makeChange({
+        signals: [
+          {
+            rule_id: "new_script_src",
+            severity: "high",
+            message: "New script from cdn.evil.example (https://cdn.evil.example/a.js)",
+            details: { hosts: ["cdn.evil.example"], urls: ["https://cdn.evil.example/a.js"] },
+            compared_to: "baseline",
+          },
+        ],
+      });
+      const { user } = renderApp(`/changes/${C1}`);
+      const signals = await screen.findByRole("region", { name: "Signals" });
+      expect(within(signals).getByText("vs baseline")).toBeInTheDocument();
+      const allowBtn = await within(signals).findByRole("button", { name: "Allow this host" });
+      await user.click(allowBtn);
+      expect(
+        await screen.findByText(/Added cdn\.evil\.example to this watch's script allowlist/),
+      ).toBeInTheDocument();
+      expect(db.watches[0]?.script_allowlist).toEqual(["cdn.evil.example"]);
+      expect(
+        await within(signals).findByRole("button", { name: "Allowed (cdn.evil.example)" }),
+      ).toBeDisabled();
+    });
+
+    it("hides allow-host and set-baseline buttons for viewers", async () => {
+      seedDefault();
+      db.session = { ...db.session, role: "viewer" };
+      renderApp(`/changes/${C1}`);
+      await screen.findByRole("region", { name: "Signals" });
+      expect(screen.queryByRole("button", { name: /Allow/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Set as trusted baseline/ })).toBeNull();
+    });
+
+    it("sets the change's to_snapshot_id as trusted baseline", async () => {
+      seedDefault();
+      const { user } = renderApp(`/changes/${C1}`);
+      const btn = await screen.findByRole("button", { name: "Set as trusted baseline" });
+      await user.click(btn);
+      expect(await screen.findByText("Snapshot set as trusted baseline.")).toBeInTheDocument();
+      expect(db.watches[0]?.baseline_snapshot_id).toBe("99999999-9999-4999-8999-999999999992");
+      expect(await screen.findByRole("button", { name: "Trusted baseline" })).toBeDisabled();
     });
   });
 });

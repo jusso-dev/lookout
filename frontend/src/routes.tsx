@@ -67,6 +67,18 @@ export const routes: RouteObject[] = [
             }),
           },
           {
+            path: "storage",
+            lazy: async () => ({
+              Component: (await import("./pages/StoragePage")).StoragePage,
+            }),
+          },
+          {
+            path: "import-export",
+            lazy: async () => ({
+              Component: (await import("./pages/ImportExportPage")).ImportExportPage,
+            }),
+          },
+          {
             path: "settings",
             lazy: async () => ({ Component: (await import("./pages/SettingsPage")).SettingsPage }),
           },

@@ -1,3 +1,4 @@
+import { useContext, useState } from "react";
 import { useSearchParams } from "react-router";
 import type { Watch } from "../api/types";
 import { Badge } from "../components/Badge";
@@ -6,15 +7,22 @@ import { EmptyState } from "../components/EmptyState";
 import { ErrorState } from "../components/ErrorState";
 import { Link } from "../components/Link";
 import { PageHeader } from "../components/PageHeader";
+import { Select } from "../components/Select";
 import { Skeleton } from "../components/Skeleton";
 import { Table, type Column } from "../components/Table";
 import { Time } from "../components/Time";
 import { WatchStatusBadge } from "../components/WatchStatusBadge";
+import { SessionContext } from "../features/auth/session-context";
 import { useUnreviewedCounts, type UnreviewedCounts } from "../features/changes/hooks";
+import { useTags } from "../features/tags/hooks";
+import { TagBadge } from "../features/tags/TagBadge";
+import { TagManagerDialog } from "../features/tags/TagManagerDialog";
 import { useWatchList, WATCH_PAGE_SIZE } from "../features/watches/hooks";
 import { formatInterval } from "../lib/format";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 import { watchLabel } from "../lib/watchStatus";
+
+const ALL_TAGS = "all";
 
 function unreviewedCell(w: Watch, counts: UnreviewedCounts | undefined) {
   const n = w.unreviewed_count ?? counts?.byWatch.get(w.id);
@@ -32,10 +40,17 @@ function unreviewedCell(w: Watch, counts: UnreviewedCounts | undefined) {
 
 export function WatchesPage() {
   useDocumentTitle("Watches");
+  const session = useContext(SessionContext);
   const [params, setParams] = useSearchParams();
   const offset = Math.max(0, Number(params.get("offset") ?? 0) || 0);
-  const list = useWatchList(offset);
+  const activeTag = params.get("tag") || null;
+  const [manageTagsOpen, setManageTagsOpen] = useState(false);
+
+  const list = useWatchList(offset, activeTag);
   const counts = useUnreviewedCounts();
+  const tagsQuery = useTags();
+  const tags = tagsQuery.data?.items ?? [];
+  const canEdit = session?.role !== "viewer";
 
   const columns: Column<Watch>[] = [
     {
@@ -45,10 +60,24 @@ export function WatchesPage() {
       rowHeader: true,
       cell: (w) => (
         <div className="watch-cell">
-          <Link to={`/watches/${w.id}`} className="watch-link">
-            {watchLabel(w)}
-          </Link>
+          <div className="row">
+            <Link to={`/watches/${w.id}`} className="watch-link">
+              {watchLabel(w)}
+            </Link>
+            {w.selector_warning ? (
+              <Badge tone="warning" srPrefix="Warning:">
+                selector empty
+              </Badge>
+            ) : null}
+          </div>
           {w.name ? <span className="truncate-url muted">{w.url}</span> : null}
+          {w.tags && w.tags.length > 0 ? (
+            <div className="tag-list" aria-label="Tags">
+              {w.tags.map((t) => (
+                <TagBadge key={t.id} tag={t} />
+              ))}
+            </div>
+          ) : null}
         </div>
       ),
     },
@@ -62,7 +91,10 @@ export function WatchesPage() {
       key: "interval",
       label: "Interval",
       header: "Interval",
-      cell: (w) => formatInterval(w.interval_secs),
+      cell: (w) =>
+        w.schedule?.kind === "cron" && w.schedule.cron
+          ? w.schedule.cron
+          : formatInterval(w.interval_secs),
     },
     {
       key: "checked",
@@ -89,9 +121,17 @@ export function WatchesPage() {
   const page = Math.floor(offset / WATCH_PAGE_SIZE) + 1;
   const pages = Math.max(1, Math.ceil(total / WATCH_PAGE_SIZE));
 
-  function goTo(nextOffset: number) {
-    setParams(nextOffset > 0 ? { offset: String(nextOffset) } : {});
+  function updateParams(nextOffset: number, nextTag: string | null) {
+    const next: Record<string, string> = {};
+    if (nextOffset > 0) next.offset = String(nextOffset);
+    if (nextTag) next.tag = nextTag;
+    setParams(next);
   }
+
+  const tagOptions = [
+    { value: ALL_TAGS, label: "All tags" },
+    ...tags.map((t) => ({ value: t.id, label: `${t.name} (${t.watch_count})` })),
+  ];
 
   return (
     <>
@@ -99,11 +139,40 @@ export function WatchesPage() {
         title="Watches"
         description={list.data ? `${total} ${total === 1 ? "watch" : "watches"}` : undefined}
         actions={
-          <Link to="/watches/new" variant="button" className="btn-primary">
-            Add watch
-          </Link>
+          <>
+            {canEdit ? (
+              <Button
+                onClick={() => {
+                  setManageTagsOpen(true);
+                }}
+              >
+                Manage tags
+              </Button>
+            ) : null}
+            <Link to="/import-export" variant="button">
+              Import / Export
+            </Link>
+            <Link to="/watches/new" variant="button" className="btn-primary">
+              Add watch
+            </Link>
+          </>
         }
       />
+
+      {tags.length > 0 || activeTag ? (
+        <div className="filter-bar">
+          <Select
+            label="Filter by tag"
+            value={activeTag ?? ALL_TAGS}
+            options={tagOptions}
+            onChange={(e) => {
+              const v = e.target.value;
+              updateParams(0, v === ALL_TAGS ? null : v);
+            }}
+          />
+        </div>
+      ) : null}
+
       {list.isPending ? (
         <Skeleton rows={6} label="Loading watches" />
       ) : list.isError ? (
@@ -114,17 +183,34 @@ export function WatchesPage() {
           retrying={list.isFetching}
         />
       ) : list.data.items.length === 0 && offset === 0 ? (
-        <EmptyState
-          title="No watches yet"
-          action={
-            <Link to="/watches/new" variant="button" className="btn-primary">
-              Add your first watch
-            </Link>
-          }
-        >
-          A watch fetches a URL on a schedule and records every change. Add one for each page you
-          want to monitor for defacement.
-        </EmptyState>
+        activeTag ? (
+          <EmptyState
+            title="No watches with this tag"
+            action={
+              <Button
+                onClick={() => {
+                  updateParams(0, null);
+                }}
+              >
+                Show all watches
+              </Button>
+            }
+          >
+            No watches are tagged with the selected tag.
+          </EmptyState>
+        ) : (
+          <EmptyState
+            title="No watches yet"
+            action={
+              <Link to="/watches/new" variant="button" className="btn-primary">
+                Add your first watch
+              </Link>
+            }
+          >
+            A watch fetches a URL on a schedule and records every change. Add one for each page you
+            want to monitor for defacement.
+          </EmptyState>
+        )
       ) : (
         <div className="stack">
           <Table
@@ -140,7 +226,7 @@ export function WatchesPage() {
                 size="sm"
                 disabled={offset === 0}
                 onClick={() => {
-                  goTo(Math.max(0, offset - WATCH_PAGE_SIZE));
+                  updateParams(Math.max(0, offset - WATCH_PAGE_SIZE), activeTag);
                 }}
               >
                 Previous
@@ -152,7 +238,7 @@ export function WatchesPage() {
                 size="sm"
                 disabled={offset + WATCH_PAGE_SIZE >= total}
                 onClick={() => {
-                  goTo(offset + WATCH_PAGE_SIZE);
+                  updateParams(offset + WATCH_PAGE_SIZE, activeTag);
                 }}
               >
                 Next
@@ -161,6 +247,13 @@ export function WatchesPage() {
           ) : null}
         </div>
       )}
+
+      <TagManagerDialog
+        open={manageTagsOpen}
+        onClose={() => {
+          setManageTagsOpen(false);
+        }}
+      />
     </>
   );
 }

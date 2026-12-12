@@ -1,17 +1,32 @@
 import type {
+  AiStatusInfo,
   ApiToken,
   Channel,
   ChangeDetail,
   Delivery,
+  ImportReport,
   Member,
+  PruneReport,
+  RetentionOverrides,
+  RetentionPolicy,
   SessionInfo,
   SessionState,
+  Tag,
   Workspace,
   Snapshot,
   Watch,
 } from "../api/types";
 import { resetPassword } from "./credentials";
-import { makeChange, makeChannel, makeDelivery, makeSnapshot, makeWatch } from "./fixtures";
+import {
+  DEFAULT_RETENTION_POLICY,
+  makeAiStatus,
+  makeChange,
+  makeChannel,
+  makeDelivery,
+  makeSnapshot,
+  makeTag,
+  makeWatch,
+} from "./fixtures";
 
 /** In-memory backend state for MSW handlers. Reset after every test. */
 export interface Db {
@@ -27,6 +42,15 @@ export interface Db {
   deliveries: Delivery[];
   /** Every channel secret the API was sent, to prove it is never echoed. */
   secrets: string[];
+  tags: Tag[];
+  /** Watch id to mapped tag ids. */
+  watchTags: Record<string, string[]>;
+  aiStatus: AiStatusInfo;
+  retentionDefaults: RetentionPolicy;
+  retentionOverrides: RetentionOverrides;
+  lastPrune: PruneReport | null;
+  databaseBytes: number | null;
+  importJobs: ImportReport[];
   session: SessionState;
   tokens: ApiToken[];
   members: Member[];
@@ -78,6 +102,20 @@ function empty(): Db {
     watchChannels: {},
     deliveries: [],
     secrets: [],
+    tags: [],
+    watchTags: {},
+    aiStatus: makeAiStatus(),
+    retentionDefaults: { ...DEFAULT_RETENTION_POLICY },
+    retentionOverrides: {
+      days: null,
+      snapshots: null,
+      errors_days: null,
+      deliveries_days: null,
+      audit_days: null,
+    },
+    lastPrune: null,
+    databaseBytes: 8_705_715,
+    importJobs: [],
     session: ownerSession(),
     tokens: [],
     members: [
@@ -114,13 +152,25 @@ export function resetDb() {
 
 /** A small realistic dataset used by most screen tests. */
 export function seedDefault() {
-  const w1 = makeWatch();
+  const t1 = makeTag();
+  const t2 = makeTag({
+    id: "ttttttt2-tttt-4ttt-8ttt-ttttttttttt2",
+    name: "Staging",
+    colour: "#1D4ED8",
+    watch_count: 1,
+  });
+  db.tags = [t1, t2];
+
+  const w1 = makeWatch({
+    tags: [{ id: t1.id, name: t1.name, colour: t1.colour }],
+  });
   const w2 = makeWatch({
     id: "44444444-4444-4444-8444-444444444444",
     name: null,
     url: "https://status.example.org/very/long/path/that/should/wrap/on/narrow/screens?x=1",
     consecutive_failures: 3,
     last_error: "connection refused",
+    tags: [{ id: t2.id, name: t2.name, colour: t2.colour }],
   });
   const w3 = makeWatch({
     id: "55555555-5555-4555-8555-555555555555",
@@ -129,8 +179,11 @@ export function seedDefault() {
     enabled: false,
     last_checked_at: null,
     last_changed_at: null,
+    tags: [],
   });
   db.watches = [w1, w2, w3];
+  db.watchTags = { [w1.id]: [t1.id], [w2.id]: [t2.id], [w3.id]: [] };
+
   db.changes = [
     makeChange(),
     makeChange({
@@ -150,6 +203,20 @@ export function seedDefault() {
   ];
   db.snapshots = [
     makeSnapshot(),
+    makeSnapshot({
+      id: SNAP_AFTER,
+      fetched_at: "2026-12-10T08:00:00Z",
+      status_code: 200,
+      content_hash: "def456",
+      error: null,
+    }),
+    makeSnapshot({
+      id: SNAP_BEFORE,
+      fetched_at: "2026-12-10T07:55:00Z",
+      status_code: 200,
+      content_hash: "aaa111",
+      error: null,
+    }),
     makeSnapshot({
       id: "88888888-8888-4888-8888-888888888888",
       fetched_at: "2026-12-11T09:50:00Z",
@@ -185,7 +252,7 @@ export function seedDefault() {
     [SNAP_BEFORE]: "<h1>Welcome</h1>\n<p>Footer</p>\n",
     [SNAP_AFTER]: HOSTILE_BODY,
   };
-  return { w1, w2, w3, ch1, ch2 };
+  return { w1, w2, w3, ch1, ch2, t1, t2 };
 }
 
 export const SNAP_BEFORE = "99999999-9999-4999-8999-999999999991";

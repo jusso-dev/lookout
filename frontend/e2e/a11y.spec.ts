@@ -63,7 +63,10 @@ test.describe("user preferences", () => {
 
   test("forced colours keeps focus, badges and diff markers visible", async ({ page }) => {
     await page.emulateMedia({ forcedColors: "active" });
-    for (const r of [ROUTES[5], ROUTES[8]]) {
+    const forcedRoutes = ROUTES.filter(
+      (r) => r.path.startsWith("/changes/") || r.path === "/catalogue",
+    );
+    for (const r of forcedRoutes) {
       await visit(page, r.path, r.heading);
       await expectNoHorizontalScroll(page);
       await expectAccessible(page);

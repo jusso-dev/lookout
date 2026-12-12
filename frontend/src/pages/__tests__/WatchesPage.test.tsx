@@ -107,4 +107,45 @@ describe("Watches list", () => {
     expect(await screen.findByRole("link", { name: "Watch 55" })).toBeInTheDocument();
     expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
   });
+
+  it("shows tag badges, selector warning badge, filters by tag, and manages tags", async () => {
+    const { t1 } = seedDefault();
+    db.watches[0] = { ...db.watches[0]!, selector_warning: true, include_empty_checks: 3 };
+    const { user } = renderApp("/watches");
+    const table = await screen.findByRole("table", { name: "Watches" });
+    expect(within(table).getByText("Production")).toBeInTheDocument();
+    expect(within(table).getByText("selector empty")).toBeInTheDocument();
+
+    // Filter by tag
+    await user.selectOptions(screen.getByRole("combobox", { name: "Filter by tag" }), t1.id);
+    await vi.waitFor(() => {
+      expect(
+        within(screen.getByRole("table", { name: "Watches" })).getAllByRole("row"),
+      ).toHaveLength(2);
+    });
+
+    // Manage tags CRUD
+    await user.click(screen.getByRole("button", { name: "Manage tags" }));
+    const dialog = screen.getByRole("dialog", { name: "Manage tags" });
+    await user.type(within(dialog).getByRole("textbox", { name: "New tag name" }), "Critical");
+    await user.click(within(dialog).getByRole("button", { name: "Colour red" }));
+    await user.click(within(dialog).getByRole("button", { name: "Create tag" }));
+    expect(await screen.findByText('Created tag "Critical".')).toBeInTheDocument();
+
+    // Rename & recolour
+    await user.click(within(dialog).getByRole("button", { name: "Edit Critical" }));
+    const renameInput = within(dialog).getByRole("textbox", { name: "Tag name" });
+    await user.clear(renameInput);
+    await user.type(renameInput, "Tier 1");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await screen.findByText('Saved tag "Tier 1".')).toBeInTheDocument();
+
+    // Delete with confirmation noting watches keep running
+    await user.click(within(dialog).getByRole("button", { name: "Delete Tier 1" }));
+    const confirm = screen.getByRole("alertdialog", { name: 'Delete tag "Tier 1"?' });
+    expect(confirm).toHaveTextContent(/watches keep running/i);
+    await user.click(within(confirm).getByRole("button", { name: "Delete tag" }));
+    expect(await screen.findByText('Deleted tag "Tier 1".')).toBeInTheDocument();
+    await expectNoSeriousA11yViolations();
+  });
 });

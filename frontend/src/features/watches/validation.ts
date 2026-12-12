@@ -1,4 +1,13 @@
-import type { Watch, WatchInput } from "../../api/types";
+import type {
+  ExtractMode,
+  RequestMethod,
+  ScheduleSpec,
+  Severity,
+  TriggerRules,
+  Watch,
+  WatchInput,
+  WatchRequestInput,
+} from "../../api/types";
 import {
   MIN_INTERVAL_SECS,
   partsToSecs,
@@ -10,23 +19,96 @@ export const MAX_URL_LENGTH = 2048;
 export const MAX_NAME_LENGTH = 200;
 export const MAX_SELECTORS = 50;
 export const MAX_SELECTOR_LENGTH = 500;
+export const MAX_ALLOWLIST = 100;
+export const MAX_PATTERNS = 20;
+export const MAX_PATTERN_LENGTH = 500;
+export const MAX_TIMEOUT_SECS = 120;
+export const MAX_RETENTION_DAYS = 36500;
+export const MAX_RETENTION_SNAPSHOTS = 1000000;
+
+export interface HeaderRow {
+  id: string;
+  name: string;
+  /** Empty string when `stored` is true and unchanged (sends `null` to preserve stored value). */
+  value: string;
+  /** True when the backend already stores a value for this header name. */
+  stored: boolean;
+}
 
 export interface WatchFormValues {
   name: string;
   url: string;
   interval: IntervalParts;
   enabled: boolean;
+  tag_ids: string[];
+
+  // Filters
+  extract_mode: ExtractMode;
+  json_path: string;
   include_selectors: string[];
   exclude_selectors: string[];
   ignore_selectors: string[];
+  ignore_text: string[];
+  ignore_regex: string[];
+  ignore_whitespace: boolean;
+  ignore_case: boolean;
+
+  // Schedule
+  schedule_kind: "interval" | "cron";
+  cron: string;
+  timezone: string;
+  active_hours_enabled: boolean;
+  active_hours_start: string;
+  active_hours_end: string;
+  active_hours_days: number[];
+
+  // Request
+  request_method: RequestMethod;
+  request_user_agent: string;
+  request_timeout_secs: string;
+  request_headers: HeaderRow[];
+  request_body_set: boolean;
+  request_body_mode: "keep" | "replace" | "clear";
+  request_body: string;
+
+  // Triggers
+  trigger_appears: string[];
+  trigger_disappears: string[];
+  trigger_regex: string[];
+  trigger_min_change_percent: string;
+
+  // Defacement, AI & Retention
+  alert_min_severity: Severity | "inherit";
+  ignore_robots: boolean;
+  script_allowlist: string[];
+  severity_overrides: Record<string, Severity>;
+  ai_enabled: boolean;
+  retention_days: string;
+  retention_snapshots: string;
 }
 
 export type WatchField =
-  "name" | "url" | "interval" | "include_selectors" | "exclude_selectors" | "ignore_selectors";
+  | "name"
+  | "url"
+  | "interval"
+  | "extract_mode"
+  | "json_path"
+  | "include_selectors"
+  | "exclude_selectors"
+  | "ignore_selectors"
+  | "ignore_text"
+  | "ignore_regex"
+  | "schedule"
+  | "request"
+  | "trigger_rules"
+  | "script_allowlist"
+  | "severity_overrides"
+  | "retention_days"
+  | "retention_snapshots";
 
 export type WatchErrors = Partial<Record<WatchField, string>>;
 
-/** Mirrors the API rules: http(s) only, <= 2048 chars, interval >= 60 s. */
+/** Mirrors the API rules: http(s) only, <= 2048 chars. */
 export function validateUrl(raw: string): string | undefined {
   const url = raw.trim();
   if (!url) return "Enter the URL to watch";
@@ -44,23 +126,103 @@ export function validateUrl(raw: string): string | undefined {
   return undefined;
 }
 
-function cleanSelectors(list: string[]): string[] {
+function cleanList(list: string[]): string[] {
   return list.map((s) => s.trim()).filter(Boolean);
 }
 
-/** Client-side selector checks, shared with the filter preview. */
+function isXPath(selector: string): boolean {
+  return selector.startsWith("xpath:") || selector.startsWith("/") || selector.startsWith("(");
+}
+
+/** Client-side selector checks, shared with the filter preview. Supports CSS and XPath. */
 export function validateSelectorField(list: string[]): string | undefined {
-  const cleaned = cleanSelectors(list);
+  const cleaned = cleanList(list);
   if (cleaned.length > MAX_SELECTORS) return `Use ${MAX_SELECTORS} selectors or fewer`;
   const long = cleaned.find((s) => s.length > MAX_SELECTOR_LENGTH);
   if (long) return `Each selector must be ${MAX_SELECTOR_LENGTH} characters or fewer`;
   if (typeof document !== "undefined") {
     for (const s of cleaned) {
+      if (isXPath(s)) continue;
       try {
         document.createDocumentFragment().querySelector(s);
       } catch {
         return `"${s}" is not a valid CSS selector`;
       }
+    }
+  }
+  return undefined;
+}
+
+/** Validate a hostname matching backend `validate_allowlist` rules (domain like `cdn.example.com`). */
+export function isValidAllowlistHost(raw: string): boolean {
+  const trimmed = raw.trim().replace(/\.$/, "");
+  if (!trimmed || trimmed.length > 253) return false;
+  if (/[/:@*\s]/.test(trimmed)) return false;
+  if (!trimmed.includes(".")) return false;
+  // Reject IPv4 literals (backend requires Domain, not IP)
+  if (/^\d+(\.\d+){3}$/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(`https://${trimmed}`);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      Boolean(host) && host.includes(".") && !host.startsWith("[") && !/^\d+(\.\d+){3}$/.test(host)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function validateAllowlistField(list: string[]): string | undefined {
+  const cleaned = cleanList(list);
+  if (cleaned.length > MAX_ALLOWLIST) return `Use ${MAX_ALLOWLIST} hosts or fewer`;
+  for (const h of cleaned) {
+    if (!isValidAllowlistHost(h)) {
+      return `"${h}" is not a host name like cdn.example.com`;
+    }
+  }
+  return undefined;
+}
+
+function validatePatternList(list: string[], label: string): string | undefined {
+  const cleaned = cleanList(list);
+  if (cleaned.length > MAX_PATTERNS) return `${label} must have at most ${MAX_PATTERNS} entries`;
+  const long = cleaned.find((s) => s.length > MAX_PATTERN_LENGTH);
+  if (long) return `Each entry must be ${MAX_PATTERN_LENGTH} characters or fewer`;
+  return undefined;
+}
+
+function validateWholeNumber(
+  raw: string,
+  min: number,
+  max: number,
+  label: string,
+): string | undefined {
+  const t = raw.trim();
+  if (!t) return undefined;
+  if (!/^\d+$/.test(t)) return `${label} must be a whole number from ${min} to ${max}`;
+  const n = Number(t);
+  if (n < min || n > max) return `${label} must be a whole number from ${min} to ${max}`;
+  return undefined;
+}
+
+export function validateScheduleValues(v: WatchFormValues): string | undefined {
+  if (v.schedule_kind === "cron") {
+    const expr = v.cron.trim();
+    if (!expr) return "Enter a five-field cron expression";
+    if (expr.split(/\s+/).length !== 5) {
+      return "Cron must have five fields: minute hour day-of-month month day-of-week";
+    }
+  }
+  if (v.active_hours_enabled) {
+    const hhmm = /^\d{1,2}:\d{2}$/;
+    if (!hhmm.test(v.active_hours_start.trim()) || !hhmm.test(v.active_hours_end.trim())) {
+      return "Active hours start and end must be times like 09:00";
+    }
+    if (v.active_hours_start.trim() === v.active_hours_end.trim()) {
+      return "Active hours start and end must differ";
+    }
+    if (v.active_hours_days.length === 0) {
+      return "Select at least one day for active hours";
     }
   }
   return undefined;
@@ -76,23 +238,179 @@ export function validateWatch(v: WatchFormValues): WatchErrors {
   const secs = partsToSecs(v.interval);
   if (secs === null) errors.interval = "Enter a whole number for the custom interval";
   else if (secs < MIN_INTERVAL_SECS) errors.interval = "Interval must be at least 60 seconds";
+
   for (const field of ["include_selectors", "exclude_selectors", "ignore_selectors"] as const) {
     const e = validateSelectorField(v[field]);
     if (e) errors[field] = e;
   }
+
+  if (v.extract_mode === "json" && v.json_path.trim().length > 500) {
+    errors.json_path = "JSONPath must be 500 characters or fewer";
+  }
+
+  const ignoreTextErr = validatePatternList(v.ignore_text, "Ignore text");
+  if (ignoreTextErr) errors.ignore_text = ignoreTextErr;
+  const ignoreRegexErr = validatePatternList(v.ignore_regex, "Ignore regex");
+  if (ignoreRegexErr) errors.ignore_regex = ignoreRegexErr;
+
+  const schedErr = validateScheduleValues(v);
+  if (schedErr) errors.schedule = schedErr;
+
+  const timeoutErr = validateWholeNumber(v.request_timeout_secs, 1, MAX_TIMEOUT_SECS, "Timeout");
+  if (timeoutErr) errors.request = timeoutErr;
+  else if (v.extract_mode === "json" && v.request_method === "HEAD") {
+    errors.request = "HEAD returns no body, so it cannot be used with JSON extract mode";
+  } else {
+    for (const row of v.request_headers) {
+      const name = row.name.trim();
+      const val = row.value;
+      if (!name && !val && !row.stored) continue;
+      if (!name) {
+        errors.request = "Each custom header must have a name";
+        break;
+      }
+      if (!row.stored && !val) {
+        errors.request = `Enter a value for header "${name}"`;
+        break;
+      }
+    }
+  }
+
+  if (v.trigger_min_change_percent.trim()) {
+    const n = Number(v.trigger_min_change_percent.trim());
+    if (!Number.isFinite(n) || n < 0 || n > 100) {
+      errors.trigger_rules = "Minimum change percent must be between 0 and 100";
+    }
+  }
+
+  const allowErr = validateAllowlistField(v.script_allowlist);
+  if (allowErr) errors.script_allowlist = allowErr;
+
+  const daysErr = validateWholeNumber(v.retention_days, 0, MAX_RETENTION_DAYS, "Retention days");
+  if (daysErr) errors.retention_days = daysErr;
+  const snapsErr = validateWholeNumber(
+    v.retention_snapshots,
+    0,
+    MAX_RETENTION_SNAPSHOTS,
+    "Retention snapshots",
+  );
+  if (snapsErr) errors.retention_snapshots = snapsErr;
+
   return errors;
 }
 
-export function toWatchInput(v: WatchFormValues): WatchInput {
+export function buildScheduleSpec(v: WatchFormValues): ScheduleSpec {
+  const hasCustom =
+    v.schedule_kind === "cron" || v.active_hours_enabled || Boolean(v.timezone.trim());
+  if (!hasCustom) return {};
+  const spec: ScheduleSpec = {
+    kind: v.schedule_kind,
+  };
+  if (v.schedule_kind === "cron") spec.cron = v.cron.trim();
+  if (v.timezone.trim()) spec.timezone = v.timezone.trim();
+  if (v.active_hours_enabled) {
+    spec.active_hours = {
+      start: v.active_hours_start.trim(),
+      end: v.active_hours_end.trim(),
+      days: [...v.active_hours_days].sort((a, b) => a - b),
+    };
+  }
+  return spec;
+}
+
+function buildRequestInput(v: WatchFormValues, initial?: Watch): WatchRequestInput | undefined {
+  const nonEmptyHeaders = v.request_headers.filter((h) => h.name.trim() !== "");
+  const headersChanged =
+    nonEmptyHeaders.some((h) => !h.stored || h.value !== "") ||
+    (initial?.request?.header_names ?? []).length !== nonEmptyHeaders.length;
+  const hasHeaders = nonEmptyHeaders.length > 0;
+  const ua = v.request_user_agent.trim() || null;
+  const timeout = v.request_timeout_secs.trim() ? Number(v.request_timeout_secs.trim()) : null;
+  const bodyChanged = v.request_body_mode !== "keep";
+
+  const isAllDefault =
+    v.request_method === "GET" &&
+    ua === null &&
+    timeout === null &&
+    !hasHeaders &&
+    !v.request_body_set &&
+    !bodyChanged &&
+    !headersChanged;
+  if (isAllDefault && !initial?.request?.header_names.length && !initial?.request?.body_set) {
+    return undefined;
+  }
+
+  const req: WatchRequestInput = {
+    method: v.request_method,
+    user_agent: ua,
+    timeout_secs: timeout,
+  };
+
+  if (headersChanged || !initial) {
+    const map: Record<string, string | null> = {};
+    for (const h of nonEmptyHeaders) {
+      const name = h.name.trim();
+      map[name] = h.stored && h.value === "" ? null : h.value;
+    }
+    if (Object.keys(map).length > 0 || (initial?.request?.header_names.length ?? 0) > 0) {
+      req.headers = map;
+    }
+  }
+
+  if (v.request_method === "POST") {
+    if (v.request_body_mode === "replace") {
+      req.body = v.request_body;
+    } else if (v.request_body_mode === "clear") {
+      req.body = null;
+    }
+  } else if (v.request_body_set || v.request_body_mode === "clear") {
+    req.body = null;
+  }
+
+  return req;
+}
+
+export function toWatchInput(v: WatchFormValues, initial?: Watch): WatchInput {
   const name = v.name.trim();
+  const appears = cleanList(v.trigger_appears);
+  const disappears = cleanList(v.trigger_disappears);
+  const regex = cleanList(v.trigger_regex);
+  const minPct = v.trigger_min_change_percent.trim();
+  const trigger_rules: TriggerRules = {
+    ...(appears.length > 0 ? { appears } : {}),
+    ...(disappears.length > 0 ? { disappears } : {}),
+    ...(regex.length > 0 ? { regex } : {}),
+    ...(minPct !== "" ? { min_change_percent: Number(minPct) } : {}),
+  };
+
+  const schedule = buildScheduleSpec(v);
+  const request = buildRequestInput(v, initial);
+
   return {
     name: name || null,
     url: v.url.trim(),
     interval_secs: partsToSecs(v.interval) ?? MIN_INTERVAL_SECS,
     enabled: v.enabled,
-    include_selectors: cleanSelectors(v.include_selectors),
-    exclude_selectors: cleanSelectors(v.exclude_selectors),
-    ignore_selectors: cleanSelectors(v.ignore_selectors),
+    include_selectors: cleanList(v.include_selectors),
+    exclude_selectors: cleanList(v.exclude_selectors),
+    ignore_selectors: cleanList(v.ignore_selectors),
+    extract_mode: v.extract_mode,
+    json_path: v.extract_mode === "json" ? v.json_path.trim() || null : null,
+    ignore_text: cleanList(v.ignore_text),
+    ignore_regex: cleanList(v.ignore_regex),
+    ignore_whitespace: v.ignore_whitespace,
+    ignore_case: v.ignore_case,
+    trigger_rules,
+    schedule,
+    ...(request !== undefined ? { request } : {}),
+    alert_min_severity: v.alert_min_severity === "inherit" ? null : v.alert_min_severity,
+    ignore_robots: v.ignore_robots,
+    script_allowlist: cleanList(v.script_allowlist).map((h) => h.toLowerCase().replace(/\.$/, "")),
+    severity_overrides: v.severity_overrides,
+    ai_enabled: v.ai_enabled,
+    retention_days: v.retention_days.trim() === "" ? null : Number(v.retention_days.trim()),
+    retention_snapshots:
+      v.retention_snapshots.trim() === "" ? null : Number(v.retention_snapshots.trim()),
   };
 }
 
@@ -101,9 +419,20 @@ const API_FIELD_MAP: Record<string, WatchField> = {
   url: "url",
   interval_secs: "interval",
   interval: "interval",
+  extract_mode: "extract_mode",
+  json_path: "json_path",
   include_selectors: "include_selectors",
   exclude_selectors: "exclude_selectors",
   ignore_selectors: "ignore_selectors",
+  ignore_text: "ignore_text",
+  ignore_regex: "ignore_regex",
+  schedule: "schedule",
+  request: "request",
+  trigger_rules: "trigger_rules",
+  script_allowlist: "script_allowlist",
+  severity_overrides: "severity_overrides",
+  retention_days: "retention_days",
+  retention_snapshots: "retention_snapshots",
 };
 
 /** Map API validation details onto form fields; unknown keys are dropped. */
@@ -117,13 +446,60 @@ export function mapServerErrors(fieldErrors: Record<string, string>): WatchError
 }
 
 export function initialValues(watch?: Watch): WatchFormValues {
+  const sched = watch?.schedule;
+  const req = watch?.request;
+  const triggers = watch?.trigger_rules;
   return {
     name: watch?.name ?? "",
     url: watch?.url ?? "",
     interval: watch ? secsToParts(watch.interval_secs) : secsToParts(300),
     enabled: watch?.enabled ?? true,
+    tag_ids: (watch?.tags ?? []).map((t) => t.id),
+
+    extract_mode: watch?.extract_mode ?? "html",
+    json_path: watch?.json_path ?? "",
     include_selectors: watch?.include_selectors ?? [],
     exclude_selectors: watch?.exclude_selectors ?? [],
     ignore_selectors: watch?.ignore_selectors ?? [],
+    ignore_text: watch?.ignore_text ?? [],
+    ignore_regex: watch?.ignore_regex ?? [],
+    ignore_whitespace: watch?.ignore_whitespace ?? false,
+    ignore_case: watch?.ignore_case ?? false,
+
+    schedule_kind: sched?.kind === "cron" ? "cron" : "interval",
+    cron: sched?.cron ?? "",
+    timezone: sched?.timezone ?? "",
+    active_hours_enabled: Boolean(sched?.active_hours),
+    active_hours_start: sched?.active_hours?.start ?? "09:00",
+    active_hours_end: sched?.active_hours?.end ?? "17:00",
+    active_hours_days: sched?.active_hours?.days ?? [1, 2, 3, 4, 5],
+
+    request_method: req?.method === "HEAD" || req?.method === "POST" ? req.method : "GET",
+    request_user_agent: req?.user_agent ?? "",
+    request_timeout_secs: req?.timeout_secs != null ? String(req.timeout_secs) : "",
+    request_headers: (req?.header_names ?? []).map((name, i) => ({
+      id: `stored-${i}-${name}`,
+      name,
+      value: "",
+      stored: true,
+    })),
+    request_body_set: Boolean(req?.body_set),
+    request_body_mode: "keep",
+    request_body: "",
+
+    trigger_appears: triggers?.appears ?? [],
+    trigger_disappears: triggers?.disappears ?? [],
+    trigger_regex: triggers?.regex ?? [],
+    trigger_min_change_percent:
+      triggers?.min_change_percent != null ? String(triggers.min_change_percent) : "",
+
+    alert_min_severity: watch?.alert_min_severity ?? "inherit",
+    ignore_robots: watch?.ignore_robots ?? false,
+    script_allowlist: watch?.script_allowlist ?? [],
+    severity_overrides: { ...(watch?.severity_overrides ?? {}) },
+    ai_enabled: watch?.ai_enabled ?? false,
+    retention_days: watch?.retention_days != null ? String(watch.retention_days) : "",
+    retention_snapshots:
+      watch?.retention_snapshots != null ? String(watch.retention_snapshots) : "",
   };
 }

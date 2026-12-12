@@ -52,3 +52,44 @@ export function hostOf(url: string): string {
     return url;
   }
 }
+
+const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
+
+/** Human-readable byte size (e.g. 0 B, 1.5 KB, 5.2 MB). */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < BYTE_UNITS.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  const raw =
+    unit === 0 ? String(Math.round(value)) : value >= 10 ? value.toFixed(1) : value.toFixed(2);
+  const formatted = raw.replace(/(\.\d*?[1-9])0+$/, "$1").replace(/\.0+$/, "");
+  return `${formatted} ${BYTE_UNITS[unit]}`;
+}
+
+/** Format an ISO timestamp in a specific IANA time zone (falls back to UTC on invalid zone). */
+export function formatDateTimeInZone(
+  iso: string,
+  timeZone?: string | null,
+  locale?: string,
+): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const tz = timeZone?.trim() || "UTC";
+  const opts: Intl.DateTimeFormatOptions = {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZoneName: "short",
+  };
+  try {
+    return new Intl.DateTimeFormat(locale, { ...opts, timeZone: tz }).format(d);
+  } catch {
+    return new Intl.DateTimeFormat(locale, { ...opts, timeZone: "UTC" }).format(d);
+  }
+}

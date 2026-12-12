@@ -15,20 +15,22 @@ export const CHANGE_PAGE_SIZE = 25;
 export const SNAPSHOT_SCAN = 100;
 export const RECENT_ERROR_LIMIT = 20;
 
-export function useWatchList(offset: number) {
+export function useWatchList(offset: number, tag?: string | null) {
   const api = useApi();
   return useQuery({
-    queryKey: keys.watchList(offset, WATCH_PAGE_SIZE),
-    queryFn: ({ signal }) => api.listWatches({ offset, limit: WATCH_PAGE_SIZE }, signal),
+    queryKey: keys.watchList(offset, WATCH_PAGE_SIZE, tag),
+    queryFn: ({ signal }) =>
+      api.listWatches({ offset, limit: WATCH_PAGE_SIZE, tag: tag ?? undefined }, signal),
     placeholderData: keepPreviousData,
   });
 }
 
-export function useWatch(id: string) {
+export function useWatch(id: string, enabled = true) {
   const api = useApi();
   return useQuery({
     queryKey: keys.watch(id),
     queryFn: ({ signal }) => api.getWatch(id, signal),
+    enabled: enabled && Boolean(id),
   });
 }
 
@@ -43,12 +45,75 @@ export function useWatchChanges(id: string) {
   });
 }
 
+export function useWatchSnapshots(id: string) {
+  const api = useApi();
+  return useQuery({
+    queryKey: keys.watchSnapshots(id),
+    queryFn: ({ signal }) => api.listWatchSnapshots(id, { limit: SNAPSHOT_SCAN }, signal),
+  });
+}
+
 export function useRecentErrors(id: string) {
   const api = useApi();
   return useQuery({
     queryKey: keys.watchSnapshots(id),
     queryFn: ({ signal }) => api.listWatchSnapshots(id, { limit: SNAPSHOT_SCAN }, signal),
     select: (page) => page.items.filter((s) => s.error).slice(0, RECENT_ERROR_LIMIT),
+  });
+}
+
+export function useWatchRetention(id: string) {
+  const api = useApi();
+  return useQuery({
+    queryKey: keys.watchRetention(id),
+    queryFn: ({ signal }) => api.getWatchRetention(id, signal),
+    enabled: Boolean(id),
+  });
+}
+
+export function useWatchStorage(id: string) {
+  const api = useApi();
+  return useQuery({
+    queryKey: keys.watchStorage(id),
+    queryFn: ({ signal }) => api.getWatchStorage(id, signal),
+    enabled: Boolean(id),
+  });
+}
+
+export function useSetBaseline(id: string) {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (snapshotId: string) => api.setWatchBaseline(id, snapshotId),
+    onSuccess: (watch) => {
+      qc.setQueryData(keys.watch(id), watch);
+      void qc.invalidateQueries({ queryKey: keys.watches() });
+    },
+  });
+}
+
+export function useClearBaseline(id: string) {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.clearWatchBaseline(id),
+    onSuccess: (watch) => {
+      qc.setQueryData(keys.watch(id), watch);
+      void qc.invalidateQueries({ queryKey: keys.watches() });
+    },
+  });
+}
+
+export function useSetWatchTags(id: string) {
+  const api = useApi();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (tagIds: string[]) => api.setWatchTags(id, tagIds),
+    onSuccess: (watch) => {
+      qc.setQueryData(keys.watch(id), watch);
+      void qc.invalidateQueries({ queryKey: keys.watches() });
+      void qc.invalidateQueries({ queryKey: keys.tags() });
+    },
   });
 }
 

@@ -1,18 +1,34 @@
 import { http, HttpResponse, type JsonBodyType } from "msw";
 import type {
   ApiToken,
+  BulkImportInput,
   Channel,
   ChannelInput,
   ChangeDetail,
   ChangeSummary,
+  ConflictPolicy,
   FilterPreviewInput,
+  ImportReport,
+  ImportReportItem,
   Member,
+  PruneReport,
+  RetentionOverrides,
+  RetentionPolicy,
+  RetentionSettings,
   Role,
+  SchedulePreviewInput,
+  ScheduleSpec,
+  Tag,
   Watch,
   WatchInput,
+  WatchRequestInput,
+  WatchRequestView,
+  WatchRetention,
+  WatchStorageUsage,
 } from "../api/types";
 import { passwordMatches, setPassword } from "./credentials";
 import { CSRF, db, ownerSession } from "./db";
+import { TAG_PALETTE } from "./fixtures";
 
 /** Matches any origin so tests do not depend on jsdom's URL. */
 export const API = "*/api/v1";
@@ -54,6 +70,56 @@ function cursorPage<T>(items: T[], url: URL) {
   return { items: slice, next_cursor: next };
 }
 
+function enrichWatch(w: Watch): Watch {
+  const tagIds = db.watchTags[w.id];
+  const tags = tagIds
+    ? tagIds
+        .map((id) => db.tags.find((t) => t.id === id))
+        .filter((t): t is Tag => Boolean(t))
+        .map(({ id, name, colour }) => ({ id, name, colour }))
+    : (w.tags ?? []);
+  return { ...w, tags };
+}
+
+function mergeRequestView(
+  current: WatchRequestView | undefined,
+  input: WatchRequestInput | null | undefined,
+): WatchRequestView {
+  if (input === null) {
+    return {
+      method: "GET",
+      user_agent: null,
+      timeout_secs: null,
+      header_names: [],
+      body_set: false,
+    };
+  }
+  if (!input) {
+    return (
+      current ?? {
+        method: "GET",
+        user_agent: null,
+        timeout_secs: null,
+        header_names: [],
+        body_set: false,
+      }
+    );
+  }
+  const existingHeaders = current?.header_names ?? [];
+  const headerNames =
+    input.headers === undefined
+      ? existingHeaders
+      : Object.keys(input.headers).map((k) => k.toLowerCase());
+  const bodySet = input.body === undefined ? (current?.body_set ?? false) : input.body !== null;
+  return {
+    method: input.method ?? "GET",
+    user_agent: input.user_agent ?? null,
+    timeout_secs: input.timeout_secs ?? null,
+    header_names: headerNames,
+    body_set: bodySet,
+  };
+}
+
 function validate(body: Partial<WatchInput>): Record<string, string> | null {
   const fields: Record<string, string> = {};
   if (typeof body.url !== "string" || !/^https?:\/\//.test(body.url)) {
@@ -64,7 +130,110 @@ function validate(body: Partial<WatchInput>): Record<string, string> | null {
   }
   const bad = body.ignore_selectors?.find((sel) => sel.includes(":has("));
   if (bad) fields.ignore_selectors = `"${bad}" is not supported (:has() is too slow)`;
+  if (body.json_path && body.extract_mode && body.extract_mode !== "json") {
+    fields.json_path = "is only used when extract_mode is json";
+  }
+  if (body.script_allowlist) {
+    for (const h of body.script_allowlist) {
+      if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(h.trim().replace(/\.$/, ""))) {
+        fields.script_allowlist = `"${h}" is not a host name like cdn.example.com`;
+        break;
+      }
+    }
+  }
+  if (body.schedule?.kind === "cron") {
+    const parts = (body.schedule.cron ?? "").trim().split(/\s+/).filter(Boolean);
+    if (parts.length !== 5) {
+      fields.schedule = "cron must have five fields: minute hour day-of-month month day-of-week";
+    }
+  }
   return Object.keys(fields).length ? fields : null;
+}
+
+function effectiveRetention(): RetentionPolicy {
+  return {
+    days: db.retentionOverrides.days ?? db.retentionDefaults.days,
+    snapshots: db.retentionOverrides.snapshots ?? db.retentionDefaults.snapshots,
+    errors_days: db.retentionOverrides.errors_days ?? db.retentionDefaults.errors_days,
+    deliveries_days: db.retentionOverrides.deliveries_days ?? db.retentionDefaults.deliveries_days,
+    audit_days: db.retentionOverrides.audit_days ?? db.retentionDefaults.audit_days,
+  };
+}
+
+function retentionResponse(): RetentionSettings {
+  return {
+    effective: effectiveRetention(),
+    overrides: { ...db.retentionOverrides },
+    defaults: { ...db.retentionDefaults },
+    last_prune: db.lastPrune,
+  };
+}
+
+function watchStorageFor(w: Watch): WatchStorageUsage {
+  const snaps = db.snapshots.filter((s) => s.watch_id === w.id);
+  const chgs = db.changes.filter((c) => c.watch_id === w.id);
+  const delivs = db.deliveries.filter((d) => chgs.some((c) => c.id === d.change_id));
+  const snapshotBytes = snaps.length * 4096;
+  const changeBytes = chgs.reduce((acc, c) => acc + c.diff.length * 8, 0);
+  return {
+    watch_id: w.id,
+    name: w.name ?? w.url,
+    url: w.url,
+    snapshots: snaps.length,
+    snapshot_bytes: snapshotBytes,
+    changes: chgs.length,
+    change_bytes: changeBytes,
+    deliveries: delivs.length,
+    total_bytes: snapshotBytes + changeBytes,
+  };
+}
+
+function resolvePaletteHex(colour: string | undefined): string | null {
+  if (!colour) return TAG_PALETTE[0]!.hex;
+  const trimmed = colour.trim().toLowerCase();
+  const match = TAG_PALETTE.find(
+    (c) => c.name.toLowerCase() === trimmed || c.hex.toLowerCase() === trimmed,
+  );
+  return match ? match.hex : null;
+}
+
+function refreshTagCounts() {
+  for (const tag of db.tags) {
+    let count = 0;
+    for (const w of db.watches) {
+      const ids = db.watchTags[w.id] ?? (w.tags ?? []).map((t) => t.id);
+      if (ids.includes(tag.id)) count++;
+    }
+    tag.watch_count = count;
+  }
+}
+
+function makeImportJob(
+  source: string,
+  dryRun: boolean,
+  conflictPolicy: ConflictPolicy,
+  items: ImportReportItem[],
+  warnings: string[] = [],
+): ImportReport {
+  const summary = {
+    total: items.length,
+    mapped: items.filter((i) => i.status === "mapped").length,
+    mapped_with_changes: items.filter((i) => i.status === "mapped_with_changes").length,
+    skipped: items.filter((i) => i.status === "skipped").length,
+    created: items.filter((i) => i.action === "create").length,
+    overwritten: items.filter((i) => i.action === "overwrite").length,
+  };
+  const job: ImportReport = {
+    id: crypto.randomUUID(),
+    source,
+    dry_run: dryRun,
+    conflict_policy: conflictPolicy,
+    created_at: new Date().toISOString(),
+    summary,
+    report: { warnings, items },
+  };
+  db.importJobs.unshift(job);
+  return job;
 }
 
 const PUBLIC_AUTH = ["/auth/session", "/auth/login", "/auth/setup"];
@@ -228,7 +397,10 @@ export const handlers = [
     const url = new URL(request.url);
     const limit = Number(url.searchParams.get("limit") ?? 50);
     const offset = Number(url.searchParams.get("offset") ?? 0);
-    return json({ items: db.watches.slice(offset, offset + limit), total: db.watches.length });
+    const tagId = url.searchParams.get("tag");
+    const all = db.watches.map(enrichWatch);
+    const filtered = tagId ? all.filter((w) => (w.tags ?? []).some((t) => t.id === tagId)) : all;
+    return json({ items: filtered.slice(offset, offset + limit), total: filtered.length });
   }),
 
   http.post(`${API}/watches`, async ({ request }) => {
@@ -236,9 +408,36 @@ export const handlers = [
     const fields = validate(body);
     if (fields) return apiError(400, "validation_failed", "Invalid watch", { fields });
     const now = new Date().toISOString();
+    const id = crypto.randomUUID();
     const watch: Watch = {
-      ...body,
-      id: crypto.randomUUID(),
+      id,
+      name: body.name ?? null,
+      url: body.url,
+      interval_secs: body.interval_secs,
+      enabled: body.enabled,
+      include_selectors: body.include_selectors,
+      exclude_selectors: body.exclude_selectors,
+      ignore_selectors: body.ignore_selectors,
+      baseline_snapshot_id: null,
+      severity_overrides: body.severity_overrides ?? {},
+      script_allowlist: body.script_allowlist ?? [],
+      ignore_robots: body.ignore_robots ?? false,
+      alert_min_severity: body.alert_min_severity ?? null,
+      ai_enabled: body.ai_enabled ?? false,
+      extract_mode: body.extract_mode ?? "html",
+      json_path: body.json_path ?? null,
+      ignore_text: body.ignore_text ?? [],
+      ignore_regex: body.ignore_regex ?? [],
+      ignore_whitespace: body.ignore_whitespace ?? false,
+      ignore_case: body.ignore_case ?? false,
+      trigger_rules: body.trigger_rules ?? {},
+      request: mergeRequestView(undefined, body.request),
+      schedule: body.schedule ?? {},
+      retention_days: body.retention_days ?? null,
+      retention_snapshots: body.retention_snapshots ?? null,
+      include_empty_checks: 0,
+      selector_warning: false,
+      tags: [],
       last_checked_at: null,
       next_check_at: now,
       last_changed_at: null,
@@ -248,12 +447,12 @@ export const handlers = [
       updated_at: now,
     };
     db.watches.push(watch);
-    return json(watch, 201);
+    return json(enrichWatch(watch), 201);
   }),
 
   http.get(`${API}/watches/:id`, ({ params }) => {
     const w = db.watches.find((x) => x.id === params.id);
-    return w ? json(w) : apiError(404, "not_found", "Watch not found");
+    return w ? json(enrichWatch(w)) : apiError(404, "not_found", "Watch not found");
   }),
 
   http.patch(`${API}/watches/:id`, async ({ params, request }) => {
@@ -263,9 +462,16 @@ export const handlers = [
     const patch = (await request.json()) as Partial<WatchInput>;
     const fields = validate({ url: current.url, ...patch });
     if (fields) return apiError(400, "validation_failed", "Invalid watch", { fields });
-    const updated = { ...current, ...patch, updated_at: new Date().toISOString() };
+    const { request: reqPatch, schedule: schedPatch, ...rest } = patch;
+    const updated: Watch = {
+      ...current,
+      ...rest,
+      ...(reqPatch !== undefined ? { request: mergeRequestView(current.request, reqPatch) } : {}),
+      ...(schedPatch !== undefined ? { schedule: schedPatch ?? {} } : {}),
+      updated_at: new Date().toISOString(),
+    };
     db.watches[idx] = updated;
-    return json(updated);
+    return json(enrichWatch(updated));
   }),
 
   http.delete(`${API}/watches/:id`, ({ params }) => {
@@ -273,7 +479,104 @@ export const handlers = [
     db.watches = db.watches.filter((x) => x.id !== params.id);
     if (db.watches.length === before) return apiError(404, "not_found", "Watch not found");
     db.changes = db.changes.filter((c) => c.watch_id !== params.id);
+    db.snapshots = db.snapshots.filter((s) => s.watch_id !== params.id);
+    Reflect.deleteProperty(db.watchTags, String(params.id));
+    refreshTagCounts();
     return new HttpResponse(null, { status: 204 });
+  }),
+
+  http.put(`${API}/watches/:id/baseline`, async ({ params, request }) => {
+    const idx = db.watches.findIndex((x) => x.id === params.id);
+    const current = db.watches[idx];
+    if (!current) return apiError(404, "not_found", "Watch not found");
+    const { snapshot_id } = (await request.json()) as { snapshot_id?: string };
+    const snap = db.snapshots.find(
+      (s) => s.id === snapshot_id && s.watch_id === current.id && !s.error,
+    );
+    if (!snap) {
+      return apiError(400, "validation_failed", "1 field is invalid", {
+        fields: { snapshot_id: "must be a successful snapshot of this watch" },
+      });
+    }
+    const updated = {
+      ...current,
+      baseline_snapshot_id: snap.id,
+      updated_at: new Date().toISOString(),
+    };
+    db.watches[idx] = updated;
+    return json(enrichWatch(updated));
+  }),
+
+  http.delete(`${API}/watches/:id/baseline`, ({ params }) => {
+    const idx = db.watches.findIndex((x) => x.id === params.id);
+    const current = db.watches[idx];
+    if (!current) return apiError(404, "not_found", "Watch not found");
+    const updated = {
+      ...current,
+      baseline_snapshot_id: null,
+      updated_at: new Date().toISOString(),
+    };
+    db.watches[idx] = updated;
+    return json(enrichWatch(updated));
+  }),
+
+  http.put(`${API}/watches/:id/tags`, async ({ params, request }) => {
+    const idx = db.watches.findIndex((x) => x.id === params.id);
+    const current = db.watches[idx];
+    if (!current) return apiError(404, "not_found", "Watch not found");
+    const { tag_ids } = (await request.json()) as { tag_ids: string[] };
+    const unknown = tag_ids.filter((tid) => !db.tags.some((t) => t.id === tid));
+    if (unknown.length > 0) {
+      return apiError(400, "validation_failed", "1 field is invalid", {
+        fields: { tag_ids: `unknown tag ids: ${unknown.join(", ")}` },
+      });
+    }
+    db.watchTags[current.id] = [...tag_ids];
+    refreshTagCounts();
+    const updated = enrichWatch(current);
+    db.watches[idx] = updated;
+    return json(updated);
+  }),
+
+  http.get(`${API}/watches/:id/retention`, ({ params }) => {
+    const w = db.watches.find((x) => x.id === params.id);
+    if (!w) return apiError(404, "not_found", "Watch not found");
+    const eff = effectiveRetention();
+    const days =
+      w.retention_days !== null && w.retention_days !== undefined
+        ? { value: w.retention_days, source: "watch" as const }
+        : db.retentionOverrides.days !== null && db.retentionOverrides.days !== undefined
+          ? { value: db.retentionOverrides.days, source: "settings" as const }
+          : { value: db.retentionDefaults.days, source: "default" as const };
+    const snapshots =
+      w.retention_snapshots !== null && w.retention_snapshots !== undefined
+        ? { value: w.retention_snapshots, source: "watch" as const }
+        : db.retentionOverrides.snapshots !== null && db.retentionOverrides.snapshots !== undefined
+          ? { value: db.retentionOverrides.snapshots, source: "settings" as const }
+          : { value: db.retentionDefaults.snapshots, source: "default" as const };
+    const errors_days =
+      db.retentionOverrides.errors_days !== null && db.retentionOverrides.errors_days !== undefined
+        ? { value: db.retentionOverrides.errors_days, source: "settings" as const }
+        : { value: eff.errors_days, source: "default" as const };
+    const daysText = days.value === 0 ? "forever" : `for ${days.value} days`;
+    const snapsText =
+      snapshots.value === 0
+        ? "with no snapshot count limit"
+        : `and at most ${snapshots.value} snapshots`;
+    const errText = errors_days.value === 0 ? "forever" : `for ${errors_days.value} days`;
+    const body: WatchRetention = {
+      days,
+      snapshots,
+      errors_days,
+      summary: `Keeps successful snapshots ${daysText} ${snapsText}; failed checks ${errText}. The latest snapshot and snapshots behind unreviewed changes are always kept.`,
+    };
+    return json(body);
+  }),
+
+  http.get(`${API}/watches/:id/storage`, ({ params }) => {
+    const w = db.watches.find((x) => x.id === params.id);
+    if (!w) return apiError(404, "not_found", "Watch not found");
+    return json(watchStorageFor(w));
   }),
 
   http.post(`${API}/watches/:id/check`, ({ params }) => {
@@ -351,23 +654,556 @@ export const handlers = [
     });
   }),
 
+  http.get(`${API}/ai/status`, () => json(db.aiStatus)),
+
   http.get(`${API}/rules`, () =>
     json({
       items: [
+        { id: "title_changed", description: "The page title changed.", default_severity: "low" },
+        {
+          id: "new_script_src",
+          description:
+            "A script now loads from a third-party host the page did not load scripts from before.",
+          default_severity: "high",
+        },
+        {
+          id: "new_inline_script",
+          description: "A new inline script appeared on the page.",
+          default_severity: "medium",
+        },
+        {
+          id: "new_iframe",
+          description: "A frame now embeds a third-party host the page did not embed before.",
+          default_severity: "medium",
+        },
+        {
+          id: "form_action_external",
+          description: "A form now submits to a third-party host it did not submit to before.",
+          default_severity: "high",
+        },
+        {
+          id: "content_shrank",
+          description: "The page text shrank sharply.",
+          default_severity: "medium",
+        },
         {
           id: "defacement_phrase",
           description: "Text often left by defacers.",
           default_severity: "high",
         },
-        {
-          id: "new_script_src",
-          description: "A script now loads from a third-party host.",
-          default_severity: "high",
-        },
       ],
-      weights: [],
+      weights: [
+        { severity: "low", points: 1 },
+        { severity: "medium", points: 3 },
+        { severity: "high", points: 6 },
+        { severity: "critical", points: 10 },
+      ],
     }),
   ),
+
+  http.get(`${API}/tags`, () => {
+    refreshTagCounts();
+    return json({ items: db.tags, palette: TAG_PALETTE });
+  }),
+
+  http.post(`${API}/tags`, async ({ request }) => {
+    const body = (await request.json()) as { name?: string; colour?: string };
+    const name = body.name?.trim() ?? "";
+    if (!name || name.length > 50) {
+      return apiError(400, "validation_failed", "1 field is invalid", {
+        fields: { name: "must be 1 to 50 characters" },
+      });
+    }
+    const hex = resolvePaletteHex(body.colour);
+    if (!hex) {
+      return apiError(400, "validation_failed", "1 field is invalid", {
+        fields: { colour: "must be one of the palette colours" },
+      });
+    }
+    if (db.tags.some((t) => t.name.toLowerCase() === name.toLowerCase())) {
+      return apiError(409, "tag_exists", `a tag named "${name}" already exists`);
+    }
+    const tag: Tag = {
+      id: crypto.randomUUID(),
+      name,
+      colour: hex,
+      created_at: new Date().toISOString(),
+      watch_count: 0,
+    };
+    db.tags.push(tag);
+    return json(tag, 201);
+  }),
+
+  http.patch(`${API}/tags/:id`, async ({ params, request }) => {
+    const tag = db.tags.find((t) => t.id === params.id);
+    if (!tag) return apiError(404, "not_found", "tag not found");
+    const body = (await request.json()) as { name?: string; colour?: string };
+    if (body.name !== undefined) {
+      const name = body.name.trim();
+      if (!name || name.length > 50) {
+        return apiError(400, "validation_failed", "1 field is invalid", {
+          fields: { name: "must be 1 to 50 characters" },
+        });
+      }
+      if (db.tags.some((t) => t.id !== tag.id && t.name.toLowerCase() === name.toLowerCase())) {
+        return apiError(409, "tag_exists", `a tag named "${name}" already exists`);
+      }
+      tag.name = name;
+    }
+    if (body.colour !== undefined) {
+      const hex = resolvePaletteHex(body.colour);
+      if (!hex) {
+        return apiError(400, "validation_failed", "1 field is invalid", {
+          fields: { colour: "must be one of the palette colours" },
+        });
+      }
+      tag.colour = hex;
+    }
+    refreshTagCounts();
+    return json(tag);
+  }),
+
+  http.delete(`${API}/tags/:id`, ({ params }) => {
+    const before = db.tags.length;
+    db.tags = db.tags.filter((t) => t.id !== params.id);
+    if (db.tags.length === before) return apiError(404, "not_found", "tag not found");
+    for (const k of Object.keys(db.watchTags)) {
+      db.watchTags[k] = (db.watchTags[k] ?? []).filter((id) => id !== params.id);
+    }
+    return new HttpResponse(null, { status: 204 });
+  }),
+
+  http.post(`${API}/schedules/preview`, async ({ request }) => {
+    const body = (await request.json()) as SchedulePreviewInput;
+    const interval = body.interval_secs ?? 3600;
+    if (interval < 60 || interval > 604800) {
+      return apiError(400, "validation_failed", "1 field is invalid", {
+        fields: { interval_secs: "must be at least 60 seconds" },
+      });
+    }
+    const spec: ScheduleSpec = { ...(body.schedule ?? {}) };
+    const tz = spec.timezone?.trim() || "UTC";
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    } catch {
+      return apiError(400, "validation_failed", "1 field is invalid", {
+        fields: { schedule: `timezone "${tz}" is not a known IANA time zone` },
+      });
+    }
+    if (spec.kind === "cron") {
+      const expr = (spec.cron ?? "").trim();
+      const parts = expr.split(/\s+/).filter(Boolean);
+      if (parts.length !== 5) {
+        return apiError(400, "validation_failed", "1 field is invalid", {
+          fields: {
+            schedule: "cron must have five fields: minute hour day-of-month month day-of-week",
+          },
+        });
+      }
+      if (expr.includes("invalid") || parts[0] === "61") {
+        return apiError(400, "validation_failed", "1 field is invalid", {
+          fields: { schedule: `cron "${expr}" is not valid` },
+        });
+      }
+    }
+    if (spec.active_hours) {
+      const { start, end, days } = spec.active_hours;
+      if (!/^\d{1,2}:\d{2}$/.test(start) || !/^\d{1,2}:\d{2}$/.test(end)) {
+        return apiError(400, "validation_failed", "1 field is invalid", {
+          fields: { schedule: "active_hours must be a time like 09:00" },
+        });
+      }
+      if (start === end) {
+        return apiError(400, "validation_failed", "1 field is invalid", {
+          fields: { schedule: "active_hours start and end must differ" },
+        });
+      }
+      if (days.length === 0) {
+        return apiError(400, "validation_failed", "1 field is invalid", {
+          fields: { schedule: "active_hours.days must list at least one day" },
+        });
+      }
+    }
+    const base = Date.UTC(2026, 11, 13, 9, 0, 0);
+    const stepMs = spec.kind === "cron" ? 86400 * 1000 : interval * 1000;
+    const next_runs = Array.from({ length: 5 }, (_, i) =>
+      new Date(base + i * stepMs).toISOString(),
+    );
+    const description = spec.kind === "cron" ? `Cron schedule (${spec.cron}) in ${tz}.` : null;
+    return json({
+      schedule: { ...spec, timezone: tz },
+      description,
+      next_runs,
+    });
+  }),
+
+  http.get(`${API}/settings/retention`, () => json(retentionResponse())),
+
+  http.put(`${API}/settings/retention`, async ({ request }) => {
+    const body = (await request.json()) as RetentionOverrides;
+    const fields: Record<string, string> = {};
+    for (const [k, max] of [
+      ["days", 36500],
+      ["snapshots", 1000000],
+      ["errors_days", 36500],
+      ["deliveries_days", 36500],
+      ["audit_days", 36500],
+    ] as const) {
+      const val = body[k];
+      if (val !== undefined && val !== null && (!Number.isInteger(val) || val < 0 || val > max)) {
+        fields[k] = `must be a whole number from 0 to ${max}`;
+      }
+    }
+    if (Object.keys(fields).length > 0) {
+      return apiError(400, "validation_failed", "Invalid retention settings", { fields });
+    }
+    db.retentionOverrides = {
+      days: body.days ?? null,
+      snapshots: body.snapshots ?? null,
+      errors_days: body.errors_days ?? null,
+      deliveries_days: body.deliveries_days ?? null,
+      audit_days: body.audit_days ?? null,
+    };
+    return json(retentionResponse());
+  }),
+
+  http.post(`${API}/admin/prune`, ({ request }) => {
+    const url = new URL(request.url);
+    const dryRun = url.searchParams.get("dry_run") === "true";
+    const report: PruneReport = {
+      dry_run: dryRun,
+      changes: 4,
+      snapshots: 12,
+      error_snapshots: 2,
+      deliveries: 3,
+      audit_entries: 1,
+      bytes: 524_288,
+      started_at: new Date().toISOString(),
+      duration_ms: 8,
+    };
+    if (!dryRun) {
+      db.lastPrune = report;
+    }
+    return json(report);
+  }),
+
+  http.get(`${API}/storage`, () => {
+    const watches = db.watches.map(watchStorageFor).sort((a, b) => b.total_bytes - a.total_bytes);
+    const total = watches.reduce(
+      (acc, w) => ({
+        snapshots: acc.snapshots + w.snapshots,
+        snapshot_bytes: acc.snapshot_bytes + w.snapshot_bytes,
+        changes: acc.changes + w.changes,
+        change_bytes: acc.change_bytes + w.change_bytes,
+        deliveries: acc.deliveries + w.deliveries,
+        total_bytes: acc.total_bytes + w.total_bytes,
+      }),
+      {
+        snapshots: 0,
+        snapshot_bytes: 0,
+        changes: 0,
+        change_bytes: 0,
+        deliveries: 0,
+        total_bytes: 0,
+      },
+    );
+    return json({
+      total,
+      database_bytes: db.databaseBytes,
+      top_watches: watches.slice(0, 10),
+    });
+  }),
+
+  http.get(`${API}/export`, ({ request }) => {
+    const url = new URL(request.url);
+    const includeParam = url.searchParams.get("include") ?? "watches,channels,tags,settings";
+    const sections = new Set(includeParam.split(",").filter(Boolean));
+    const doc: Record<string, unknown> = {
+      format: "lookout-export",
+      schema_version: 1,
+      exported_at: new Date().toISOString(),
+      lookout_version: "0.2.0",
+    };
+    if (sections.has("watches")) {
+      doc.watches = db.watches.map((w) => ({
+        name: w.name,
+        url: w.url,
+        interval_secs: w.interval_secs,
+        enabled: w.enabled,
+      }));
+    }
+    if (sections.has("channels")) {
+      doc.channels = db.channels.map((c) => ({
+        name: c.name,
+        kind: c.kind,
+        config: c.config,
+        min_severity: c.min_severity,
+        enabled: c.enabled,
+      }));
+    }
+    if (sections.has("tags")) {
+      doc.tags = db.tags.map((t) => ({ name: t.name, colour: t.colour }));
+    }
+    if (sections.has("settings")) {
+      doc.settings = { retention: db.retentionOverrides };
+    }
+    if (sections.has("history")) {
+      doc.history = [];
+    }
+    return new HttpResponse(JSON.stringify(doc, null, 2), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Disposition": 'attachment; filename="lookout-export-20261212T000000Z.json"',
+        "X-Request-Id": "req-export",
+      },
+    });
+  }),
+
+  http.post(`${API}/import`, async ({ request }) => {
+    const url = new URL(request.url);
+    const dryRun = url.searchParams.get("dry_run") === "true";
+    const conflictPolicy = (url.searchParams.get("conflict_policy") ?? "skip") as ConflictPolicy;
+    const text = await request.text();
+    if (!text.trim()) {
+      return apiError(422, "invalid_import", "the file is empty");
+    }
+    let parsed: {
+      format?: string;
+      schema_version?: number;
+      watches?: { name?: string; url?: string }[];
+      history?: unknown[];
+    };
+    try {
+      parsed = JSON.parse(text) as typeof parsed;
+    } catch {
+      return apiError(422, "invalid_import", "the file is not valid JSON");
+    }
+    if (parsed.format !== "lookout-export") {
+      return apiError(422, "invalid_import", "not a lookout-export file");
+    }
+    if ((parsed.schema_version ?? 1) > 1) {
+      return apiError(422, "invalid_import", "schema_version is newer than this server supports");
+    }
+    const warnings: string[] = [];
+    if (Array.isArray(parsed.history) && parsed.history.length > 0) {
+      warnings.push("History is kept in export files for backup but is not imported.");
+    }
+    const items: ImportReportItem[] = (parsed.watches ?? []).map((w, index) => {
+      const watchUrl = w.url ?? "";
+      const existing = db.watches.find((x) => x.url === watchUrl);
+      if (!/^https?:\/\//.test(watchUrl)) {
+        return {
+          kind: "watch",
+          index,
+          name: w.name ?? `entry ${index + 1}`,
+          url: watchUrl || null,
+          status: "skipped",
+          action: "none",
+          reasons: ["url: must be http or https"],
+        };
+      }
+      if (existing && conflictPolicy === "skip") {
+        return {
+          kind: "watch",
+          index,
+          name: w.name ?? watchUrl,
+          url: watchUrl,
+          status: "skipped",
+          action: "none",
+          reasons: ["already watched"],
+        };
+      }
+      if (existing && conflictPolicy === "overwrite") {
+        if (!dryRun) existing.name = w.name ?? existing.name;
+        return {
+          kind: "watch",
+          index,
+          name: w.name ?? watchUrl,
+          url: watchUrl,
+          status: "mapped",
+          action: "overwrite",
+          reasons: [],
+          ...(dryRun ? {} : { id: existing.id }),
+        };
+      }
+      const createdName = existing ? `${w.name ?? watchUrl} (imported)` : (w.name ?? watchUrl);
+      const id = crypto.randomUUID();
+      if (!dryRun) {
+        const now = new Date().toISOString();
+        db.watches.push({
+          id,
+          name: createdName,
+          url: watchUrl,
+          interval_secs: 3600,
+          enabled: true,
+          include_selectors: [],
+          exclude_selectors: [],
+          ignore_selectors: [],
+          last_checked_at: null,
+          next_check_at: now,
+          last_changed_at: null,
+          consecutive_failures: 0,
+          last_error: null,
+          created_at: now,
+          updated_at: now,
+        });
+      }
+      return {
+        kind: "watch",
+        index,
+        name: createdName,
+        url: watchUrl,
+        status: existing ? "mapped_with_changes" : "mapped",
+        action: "create",
+        reasons: existing ? ["renamed to avoid conflict"] : [],
+        ...(dryRun ? {} : { id }),
+      };
+    });
+    const job = makeImportJob("lookout", dryRun, conflictPolicy, items, warnings);
+    return json(job, dryRun ? 200 : 201);
+  }),
+
+  http.post(`${API}/import/changedetection`, async ({ request }) => {
+    const url = new URL(request.url);
+    const dryRun = url.searchParams.get("dry_run") === "true";
+    const conflictPolicy = (url.searchParams.get("conflict_policy") ?? "skip") as ConflictPolicy;
+    const text = await request.text();
+    if (!text.trim()) {
+      return apiError(422, "invalid_import", "the file is empty");
+    }
+    const items: ImportReportItem[] = [
+      {
+        kind: "watch",
+        index: 0,
+        name: "Migrated shop",
+        url: "https://migrated.example/",
+        status: "mapped_with_changes",
+        action: "create",
+        reasons: ["notification URLs are not carried over; map an alert channel"],
+        ...(dryRun ? {} : { id: crypto.randomUUID() }),
+      },
+    ];
+    if (!dryRun) {
+      const now = new Date().toISOString();
+      db.watches.push({
+        id: items[0]!.id!,
+        name: "Migrated shop",
+        url: "https://migrated.example/",
+        interval_secs: 3600,
+        enabled: true,
+        include_selectors: [],
+        exclude_selectors: [],
+        ignore_selectors: [],
+        last_checked_at: null,
+        next_check_at: now,
+        last_changed_at: null,
+        consecutive_failures: 0,
+        last_error: null,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+    const job = makeImportJob("changedetection", dryRun, conflictPolicy, items);
+    return json(job, dryRun ? 200 : 201);
+  }),
+
+  http.post(`${API}/watches/bulk`, async ({ request }) => {
+    const url = new URL(request.url);
+    const dryRun = url.searchParams.get("dry_run") === "true";
+    const body = (await request.json()) as BulkImportInput;
+    if (!body.content.trim()) {
+      return apiError(400, "validation_failed", "1 field is invalid", {
+        fields: { content: "is required" },
+      });
+    }
+    const lines = body.content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("#"));
+    const items: ImportReportItem[] = lines.map((line, index) => {
+      const candidate = body.format === "csv" ? (line.split(",")[0]?.trim() ?? "") : line;
+      if (!/^https?:\/\//.test(candidate)) {
+        return {
+          kind: "watch",
+          index,
+          name: `entry ${index + 1}`,
+          url: candidate || null,
+          status: "skipped",
+          action: "none",
+          reasons: ["url: must be http or https"],
+        };
+      }
+      if (db.watches.some((w) => w.url === candidate)) {
+        return {
+          kind: "watch",
+          index,
+          name: candidate,
+          url: candidate,
+          status: "skipped",
+          action: "none",
+          reasons: ["already watched"],
+        };
+      }
+      const id = crypto.randomUUID();
+      if (!dryRun) {
+        const now = new Date().toISOString();
+        db.watches.push({
+          id,
+          name: candidate,
+          url: candidate,
+          interval_secs: body.interval_secs ?? 3600,
+          enabled: true,
+          include_selectors: [],
+          exclude_selectors: [],
+          ignore_selectors: [],
+          last_checked_at: null,
+          next_check_at: now,
+          last_changed_at: null,
+          consecutive_failures: 0,
+          last_error: null,
+          created_at: now,
+          updated_at: now,
+        });
+      }
+      return {
+        kind: "watch",
+        index,
+        name: candidate,
+        url: candidate,
+        status: "mapped",
+        action: "create",
+        reasons: [],
+        ...(dryRun ? {} : { id }),
+      };
+    });
+    const job = makeImportJob("bulk", dryRun, "skip", items);
+    return json(job, dryRun ? 200 : 201);
+  }),
+
+  http.get(`${API}/import/jobs`, () =>
+    json({
+      items: db.importJobs.slice(0, 50).map((j) => ({
+        id: j.id,
+        source: j.source,
+        dry_run: j.dry_run,
+        conflict_policy: j.conflict_policy,
+        created_at: j.created_at,
+        summary: j.summary,
+      })),
+    }),
+  ),
+
+  http.get(`${API}/import/jobs/:id`, ({ params, request }) => {
+    const job = db.importJobs.find((j) => j.id === params.id);
+    if (!job) return apiError(404, "not_found", "import job not found");
+    const url = new URL(request.url);
+    const headers: Record<string, string> = { "X-Request-Id": "req-ok" };
+    if (url.searchParams.get("download") === "true") {
+      headers["Content-Disposition"] = `attachment; filename="lookout-import-${job.id}.json"`;
+    }
+    return HttpResponse.json(job, { status: 200, headers });
+  }),
 
   http.get(`${API}/channels`, () => json({ items: db.channels, total: db.channels.length })),
 
