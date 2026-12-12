@@ -241,6 +241,7 @@ pub async fn prune(
     defaults: Policy,
     batch: u32,
     dry_run: bool,
+    actor: audit::Actor,
 ) -> sqlx::Result<Report> {
     let started = Instant::now();
     let started_at = Utc::now();
@@ -423,7 +424,7 @@ pub async fn prune(
             + report.deliveries
             + report.audit_entries;
         if removed > 0 {
-            audit::record(pool, "retention.pruned", "instance", None, &details).await?;
+            audit::record(pool, actor, "retention.pruned", "instance", None, &details).await?;
         }
     }
     Ok(report)

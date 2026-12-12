@@ -52,15 +52,15 @@ docker compose up -d --build --wait
 
 This builds both images, starts Postgres, waits for it to be healthy, starts the api (which applies migrations), then the worker and web. `--wait` returns once every service with a health check is healthy.
 
-Open <http://localhost:8080> (or `http://<host>:8080`). Then check the stack:
+The UI listens on `127.0.0.1:8080` until you say otherwise. Open <http://localhost:8080> on the host (on a remote server, tunnel first: `ssh -L 8080:127.0.0.1:8080 <host>`) and create the owner account on the setup page. Until an account exists, whoever reaches the setup page first becomes the owner, so do this before exposing the port: then set `LOOKOUT_WEB_BIND=0.0.0.0` or put a reverse proxy in front. The same applies to an upgrade from a version without accounts: the first account created owns all existing watches. See [accounts and API tokens](auth.md) for roles, tokens and workspaces. Then check the stack:
 
 ```bash
-make smoke              # or: scripts/smoke.sh http://localhost:8080
+make smoke              # sign-in checks; LOOKOUT_TOKEN=lk_... make smoke for the API too
 docker compose ps       # every service should be running, and healthy where it has a check
 docker compose logs -f api worker
 ```
 
-`make smoke` creates a disabled test watch for `https://example.com/` and deletes it again.
+With sign-in on (the default) `make smoke` checks the UI, headers and that the API refuses unauthenticated calls. With an API token (Account → API tokens, editor or owner) it also creates a disabled test watch for `https://example.com/` and deletes it again: `LOOKOUT_TOKEN=lk_... make smoke`. It never creates accounts unless `SMOKE_SETUP=1` is set, which is only for throwaway stacks such as CI.
 
 ### Running published images instead of building
 
@@ -95,9 +95,14 @@ Settings live in `.env`, which compose reads automatically. The most common ones
 | `LOOKOUT_ENV` | `development` | Set `production` on real deployments: startup then fails if the database password is a known default or example value, or if `LOOKOUT_SECRET_KEY` is missing |
 | `LOOKOUT_SECRET_KEY` | empty | 32-byte base64 key that encrypts alert channel secrets (`openssl rand -base64 32`). Required in production; back it up |
 | `LOOKOUT_WEB_PORT` | `8080` | Host port for the UI |
-| `LOOKOUT_WEB_BIND` | `0.0.0.0` | Host interface for the UI; set `127.0.0.1` behind a local reverse proxy |
+| `LOOKOUT_WEB_BIND` | `127.0.0.1` | Host interface for the UI. Keep it until the owner account exists; then `0.0.0.0`, or keep `127.0.0.1` behind a local reverse proxy |
 | `LOOKOUT_PUBLIC_URL` | `http://localhost:8080` | External URL, used in alert links |
-| `LOOKOUT_CORS_ORIGIN` | empty | Only when the UI is served from a different origin than the api |
+| `LOOKOUT_CORS_ORIGIN` | empty | Only when another site calls the API from a browser with an API token. The Lookout UI itself must be served from the same origin as the api (the bundled `web` container does this): session cookies are not sent cross-origin, so a UI on another origin cannot sign in |
+| `LOOKOUT_AUTH_MODE` | `password` | `password` (accounts) or `none` (no sign-in; see below) |
+| `LOOKOUT_ALLOW_INSECURE` | `false` | Required to run `none` in compose or in production. Never set it on an instance reachable from an untrusted network |
+| `LOOKOUT_SESSION_TTL_HOURS` | `168` | How long a sign-in lasts |
+| `LOOKOUT_COOKIE_SECURE` | `true` when `LOOKOUT_PUBLIC_URL` is https | `Secure` flag on the session cookie |
+| `LOOKOUT_LOGIN_MAX_ATTEMPTS`, `LOOKOUT_LOGIN_LOCKOUT_MINUTES` | `10`, `15` | Sign-in lockout |
 | `LOOKOUT_LOG_FORMAT` | `json` | `json` or `text` |
 | `LOOKOUT_AI_PROVIDER` | `none` | `none`, `openai-compatible` or `mock` (tests and demos). Optional AI summaries and verdicts; see [AI change analysis](ai.md) for the other `LOOKOUT_AI_*` variables and exactly what is sent |
 | `RUST_LOG` | `info` | Log filter for api and worker |
@@ -107,9 +112,9 @@ The web container renders `/config.json` and its nginx config from these at star
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `LOOKOUT_WEB_API_BASE_URL` | `/api/v1` | API base URL the UI calls. Keep the default unless the api is on another origin |
+| `LOOKOUT_WEB_API_BASE_URL` | `/api/v1` | API base URL the UI calls. Keep the default: with sign-in on, the api must be on the same origin as the UI |
 | `LOOKOUT_WEB_API_UPSTREAM` | `http://api:8080` | Where nginx proxies `/api/` and `/healthz` |
-| `LOOKOUT_WEB_AUTH_MODE` | `none` | `none`, `password` or `oidc`, shown to the UI |
+| `LOOKOUT_WEB_AUTH_MODE` | `password` | Fallback only: the UI reads the real mode from the api (`GET /api/v1/auth/session`) |
 | `LOOKOUT_WEB_AI_ENABLED` | `false` | Shows AI features in the UI |
 | `LOOKOUT_WEB_CSP_CONNECT_SRC` | empty | Extra `connect-src` origins (space separated) for an api on another origin |
 | `NGINX_RESOLVER` | from `/etc/resolv.conf` | DNS server nginx uses to find the api |
@@ -122,16 +127,29 @@ Operations settings added in v0.2 (set them on `api` and `worker`):
 | --- | --- | --- |
 | `LOOKOUT_SHUTDOWN_GRACE_SECS` | `25` | On SIGTERM the api stops accepting connections and the worker stops claiming watches; open requests and running checks get this long to finish. Checks still running after it are cut short and their claims released, so they run again straight away rather than after the lease. The compose file gives both containers a `stop_grace_period` of 30s so Docker does not kill them first. |
 | `LOOKOUT_RATE_LIMIT_PER_MIN` | `600` | API requests per minute per client IP, and per bearer token when one is sent. Over the limit the api answers `429 rate_limited` with `Retry-After`. 0 turns it off. Health checks are never limited. |
-| `LOOKOUT_TRUSTED_PROXIES` | empty | CIDRs or addresses whose `X-Forwarded-For` is believed. Only entries appended by trusted proxies are used, so a client cannot spoof its address. Empty means the TCP peer is the client. |
+| `LOOKOUT_TRUSTED_PROXIES` | web's `backend` address in compose (`172.31.250.10`); empty outside compose | CIDRs or addresses whose `X-Forwarded-For` is believed. Only entries appended by trusted proxies are used, so a client cannot spoof its address. Empty means the TCP peer is the client. |
+| `LOOKOUT_BACKEND_SUBNET`, `LOOKOUT_WEB_BACKEND_IP` | `172.31.250.0/24`, `172.31.250.10` | The compose `backend` network and web's fixed address on it. Change both if the subnet clashes with one on the host. |
 | `LOOKOUT_MAX_REQUEST_BYTES` | `65536` | Largest request body; bigger ones get `413 payload_too_large`. |
 | `LOOKOUT_HOST_MIN_GAP_MS` | `1000` | Minimum time between requests to one site (scheme, host and port), shared by all workers through the database. |
 | `LOOKOUT_RESPECT_ROBOTS` | `true` | Honour robots.txt. A watch with `ignore_robots: true` overrides it, for sites you run yourself. |
 | `LOOKOUT_METRICS_BIND`, `LOOKOUT_METRICS_TOKEN` | off | Prometheus endpoint on its own port; see [metrics.md](metrics.md). |
 
-Behind the bundled web container every API request reaches the api from
-nginx, so set `LOOKOUT_TRUSTED_PROXIES` to the compose `frontend` network's
-range (`docker network inspect` shows it; `172.16.0.0/12` covers Docker's
-defaults). Otherwise the rate limit is shared by all clients.
+Every API request reaches the api from web's nginx over the compose
+`backend` network, so the api must trust web's address **on `backend`**
+(not the `frontend` network). Compose pins web to `172.31.250.10` there and
+sets `LOOKOUT_TRUSTED_PROXIES` to it by default, so each browser gets its
+own rate limit and sign-in lockout. If you set `LOOKOUT_TRUSTED_PROXIES`
+yourself, keep web's address in it.
+
+With a TLS proxy in front, the hops are: browser, TLS proxy, web (nginx),
+api. nginx appends the address it sees, which is the TLS proxy's. For the
+api to see the browser, the TLS proxy must also set `X-Forwarded-For`, and
+its address as web sees it must be trusted too. For a proxy on the host
+that is the `frontend` network gateway (`docker network inspect
+lookout_frontend`, often `172.18.0.1`):
+`LOOKOUT_TRUSTED_PROXIES=172.31.250.10,172.18.0.1`. Without it, everyone
+behind the proxy shares one per-IP limit; the per-account lockout still
+works.
 
 ### Being polite to watched sites
 
@@ -204,7 +222,7 @@ LOOKOUT_WEB_BIND=127.0.0.1
 LOOKOUT_PUBLIC_URL=https://lookout.example.com
 ```
 
-Lookout has no built-in login yet (accounts arrive with Epic 6). Until then, restrict access at the proxy: a VPN, an IP allow list, or proxy-level authentication such as Caddy's `basic_auth` or an SSO forward-auth.
+With `LOOKOUT_PUBLIC_URL` on https the session cookie is marked `Secure`. Keep `LOOKOUT_AUTH_MODE=password`: in production the api refuses to start with `none` unless `LOOKOUT_ALLOW_INSECURE=true` is set, and `none` must never be reachable from the internet. Extra layers at the proxy (a VPN, an IP allow list or SSO forward-auth) are still a good idea.
 
 ### Caddy or Traefik in compose (automatic HTTPS)
 
@@ -251,10 +269,6 @@ in [`deploy/caddy/Caddyfile`](../deploy/caddy/Caddyfile) and
 lookout.example.com {
     encode zstd gzip
     header Strict-Transport-Security "max-age=31536000; includeSubDomains"
-    # Recommended until Lookout has accounts:
-    # basic_auth {
-    #     admin <hash from `caddy hash-password`>
-    # }
     reverse_proxy 127.0.0.1:8080 {
         flush_interval -1   # do not buffer server-sent events
     }
@@ -275,12 +289,15 @@ Point it at `http://127.0.0.1:8080` (or join it to the compose project's `fronte
 
 1. Read the release notes for breaking changes and manual steps.
 2. [Back up](#backups-and-restore) the database.
-3. Update and restart:
+3. **Upgrading to the first version with accounts (v0.2) only:** existing watches and channels move into the `Default` workspace, and the first account created owns them. An `.env` copied from an older example may still say `LOOKOUT_WEB_BIND=0.0.0.0`, which the new loopback default does not override. So first make the UI private: set `LOOKOUT_WEB_BIND=127.0.0.1` in `.env`, and take any public reverse proxy in front of Lookout offline or restrict it to your own address.
+4. Update and restart:
 
    ```bash
    git pull                       # or set LOOKOUT_VERSION to the new tag
    docker compose up -d --build --wait    # or: docker compose pull && docker compose up -d --no-build --wait
    ```
+
+5. **v0.2 only:** create the owner on the setup page from the host, or through `ssh -L 8080:127.0.0.1:8080 <host>`. Only then restore the public bind or the reverse proxy.
 
 The api applies migrations on start. Migrations are forward-only, so to roll back you restore the backup taken in step 2 and run the old version.
 

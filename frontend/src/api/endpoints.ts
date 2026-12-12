@@ -1,13 +1,22 @@
 import type { ApiClient } from "./client";
 import type {
+  ApiToken,
+  ChangeDetail,
   Channel,
   ChannelInput,
   ChannelTestResult,
-  ChangeDetail,
+  CreatedToken,
   Delivery,
   FilterPreview,
   FilterPreviewInput,
+  Items,
+  Me,
+  Member,
+  Role,
   Rule,
+  SessionInfo,
+  SessionState,
+  Workspace,
   ChangeSummary,
   CursorPage,
   OffsetPage,
@@ -79,6 +88,35 @@ export function createEndpoints(client: ApiClient) {
     listRules: (signal?: Signal) => r<{ items: Rule[] }>("GET", "/rules", { signal }),
     previewFilters: (body: FilterPreviewInput, signal?: Signal) =>
       r<FilterPreview>("POST", "/filters/preview", { body, signal }),
+
+    getSession: (signal?: Signal) => r<SessionState>("GET", "/auth/session", { signal }),
+    setup: (body: {
+      email: string;
+      password: string;
+      display_name?: string;
+      workspace_name?: string;
+    }) => r<SessionState>("POST", "/auth/setup", { body }),
+    login: (body: { email: string; password: string }) =>
+      r<SessionState>("POST", "/auth/login", { body }),
+    logout: () => r<undefined>("POST", "/auth/logout"),
+    getMe: (signal?: Signal) => r<Me>("GET", "/me", { signal }),
+    changePassword: (body: { current_password: string; new_password: string }) =>
+      r<undefined>("POST", "/me/password", { body }),
+    listSessions: (signal?: Signal) => r<Items<SessionInfo>>("GET", "/me/sessions", { signal }),
+    endSession: (id: string) => r<undefined>("DELETE", `/me/sessions/${enc(id)}`),
+    switchWorkspace: (workspace_id: string) =>
+      r<SessionState>("POST", "/me/workspace", { body: { workspace_id } }),
+    createWorkspace: (name: string) => r<Workspace>("POST", "/workspaces", { body: { name } }),
+    listTokens: (signal?: Signal) => r<Items<ApiToken>>("GET", "/tokens", { signal }),
+    createToken: (body: { name: string; role: Role; expires_in_days?: number }) =>
+      r<CreatedToken>("POST", "/tokens", { body }),
+    revokeToken: (id: string) => r<undefined>("DELETE", `/tokens/${enc(id)}`),
+    listMembers: (signal?: Signal) => r<Items<Member>>("GET", "/members", { signal }),
+    addMember: (body: { email: string; role: Role; display_name?: string; password?: string }) =>
+      r<Member>("POST", "/members", { body }),
+    updateMember: (userId: string, role: Role) =>
+      r<Member>("PATCH", `/members/${enc(userId)}`, { body: { role } }),
+    removeMember: (userId: string) => r<undefined>("DELETE", `/members/${enc(userId)}`),
   };
 }
 

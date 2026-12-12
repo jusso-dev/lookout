@@ -6,7 +6,7 @@
  */
 import { http, HttpResponse } from "msw";
 import { setupWorker } from "msw/browser";
-import { db, seedDefault } from "../test/db";
+import { db, seedDefault, signedOut } from "../test/db";
 import { makeChange } from "../test/fixtures";
 import { handlers } from "../test/handlers";
 
@@ -16,6 +16,7 @@ declare global {
     __lookoutMock?: {
       db: typeof db;
       makeChange: typeof makeChange;
+      signedOut: typeof signedOut;
     };
   }
 }
@@ -28,9 +29,10 @@ export async function startMockApi(): Promise<void> {
   if (saved) Object.assign(db, JSON.parse(saved) as typeof db);
   else seedDefault();
   window.addEventListener("pagehide", () => {
+    // `db` holds no credentials (see test/credentials.ts).
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify(db));
   });
-  window.__lookoutMock = { db, makeChange };
+  window.__lookoutMock = { db, makeChange, signedOut };
   const config = http.get("/config.json", () =>
     HttpResponse.json({ apiBaseUrl: "/api/v1", aiEnabled: true, authMode: "none", version: "e2e" }),
   );

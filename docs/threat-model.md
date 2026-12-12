@@ -44,8 +44,10 @@ diffs to a model provider. See [architecture.md](architecture.md).
 1. **Fetched content is untrusted.** Every byte of a watched page, its
    headers and its redirects is attacker-controlled if the site is
    compromised, which is exactly when Lookout matters most.
-2. **UI users.** Until Epic 6 ships, anyone who can reach the web port has
-   full access; the reverse proxy is the boundary.
+2. **UI users and API clients.** Every `/api/v1` call needs a session
+   cookie or an API token, and is limited to one workspace and the caller's
+   role (docs/auth.md). With `LOOKOUT_AUTH_MODE=none` anyone who can reach
+   the web port has full access, so the reverse proxy is the boundary.
 3. **web to api.** nginx proxies `/api/` and `/healthz` only. The api is on
    an internal Docker network and not published.
 4. **Postgres** is reachable only from api and worker on the internal
@@ -98,11 +100,14 @@ runs in the operator's browser with their session.
   `docker inspect` output and the process environment. (#193)
 - **In place:** production refuses to start with example database passwords
   or without a real secret key. (#194)
-- **Partial:** no built-in authentication yet. The self-hosting guide requires
-  TLS and an access control at the reverse proxy until Epic 6. (#196)
-- **Planned:** hashed API tokens, `HttpOnly`/`Secure`/`SameSite` session
-  cookies, CSRF tokens, login rate limiting and an audit log. (#75, #76, #77,
-  #80, #85)
+- **In place:** password sign-in (Argon2id), hashed session and API tokens,
+  `HttpOnly`/`SameSite=Lax` session cookies (`Secure` on https), CSRF tokens
+  on cookie writes, login lockout per account and per IP, owner, editor and
+  viewer roles, and workspace scoping on every query with an isolation test
+  that covers every route. `LOOKOUT_AUTH_MODE=none` is refused in production
+  and on public binds unless acknowledged. (#74 to #81)
+- **Partial:** the audit trail records watch deletes, imports and prunes with
+  the workspace and acting user, but has no read API yet. (#85)
 
 ### AI data leakage
 

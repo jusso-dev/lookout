@@ -20,7 +20,8 @@ use uuid::Uuid;
 
 use super::{ExportedChannel, ExportedTag, check_url};
 use crate::api::watches::{Rules, WatchBody, first_run, validate_new, validate_url};
-use crate::db::{audit, tags, watches};
+use crate::db::audit::Actor;
+use crate::db::{WorkspaceId, audit, tags, watches};
 use crate::retention;
 
 /// What to do when an imported watch's URL is already watched.
@@ -141,21 +142,29 @@ pub struct ReportBody {
 }
 
 /// Run an import (or a dry run) and store its report.
+/// Run an import (or a dry run) into the actor's workspace and store its
+/// report there. Instance settings are only written by an instance admin
+/// (`settings`); otherwise they are reported as skipped.
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     pool: &PgPool,
+    actor: Actor,
+    settings: bool,
     rules: Rules<'_>,
     source: &str,
     parsed: Parsed,
     policy: ConflictPolicy,
     dry_run: bool,
 ) -> sqlx::Result<Report> {
+    let ws = actor.workspace.ok_or(sqlx::Error::RowNotFound)?;
     let mut tx = pool.begin().await?;
     let mut items = Vec::new();
-    let channel_ids = import_channels(&mut tx, rules, &parsed.channels, &mut items).await?;
-    import_tags(&mut tx, &parsed.tags, &mut items).await?;
-    import_settings(&mut tx, &parsed.settings, policy, &mut items).await?;
+    let channel_ids = import_channels(&mut tx, ws, rules, &parsed.channels, &mut items).await?;
+    import_tags(&mut tx, ws, &parsed.tags, &mut items).await?;
+    import_settings(&mut tx, settings, &parsed.settings, policy, &mut items).await?;
     import_watches(
         &mut tx,
+        ws,
         rules,
         &parsed.watches,
         &channel_ids,
@@ -198,19 +207,20 @@ pub async fn run(
     };
     let report = if dry_run {
         tx.rollback().await?;
-        insert_report(pool, source, true, policy, &summary, &body).await?
+        insert_report(pool, ws, source, true, policy, &summary, &body).await?
     } else {
         audit::record(
             &mut *tx,
+            actor,
             "import.completed",
-            "instance",
+            "workspace",
             None,
             &json!({ "source": source, "conflict_policy": policy.as_str(), "summary": summary }),
         )
         .await?;
         // The report commits with the import, so a stored import always has
         // its report and a failed report write leaves nothing behind.
-        let report = insert_report(&mut *tx, source, false, policy, &summary, &body).await?;
+        let report = insert_report(&mut *tx, ws, source, false, policy, &summary, &body).await?;
         tx.commit().await?;
         report
     };
@@ -227,6 +237,7 @@ pub async fn run(
 
 async fn insert_report(
     db: impl sqlx::PgExecutor<'_>,
+    ws: WorkspaceId,
     source: &str,
     dry_run: bool,
     policy: ConflictPolicy,
@@ -234,8 +245,9 @@ async fn insert_report(
     body: &ReportBody,
 ) -> sqlx::Result<Report> {
     sqlx::query_as(
-        "INSERT INTO import_jobs (id, source, dry_run, conflict_policy, summary, report) \
-         VALUES ($1, $2, $3, $4, $5, $6) \
+        "INSERT INTO import_jobs (id, source, dry_run, conflict_policy, summary, report, \
+             workspace_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) \
          RETURNING id, source, dry_run, conflict_policy, created_at, summary, report",
     )
     .bind(Uuid::new_v4())
@@ -244,6 +256,7 @@ async fn insert_report(
     .bind(policy.as_str())
     .bind(Json(summary))
     .bind(Json(body))
+    .bind(ws)
     .fetch_one(db)
     .await
 }
@@ -283,6 +296,7 @@ fn skipped(mut item: Item, reasons: Vec<String>) -> Item {
 
 async fn import_watches(
     tx: &mut PgConnection,
+    ws: WorkspaceId,
     rules: Rules<'_>,
     candidates: &[Candidate],
     channel_ids: &HashMap<String, Uuid>,
@@ -328,9 +342,11 @@ async fn import_watches(
         let existing: Option<Uuid> = match &url {
             Some(url) => {
                 sqlx::query_scalar(
-                    "SELECT id FROM watches WHERE url = $1 ORDER BY created_at LIMIT 1",
+                    "SELECT id FROM watches WHERE url = $1 AND workspace_id = $2 \
+                     ORDER BY created_at LIMIT 1",
                 )
                 .bind(url)
+                .bind(ws)
                 .fetch_optional(&mut *tx)
                 .await?
             }
@@ -394,7 +410,7 @@ async fn import_watches(
         };
         match target {
             Some(id) => {
-                let Some(stored) = watches::lock_config(tx, id).await? else {
+                let Some(stored) = watches::lock_config(tx, ws, id).await? else {
                     items.push(skipped(
                         it,
                         vec!["the existing watch was deleted during the import".into()],
@@ -437,7 +453,7 @@ async fn import_watches(
                     || config.schedule != stored.config.schedule;
                 let next = rescheduled
                     .then(|| first_run(&config, &rules.data.default_tz, stored.last_checked_at));
-                watches::write_config(&mut *tx, id, &config, next).await?;
+                watches::write_config(&mut *tx, ws, id, &config, next).await?;
                 notes.push(
                     "replaced the existing watch's configuration; its history is kept".into(),
                 );
@@ -445,11 +461,11 @@ async fn import_watches(
             }
             None => {
                 let next = first_run(&config, &rules.data.default_tz, None);
-                watches::create(&mut *tx, id, &config, next).await?;
+                watches::create(&mut *tx, ws, id, &config, next).await?;
                 it.action = Action::Create;
             }
         }
-        let tag_ids = tags::ensure(tx, &tag_names).await?;
+        let tag_ids = tags::ensure(tx, ws, &tag_names).await?;
         sqlx::query("DELETE FROM watch_tags WHERE watch_id = $1")
             .bind(id)
             .execute(&mut *tx)
@@ -525,6 +541,7 @@ fn clean_tags(names: &[String]) -> Result<Vec<String>, String> {
 /// name, for mapping watches.
 async fn import_channels(
     tx: &mut PgConnection,
+    ws: WorkspaceId,
     rules: Rules<'_>,
     channels: &[ExportedChannel],
     items: &mut Vec<Item>,
@@ -533,10 +550,12 @@ async fn import_channels(
     // (here or in the file) is ambiguous and maps nothing.
     let mut ids: HashMap<String, Uuid> = HashMap::new();
     let mut ambiguous: HashSet<String> = HashSet::new();
-    let existing: Vec<(String, Uuid)> =
-        sqlx::query_as("SELECT name, id FROM alert_channels ORDER BY created_at")
-            .fetch_all(&mut *tx)
-            .await?;
+    let existing: Vec<(String, Uuid)> = sqlx::query_as(
+        "SELECT name, id FROM alert_channels WHERE workspace_id = $1 ORDER BY created_at",
+    )
+    .bind(ws)
+    .fetch_all(&mut *tx)
+    .await?;
     for (name, id) in existing {
         if ids.insert(name.clone(), id).is_some() {
             ambiguous.insert(name);
@@ -595,13 +614,15 @@ async fn import_channels(
             .unwrap_or(crate::signals::Severity::None);
         let id = Uuid::new_v4();
         sqlx::query(
-            "INSERT INTO alert_channels (id, kind, name, config, min_severity, enabled) \
-             VALUES ($1, 'webhook', $2, $3, $4, false)",
+            "INSERT INTO alert_channels (id, kind, name, config, min_severity, enabled, \
+                 workspace_id) \
+             VALUES ($1, 'webhook', $2, $3, $4, false, $5)",
         )
         .bind(id)
         .bind(&name)
         .bind(json!({ "url": url }))
         .bind(severity.as_str())
+        .bind(ws)
         .execute(&mut *tx)
         .await?;
         ids.insert(key.to_owned(), id);
@@ -621,6 +642,7 @@ async fn import_channels(
 
 async fn import_tags(
     tx: &mut PgConnection,
+    ws: WorkspaceId,
     exported: &[ExportedTag],
     items: &mut Vec<Item>,
 ) -> sqlx::Result<()> {
@@ -649,12 +671,13 @@ async fn import_tags(
             it.status = Status::MappedWithChanges;
         }
         let inserted: Option<Uuid> = sqlx::query_scalar(
-            "INSERT INTO tags (id, name, colour) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING \
-             RETURNING id",
+            "INSERT INTO tags (id, name, colour, workspace_id) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT DO NOTHING RETURNING id",
         )
         .bind(Uuid::new_v4())
         .bind(name)
         .bind(colour.unwrap_or(tags::PALETTE[0].1))
+        .bind(ws)
         .fetch_optional(&mut *tx)
         .await?;
         if inserted.is_some() {
@@ -670,12 +693,20 @@ async fn import_tags(
 
 async fn import_settings(
     tx: &mut PgConnection,
+    allowed: bool,
     imported: &Map<String, Value>,
     policy: ConflictPolicy,
     items: &mut Vec<Item>,
 ) -> sqlx::Result<()> {
     for (index, (key, value)) in imported.iter().enumerate() {
         let it = item("settings", index, key);
+        if !allowed {
+            items.push(skipped(
+                it,
+                vec!["instance settings can only be imported by an instance admin".into()],
+            ));
+            continue;
+        }
         if key != retention::SETTINGS_KEY {
             items.push(skipped(it, vec!["unknown setting".into()]));
             continue;
@@ -730,22 +761,28 @@ pub struct JobSummary {
     pub summary: Json<Summary>,
 }
 
-pub async fn list_jobs(pool: &PgPool, limit: i64) -> sqlx::Result<Vec<JobSummary>> {
+pub async fn list_jobs(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    limit: i64,
+) -> sqlx::Result<Vec<JobSummary>> {
     sqlx::query_as(
         "SELECT id, source, dry_run, conflict_policy, created_at, summary FROM import_jobs \
-         ORDER BY created_at DESC, id DESC LIMIT $1",
+         WHERE workspace_id = $2 ORDER BY created_at DESC, id DESC LIMIT $1",
     )
     .bind(limit)
+    .bind(ws)
     .fetch_all(pool)
     .await
 }
 
-pub async fn get_job(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<Report>> {
+pub async fn get_job(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result<Option<Report>> {
     sqlx::query_as(
         "SELECT id, source, dry_run, conflict_policy, created_at, summary, report \
-         FROM import_jobs WHERE id = $1",
+         FROM import_jobs WHERE id = $1 AND workspace_id = $2",
     )
     .bind(id)
+    .bind(ws)
     .fetch_optional(pool)
     .await
 }

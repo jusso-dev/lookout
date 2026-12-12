@@ -6,6 +6,7 @@ pub mod fixture;
 pub mod smtp;
 
 use lookout::alert::Alerting;
+use lookout::auth::{AuthConfig, AuthMode};
 use lookout::config::{AlertConfig, default_user_agent};
 use lookout::crypto::{Keyring, SecretKey};
 use lookout::net::SsrfPolicy;
@@ -30,6 +31,15 @@ pub fn alert_config() -> AlertConfig {
         timeout: std::time::Duration::from_millis(500),
         throttle: std::time::Duration::ZERO,
         smtp: None,
+    }
+}
+
+/// `LOOKOUT_AUTH_MODE=none`: every request is owner of the default
+/// workspace. Tests that are not about auth use it.
+pub fn open_auth() -> AuthConfig {
+    AuthConfig {
+        mode: AuthMode::None,
+        ..AuthConfig::default()
     }
 }
 

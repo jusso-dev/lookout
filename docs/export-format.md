@@ -59,13 +59,15 @@ The JSON Schema is [export-format.schema.json](export-format.schema.json).
 
 ### Secrets are never exported
 
-Treat an export as sensitive all the same: it holds every watched URL and
-each webhook channel's URL, and some webhook services put a token in the
+An export holds one workspace: the caller's. Instance settings
+(`settings`) are only included for an instance admin, and an import only
+applies them for one. Treat an export as sensitive all the same: it holds
+every watched URL in the workspace and each webhook channel's URL, and some webhook services put a token in the
 URL itself.
 
 Alert channel signing secrets, request header values and request bodies
-stay out of every export, as do password hashes and tokens once Epic 6
-adds them. After an import:
+stay out of every export, as do accounts, password hashes, sessions and
+API tokens. After an import:
 
 - Imported channels are created **disabled** and without a secret. Set a
   new secret with `PATCH /api/v1/channels/{id}`, then enable them.

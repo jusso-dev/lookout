@@ -13,15 +13,16 @@ use uuid::Uuid;
 use super::AppState;
 use super::error::ApiError;
 use super::extract::Path;
-use crate::db::snapshots;
+use crate::db::{WorkspaceId, snapshots};
 
 pub const BODY_CSP: &str = "default-src 'none'; sandbox";
 
 pub async fn body(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
-    let body = snapshots::body(&state.pool, id)
+    let body = snapshots::body(&state.pool, ws, id)
         .await?
         .ok_or_else(|| ApiError::not_found("snapshot"))?
         .ok_or_else(|| ApiError::not_found("snapshot body"))?;

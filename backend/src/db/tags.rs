@@ -5,6 +5,8 @@ use serde::Serialize;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
+use super::WorkspaceId;
+
 /// Colours a tag may use. Each has at least 4.5:1 contrast with white text
 /// (WCAG AA), so a filled chip with a white label is always readable.
 pub const PALETTE: &[(&str, &str)] = &[
@@ -32,32 +34,41 @@ pub struct Tag {
 const COLUMNS: &str = "t.id, t.name, t.colour, t.created_at, \
     (SELECT count(*) FROM watch_tags wt WHERE wt.tag_id = t.id) AS watch_count";
 
-pub async fn list(pool: &PgPool) -> sqlx::Result<Vec<Tag>> {
+pub async fn list(pool: &PgPool, ws: WorkspaceId) -> sqlx::Result<Vec<Tag>> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM tags t ORDER BY lower(t.name)"
+        "SELECT {COLUMNS} FROM tags t WHERE t.workspace_id = $1 ORDER BY lower(t.name)"
     )))
+    .bind(ws)
     .fetch_all(pool)
     .await
 }
 
-pub async fn get(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<Tag>> {
+pub async fn get(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result<Option<Tag>> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM tags t WHERE t.id = $1"
+        "SELECT {COLUMNS} FROM tags t WHERE t.id = $1 AND t.workspace_id = $2"
     )))
     .bind(id)
+    .bind(ws)
     .fetch_optional(pool)
     .await
 }
 
 /// Create a tag, or `None` if one with the same name (any case) exists.
-pub async fn create(pool: &PgPool, name: &str, colour: &str) -> sqlx::Result<Option<Tag>> {
+pub async fn create(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    name: &str,
+    colour: &str,
+) -> sqlx::Result<Option<Tag>> {
     sqlx::query_as(
-        "INSERT INTO tags (id, name, colour) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING \
+        "INSERT INTO tags (id, name, colour, workspace_id) VALUES ($1, $2, $3, $4) \
+         ON CONFLICT DO NOTHING \
          RETURNING id, name, colour, created_at, 0::bigint AS watch_count",
     )
     .bind(Uuid::new_v4())
     .bind(name)
     .bind(colour)
+    .bind(ws)
     .fetch_optional(pool)
     .await
 }
@@ -65,6 +76,7 @@ pub async fn create(pool: &PgPool, name: &str, colour: &str) -> sqlx::Result<Opt
 /// Rename or recolour. `Err(())` when the new name is taken.
 pub async fn update(
     pool: &PgPool,
+    ws: WorkspaceId,
     id: Uuid,
     name: Option<&str>,
     colour: Option<&str>,
@@ -73,12 +85,13 @@ pub async fn update(
     // rename or delete cannot change what this caller sees.
     let result = sqlx::query_as(
         "UPDATE tags t SET name = COALESCE($2, name), colour = COALESCE($3, colour) \
-         WHERE id = $1 RETURNING t.id, t.name, t.colour, t.created_at, \
+         WHERE id = $1 AND workspace_id = $4 RETURNING t.id, t.name, t.colour, t.created_at, \
              (SELECT count(*) FROM watch_tags wt WHERE wt.tag_id = t.id) AS watch_count",
     )
     .bind(id)
     .bind(name)
     .bind(colour)
+    .bind(ws)
     .fetch_optional(pool)
     .await;
     match result {
@@ -89,9 +102,10 @@ pub async fn update(
 }
 
 /// Delete a tag; watches keep running and lose only the label.
-pub async fn delete(pool: &PgPool, id: Uuid) -> sqlx::Result<bool> {
-    let result = sqlx::query("DELETE FROM tags WHERE id = $1")
+pub async fn delete(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result<bool> {
+    let result = sqlx::query("DELETE FROM tags WHERE id = $1 AND workspace_id = $2")
         .bind(id)
+        .bind(ws)
         .execute(pool)
         .await?;
     Ok(result.rows_affected() > 0)
@@ -107,25 +121,30 @@ pub enum SetTagsError {
 /// Replace a watch's tags.
 pub async fn set_for_watch(
     pool: &PgPool,
+    ws: WorkspaceId,
     watch_id: Uuid,
     tag_ids: &[Uuid],
 ) -> sqlx::Result<Result<(), SetTagsError>> {
     let mut tx = pool.begin().await?;
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM watches WHERE id = $1 FOR UPDATE)")
-            .bind(watch_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM watches WHERE id = $1 AND workspace_id = $2 FOR UPDATE)",
+    )
+    .bind(watch_id)
+    .bind(ws)
+    .fetch_one(&mut *tx)
+    .await?;
     if !exists {
         return Ok(Err(SetTagsError::WatchNotFound));
     }
     // Lock the tags that exist so none is deleted before the assignment
     // commits; any missing one is reported as unknown.
-    let found: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM tags WHERE id = ANY($1) FOR KEY SHARE")
-            .bind(tag_ids)
-            .fetch_all(&mut *tx)
-            .await?;
+    let found: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM tags WHERE id = ANY($1) AND workspace_id = $2 FOR KEY SHARE",
+    )
+    .bind(tag_ids)
+    .bind(ws)
+    .fetch_all(&mut *tx)
+    .await?;
     let unknown: Vec<Uuid> = tag_ids
         .iter()
         .filter(|id| !found.contains(id))
@@ -152,21 +171,30 @@ pub async fn set_for_watch(
 
 /// Find tags by name (case-insensitive), creating missing ones with the
 /// first palette colour. Used by imports.
-pub async fn ensure(db: &mut sqlx::PgConnection, names: &[String]) -> sqlx::Result<Vec<Uuid>> {
+pub async fn ensure(
+    db: &mut sqlx::PgConnection,
+    ws: WorkspaceId,
+    names: &[String],
+) -> sqlx::Result<Vec<Uuid>> {
     let mut ids = Vec::with_capacity(names.len());
     for name in names {
         sqlx::query(
-            "INSERT INTO tags (id, name, colour) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+            "INSERT INTO tags (id, name, colour, workspace_id) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT DO NOTHING",
         )
         .bind(Uuid::new_v4())
         .bind(name)
         .bind(PALETTE[0].1)
+        .bind(ws)
         .execute(&mut *db)
         .await?;
-        let id = sqlx::query_scalar("SELECT id FROM tags WHERE lower(name) = lower($1)")
-            .bind(name)
-            .fetch_one(&mut *db)
-            .await?;
+        let id = sqlx::query_scalar(
+            "SELECT id FROM tags WHERE workspace_id = $1 AND lower(name) = lower($2)",
+        )
+        .bind(ws)
+        .bind(name)
+        .fetch_one(&mut *db)
+        .await?;
         if !ids.contains(&id) {
             ids.push(id);
         }

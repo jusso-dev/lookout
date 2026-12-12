@@ -1,6 +1,8 @@
 //! HTTP API: health endpoints plus everything under `/api/v1`.
 
+pub mod access;
 pub mod ai;
+pub mod auth;
 pub mod changes;
 pub mod channels;
 pub mod error;
@@ -40,6 +42,7 @@ pub struct AppState {
     pub ai: ai::AiInfo,
     /// Watch options, retention and import limits.
     pub data: crate::config::DataConfig,
+    pub auth: crate::auth::AuthConfig,
 }
 
 /// The router with default request limits.
@@ -124,7 +127,17 @@ pub fn router_with_limits(
         .route("/import/jobs", get(transfer::jobs))
         .route("/import/jobs/{id}", get(transfer::job))
         .fallback(not_found)
-        .method_not_allowed_fallback(method_not_allowed)
+        .method_not_allowed_fallback(method_not_allowed);
+    // Every route above and in `auth::protected` needs a session or token
+    // and an entry in `access::POLICY`; only `auth::public` is open. The
+    // rate limit covers both, sign-in included.
+    let v1 = v1
+        .merge(auth::protected())
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            access::require,
+        ))
+        .merge(auth::public())
         .layer(axum::middleware::from_fn_with_state(
             limit::RateLimiter::new(limits.rate_limit_per_min, limits.trusted_proxies.clone()),
             limit::middleware,
@@ -187,7 +200,12 @@ fn cors(origins: Vec<axum::http::HeaderValue>) -> CorsLayer {
             Method::PATCH,
             Method::DELETE,
         ])
-        .allow_headers([header::CONTENT_TYPE, request_id::X_REQUEST_ID.clone()])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            request_id::X_REQUEST_ID.clone(),
+            access::X_CSRF_TOKEN.clone(),
+        ])
         .expose_headers([
             request_id::X_REQUEST_ID.clone(),
             header::LOCATION,
@@ -218,7 +236,7 @@ async fn not_found() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such route")
 }
 
-async fn method_not_allowed() -> ApiError {
+pub(crate) async fn method_not_allowed() -> ApiError {
     ApiError::new(
         StatusCode::METHOD_NOT_ALLOWED,
         "method_not_allowed",

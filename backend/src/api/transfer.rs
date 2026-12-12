@@ -19,6 +19,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::AppState;
+use super::access::Access;
 use super::error::{ApiError, FieldErrors};
 use super::extract::{Json, Path, Query, RawBody, optional_bool};
 use super::watches::{Rules, validate_interval};
@@ -34,8 +35,11 @@ pub struct ExportParams {
 }
 
 /// Stream an export document as a download.
+/// Export the caller's workspace. Instance settings are included only for
+/// instance admins.
 pub async fn export(
     State(state): State<AppState>,
+    access: Access,
     Query(params): Query<ExportParams>,
 ) -> Result<Response, ApiError> {
     let include = Include::parse(params.include.as_deref(), state.data.export_history_default)
@@ -44,7 +48,12 @@ pub async fn export(
         "lookout-export-{}.json",
         chrono::Utc::now().format("%Y%m%dT%H%M%SZ")
     );
-    let body = Body::from_stream(export::stream(state.pool.clone(), include));
+    let body = Body::from_stream(export::stream(
+        state.pool.clone(),
+        access.workspace,
+        include,
+        access.is_instance_admin(),
+    ));
     Ok((
         [
             (header::CONTENT_TYPE, "application/json".to_owned()),
@@ -96,12 +105,15 @@ fn invalid_file(message: impl Into<String>) -> ApiError {
 
 async fn finish(
     state: &AppState,
+    access: &Access,
     source: &str,
     parsed: Parsed,
     (dry_run, policy): (bool, ConflictPolicy),
 ) -> Result<Response, ApiError> {
     let report = import::run(
         &state.pool,
+        access.actor(),
+        access.is_instance_admin(),
         Rules::new(state),
         source,
         parsed,
@@ -120,6 +132,7 @@ async fn finish(
 /// Import a Lookout export.
 pub async fn import_lookout(
     State(state): State<AppState>,
+    access: Access,
     Query(params): Query<ImportParams>,
     RawBody(body): RawBody,
 ) -> Result<Response, ApiError> {
@@ -134,12 +147,13 @@ pub async fn import_lookout(
     .await
     .map_err(|_| ApiError::internal())?
     .map_err(invalid_file)?;
-    finish(&state, "lookout", parsed, options).await
+    finish(&state, &access, "lookout", parsed, options).await
 }
 
 /// Import changedetection.io's `url-watches.json` or a backup zip.
 pub async fn import_changedetection(
     State(state): State<AppState>,
+    access: Access,
     Query(params): Query<ImportParams>,
     RawBody(body): RawBody,
 ) -> Result<Response, ApiError> {
@@ -158,7 +172,7 @@ pub async fn import_changedetection(
             .await
             .map_err(|_| ApiError::internal())?
             .map_err(|e| invalid_file(e.to_string()))?;
-    finish(&state, "changedetection", parsed, options).await
+    finish(&state, &access, "changedetection", parsed, options).await
 }
 
 #[derive(Deserialize)]
@@ -180,6 +194,7 @@ pub struct BulkBody {
 /// Add many watches at once. `dry_run=true` previews every row.
 pub async fn bulk(
     State(state): State<AppState>,
+    access: Access,
     Query(params): Query<BulkParams>,
     Json(body): Json<BulkBody>,
 ) -> Result<Response, ApiError> {
@@ -244,7 +259,14 @@ pub async fn bulk(
     )
     .map_err(invalid_file)?;
     // Bulk add skips URLs that are already watched.
-    finish(&state, "bulk", parsed, (dry_run, ConflictPolicy::Skip)).await
+    finish(
+        &state,
+        &access,
+        "bulk",
+        parsed,
+        (dry_run, ConflictPolicy::Skip),
+    )
+    .await
 }
 
 #[derive(serde::Serialize)]
@@ -252,19 +274,23 @@ pub struct JobList {
     items: Vec<JobSummary>,
 }
 
-pub async fn jobs(State(state): State<AppState>) -> Result<Json<JobList>, ApiError> {
+pub async fn jobs(
+    State(state): State<AppState>,
+    ws: crate::db::WorkspaceId,
+) -> Result<Json<JobList>, ApiError> {
     Ok(Json(JobList {
-        items: import::list_jobs(&state.pool, 50).await?,
+        items: import::list_jobs(&state.pool, ws, 50).await?,
     }))
 }
 
 /// One import report. Add `?download=true` to get it as a file.
 pub async fn job(
     State(state): State<AppState>,
+    ws: crate::db::WorkspaceId,
     Path(id): Path<Uuid>,
     Query(params): Query<DownloadParams>,
 ) -> Result<Response, ApiError> {
-    let report: Report = import::get_job(&state.pool, id)
+    let report: Report = import::get_job(&state.pool, ws, id)
         .await?
         .ok_or_else(|| ApiError::not_found("import job"))?;
     let mut response = Json(report).into_response();

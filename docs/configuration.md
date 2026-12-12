@@ -23,6 +23,12 @@ Read by `lookout serve` (api), `lookout worker` and `lookout migrate`. In compos
 | `DATABASE_URL` | **required** | api, worker, migrate | Postgres connection URL. Percent-encode reserved characters in the password, or use `DATABASE_URL_FILE`. **Secret:** also `DATABASE_URL_FILE`. |
 | `LOOKOUT_BIND` | `0.0.0.0:8080` | api | Address and port the HTTP API listens on. |
 | `LOOKOUT_PUBLIC_URL` | `http://localhost:8080/` | api, worker | External URL of the UI, used for links in alerts. http or https, no query or fragment. |
+| `LOOKOUT_AUTH_MODE` | `password` | api | `password` (accounts, sessions and API tokens) or `none` (no sign-in; everyone is owner of the default workspace). See docs/auth.md. |
+| `LOOKOUT_ALLOW_INSECURE` | `false` | api | Allow `LOOKOUT_AUTH_MODE=none` on a non-loopback `LOOKOUT_BIND` or with `LOOKOUT_ENV=production`. Only for instances reachable from a trusted network. |
+| `LOOKOUT_SESSION_TTL_HOURS` | `168` | api | How long a sign-in lasts, in hours (1 to 8760). |
+| `LOOKOUT_COOKIE_SECURE` | `true` when `LOOKOUT_PUBLIC_URL` is https, else `false` | api | `Secure` flag on the `lookout_session` cookie. |
+| `LOOKOUT_LOGIN_MAX_ATTEMPTS` | `10` | api | Failed sign-ins per account within the lockout window before it is locked. Per client IP the limit is five times this. |
+| `LOOKOUT_LOGIN_LOCKOUT_MINUTES` | `15` | api | Window for counting failed sign-ins, and how long a lockout lasts (1 to 1440). |
 | `LOOKOUT_CORS_ORIGIN` | unset | api | Comma-separated origins (for example `https://lookout.example.com`) allowed to call the API from a browser. Only needed when the UI is served from another origin. |
 | `LOOKOUT_API_MAX_PAGE_SIZE` | `200` | api | Largest `limit` a list endpoint accepts (1 to 1000). |
 | `LOOKOUT_LOG_FORMAT` | `json` | api, worker | `json` (one object per line) or `text`. |
@@ -58,7 +64,7 @@ Read by `lookout serve` (api), `lookout worker` and `lookout migrate`. In compos
 | `LOOKOUT_SMTP_URL` | unset | api, worker | SMTP server for email channels: `smtps://user:pass@host:465` or `smtp://user:pass@host:587?tls=required`. Plain `smtp://` only without credentials. Certificates are always verified. **Secret:** also `LOOKOUT_SMTP_URL_FILE`. |
 | `LOOKOUT_SMTP_FROM` | unset | api, worker | Sender for email alerts, for example `Lookout <lookout@example.com>`. Required with `LOOKOUT_SMTP_URL`. |
 | `LOOKOUT_RATE_LIMIT_PER_MIN` | `600` | api | API requests per minute per client IP and per bearer token; over it the API answers 429 with `Retry-After`. 0 turns it off. |
-| `LOOKOUT_TRUSTED_PROXIES` | unset | api | Comma-separated CIDRs or addresses whose `X-Forwarded-For` is believed when finding the client IP. |
+| `LOOKOUT_TRUSTED_PROXIES` | unset | api | Comma-separated CIDRs or addresses whose `X-Forwarded-For` is believed when finding the client IP, for rate limiting and sign-in lockout. Compose sets it to web's fixed `backend` address (`LOOKOUT_WEB_BACKEND_IP`); add a TLS proxy's address as web sees it if it sets `X-Forwarded-For` too. |
 | `LOOKOUT_MAX_REQUEST_BYTES` | `65536` | api | Largest API request body; bigger ones get 413 (1 KiB to 16 MiB). |
 | `LOOKOUT_METRICS_BIND` | unset | api, worker | Address for the Prometheus `/metrics` listener, for example `127.0.0.1:9090`. Off when unset. See docs/metrics.md. |
 | `LOOKOUT_METRICS_TOKEN` | unset | api, worker | Bearer token required on `/metrics` when set. **Secret:** also `LOOKOUT_METRICS_TOKEN_FILE`. |
@@ -91,7 +97,7 @@ Read at start by the web image's render script, which writes the nginx config an
 | --- | --- | --- | --- |
 | `LOOKOUT_WEB_API_BASE_URL` | `/api/v1` | web | API base URL the UI calls, served in `/config.json`. Keep the default unless the API is on another origin. |
 | `LOOKOUT_WEB_API_UPSTREAM` | `http://api:8080` | web | Where nginx proxies `/api/` and `/healthz`. |
-| `LOOKOUT_WEB_AUTH_MODE` | `none` | web | `none`, `password` or `oidc`, passed to the UI. |
+| `LOOKOUT_WEB_AUTH_MODE` | `none` | web | Fallback only, passed to the UI as `authMode`; the UI reads the real mode from `GET /api/v1/auth/session`. Compose sets it from `LOOKOUT_AUTH_MODE`. |
 | `LOOKOUT_WEB_AI_ENABLED` | `false` | web | Show AI features in the UI. |
 | `LOOKOUT_WEB_CSP_CONNECT_SRC` | unset | web | Extra `connect-src` origins (space separated) for an API on another origin. |
 | `NGINX_RESOLVER` | first `nameserver` in `/etc/resolv.conf` | web | DNS server nginx uses to find the API upstream. |
@@ -108,7 +114,9 @@ Read by `docker compose` while it renders the compose files. The last four belon
 | `POSTGRES_USER` | `lookout` | db, api, worker | Database user. |
 | `POSTGRES_DB` | `lookout` | db, api, worker | Database name. |
 | `LOOKOUT_WEB_PORT` | `8080` | web | Host port for the UI. |
-| `LOOKOUT_WEB_BIND` | `0.0.0.0` | web | Host interface for the UI. Use `127.0.0.1` behind a reverse proxy on the same host. |
+| `LOOKOUT_WEB_BIND` | `127.0.0.1` | web | Host interface for the UI. Localhost until the owner account exists (see docs/auth.md); then `0.0.0.0`, or keep `127.0.0.1` behind a reverse proxy on the same host. |
+| `LOOKOUT_BACKEND_SUBNET` | `172.31.250.0/24` | db, api, worker, web | Subnet of the internal `backend` network. Fixed so web's address there is stable; change it with `LOOKOUT_WEB_BACKEND_IP` if it clashes with a host network. |
+| `LOOKOUT_WEB_BACKEND_IP` | `172.31.250.10` | web, api | web's address on `backend`. The api trusts `X-Forwarded-For` from it by default (`LOOKOUT_TRUSTED_PROXIES`). |
 | `LOOKOUT_VERSION` | `edge` | api, worker, web | Image tag to run or to tag local builds with, for example `0.2.0`. |
 | `LOOKOUT_BACKEND_IMAGE` | `ghcr.io/jusso-dev/lookout-backend` | api, worker | Backend image repository. |
 | `LOOKOUT_WEB_IMAGE` | `ghcr.io/jusso-dev/lookout-web` | web | Web image repository. |

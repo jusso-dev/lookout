@@ -177,3 +177,16 @@
     clip: rect(0 0 0 0);
   }
 }
+
+.account-menu {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.auth-off-banner {
+  max-width: var(--content-max);
+  margin: var(--space-3) auto 0;
+}

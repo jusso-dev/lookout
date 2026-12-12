@@ -184,11 +184,18 @@ pub async fn claim_current(pool: &PgPool, id: Uuid, claim: Uuid) -> sqlx::Result
 }
 
 /// Whether AI is on for the change's watch, or `None` if no such change.
-pub async fn watch_enabled_for_change(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<bool>> {
+/// `None` when the change is not in the workspace.
+pub async fn watch_enabled_for_change(
+    pool: &PgPool,
+    ws: super::WorkspaceId,
+    id: Uuid,
+) -> sqlx::Result<Option<bool>> {
     sqlx::query_scalar(
-        "SELECT w.ai_enabled FROM changes c JOIN watches w ON w.id = c.watch_id WHERE c.id = $1",
+        "SELECT w.ai_enabled FROM changes c JOIN watches w ON w.id = c.watch_id \
+         WHERE c.id = $1 AND w.workspace_id = $2",
     )
     .bind(id)
+    .bind(ws)
     .fetch_optional(pool)
     .await
 }

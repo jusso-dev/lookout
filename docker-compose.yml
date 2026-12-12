@@ -31,6 +31,13 @@ x-backend-env: &backend-env
   LOOKOUT_LOG_FORMAT: ${LOOKOUT_LOG_FORMAT:-json}
   # Encrypts alert channel secrets. Required when LOOKOUT_ENV=production.
   LOOKOUT_SECRET_KEY: ${LOOKOUT_SECRET_KEY:-}
+  # Sign-in (docs/auth.md). `none` needs LOOKOUT_ALLOW_INSECURE=true here,
+  # because the api binds 0.0.0.0 inside its container.
+  LOOKOUT_AUTH_MODE: ${LOOKOUT_AUTH_MODE:-password}
+  LOOKOUT_ALLOW_INSECURE: ${LOOKOUT_ALLOW_INSECURE:-false}
+  LOOKOUT_SESSION_TTL_HOURS: ${LOOKOUT_SESSION_TTL_HOURS:-168}
+  LOOKOUT_LOGIN_MAX_ATTEMPTS: ${LOOKOUT_LOGIN_MAX_ATTEMPTS:-10}
+  LOOKOUT_LOGIN_LOCKOUT_MINUTES: ${LOOKOUT_LOGIN_LOCKOUT_MINUTES:-15}
   # Optional AI analysis, off by default. See docs/ai.md for what is sent.
   LOOKOUT_AI_PROVIDER: ${LOOKOUT_AI_PROVIDER:-none}
   LOOKOUT_AI_BASE_URL: ${LOOKOUT_AI_BASE_URL:-}
@@ -75,6 +82,11 @@ services:
     environment:
       <<: *backend-env
       LOOKOUT_BIND: 0.0.0.0:8080
+      # Every API request arrives from web's nginx on `backend`, at the fixed
+      # address below. Trusting it gives each browser its own rate limit
+      # and sign-in lockout. Add your TLS proxy's address (comma separated)
+      # if it sets X-Forwarded-For too; see docs/self-hosting.md.
+      LOOKOUT_TRUSTED_PROXIES: ${LOOKOUT_TRUSTED_PROXIES:-${LOOKOUT_WEB_BACKEND_IP:-172.31.250.10}}
     tmpfs:
       - /tmp:size=16m
     # egress: the api fetches pages for filter previews (SSRF-guarded).
@@ -133,14 +145,18 @@ services:
     environment:
       LOOKOUT_WEB_API_UPSTREAM: http://api:8080
       LOOKOUT_WEB_API_BASE_URL: ${LOOKOUT_WEB_API_BASE_URL:-/api/v1}
-      LOOKOUT_WEB_AUTH_MODE: ${LOOKOUT_WEB_AUTH_MODE:-none}
+      LOOKOUT_WEB_AUTH_MODE: ${LOOKOUT_AUTH_MODE:-password}
       LOOKOUT_WEB_AI_ENABLED: ${LOOKOUT_WEB_AI_ENABLED:-false}
       LOOKOUT_WEB_CSP_CONNECT_SRC: ${LOOKOUT_WEB_CSP_CONNECT_SRC:-}
     ports:
-      # Bind to 127.0.0.1 (LOOKOUT_WEB_BIND) when a reverse proxy on the
-      # same host terminates TLS.
-      - "${LOOKOUT_WEB_BIND:-0.0.0.0}:${LOOKOUT_WEB_PORT:-8080}:8080"
-    networks: [backend, frontend]
+      # Localhost by default (LOOKOUT_WEB_BIND), so first-run setup is not
+      # open to the network; widen it after creating the owner account.
+      - "${LOOKOUT_WEB_BIND:-127.0.0.1}:${LOOKOUT_WEB_PORT:-8080}:8080"
+    networks:
+      # A fixed address on backend, so the api can trust exactly this proxy.
+      backend:
+        ipv4_address: ${LOOKOUT_WEB_BACKEND_IP:-172.31.250.10}
+      frontend: {}
     depends_on:
       api:
         condition: service_healthy
@@ -207,6 +223,12 @@ networks:
   # No external access: db and api only talk to each other and to web.
   backend:
     internal: true
+    # Fixed so web's address (and LOOKOUT_TRUSTED_PROXIES) is stable. Change
+    # both LOOKOUT_BACKEND_SUBNET and LOOKOUT_WEB_BACKEND_IP if it clashes
+    # with a network on the host.
+    ipam:
+      config:
+        - subnet: ${LOOKOUT_BACKEND_SUBNET:-172.31.250.0/24}
   # Published port for web.
   frontend: {}
   # Outbound internet for fetching watched sites (worker, api previews).

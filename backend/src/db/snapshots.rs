@@ -5,6 +5,7 @@ use serde::Serialize;
 use sqlx::{FromRow, PgExecutor};
 use uuid::Uuid;
 
+use super::WorkspaceId;
 use super::cursor::{Cursor, Page};
 
 /// Snapshot metadata. The body is never part of API responses.
@@ -136,8 +137,10 @@ pub async fn update_validators(
     Ok(())
 }
 
+/// A watch's snapshots, newest first. Empty for a watch outside `ws`.
 pub async fn list(
     db: impl PgExecutor<'_>,
+    ws: WorkspaceId,
     watch_id: Uuid,
     errors_only: bool,
     cursor: Option<Cursor>,
@@ -147,7 +150,7 @@ pub async fn list(
         "SELECT id, watch_id, fetched_at, status_code, final_url, content_type, \
              content_hash, truncated, error, duration_ms \
          FROM snapshots \
-         WHERE watch_id = $1 \
+         WHERE watch_id = (SELECT id FROM watches WHERE id = $1 AND workspace_id = $6) \
            AND (NOT $2 OR error IS NOT NULL) \
            AND ($3::timestamptz IS NULL OR (fetched_at, id) < ($3, $4)) \
          ORDER BY fetched_at DESC, id DESC \
@@ -158,6 +161,7 @@ pub async fn list(
     .bind(cursor.map(|c| c.at))
     .bind(cursor.map(|c| c.id))
     .bind(i64::from(limit) + 1)
+    .bind(ws)
     .fetch_all(db)
     .await?;
     Ok(Page::from_rows(rows, limit, |s| Cursor {
@@ -169,9 +173,17 @@ pub async fn list(
 /// The stored (normalised) body of one snapshot. `Ok(None)` when the
 /// snapshot does not exist; `Ok(Some(None))` when it has no body (a failed
 /// fetch).
-pub async fn body(db: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option<Option<String>>> {
-    sqlx::query_scalar("SELECT body FROM snapshots WHERE id = $1")
-        .bind(id)
-        .fetch_optional(db)
-        .await
+pub async fn body(
+    db: impl PgExecutor<'_>,
+    ws: WorkspaceId,
+    id: Uuid,
+) -> sqlx::Result<Option<Option<String>>> {
+    sqlx::query_scalar(
+        "SELECT s.body FROM snapshots s JOIN watches w ON w.id = s.watch_id \
+         WHERE s.id = $1 AND w.workspace_id = $2",
+    )
+    .bind(id)
+    .bind(ws)
+    .fetch_optional(db)
+    .await
 }

@@ -10,3 +10,5 @@ docker-compose.override.yml
 .idea/
 .vscode/
 *.swp
+# API token written by `make e2e`
+.e2e-token

@@ -1,5 +1,7 @@
+import { useContext } from "react";
 import { Link } from "../components/Link";
 import { PageHeader } from "../components/PageHeader";
+import { SessionContext } from "../features/auth/session-context";
 import { useConfig } from "../config";
 import { useTheme, type ThemePreference } from "../theme/theme-context";
 import { Select } from "../components/Select";
@@ -14,6 +16,7 @@ const THEME_OPTIONS = [
 export function SettingsPage() {
   useDocumentTitle("Settings");
   const config = useConfig();
+  const session = useContext(SessionContext);
   const { preference, setPreference } = useTheme();
   return (
     <>
@@ -41,7 +44,7 @@ export function SettingsPage() {
             <dt>API base</dt>
             <dd className="mono">{config.apiBaseUrl}</dd>
             <dt>Authentication</dt>
-            <dd>{config.authMode}</dd>
+            <dd>{session?.auth_mode ?? config.authMode}</dd>
             <dt>AI analysis</dt>
             <dd>{config.aiEnabled ? "Enabled" : "Disabled"}</dd>
             <dt>UI version</dt>

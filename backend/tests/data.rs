@@ -12,6 +12,7 @@ use http_body_util::BodyExt;
 use lookout::api::preview::Previewer;
 use lookout::api::{AppState, router};
 use lookout::config::{AnalysisConfig, DataConfig, FetchConfig, default_user_agent};
+use lookout::db::audit::Actor;
 use lookout::db::watches;
 use lookout::fetch::Fetcher;
 use lookout::retention::{self, Policy};
@@ -52,6 +53,7 @@ fn app(pool: PgPool) -> Router {
             alerting: support::alerting(support::loopback_only()),
             ai: Default::default(),
             data: data(),
+            auth: support::open_auth(),
         },
         Vec::new(),
     )
@@ -258,6 +260,7 @@ async fn watch_options_round_trip_and_validate() {
             .unwrap(),
             ai: Default::default(),
             data: data(),
+            auth: support::open_auth(),
         },
         Vec::new(),
     );
@@ -367,6 +370,7 @@ async fn review_fixes_for_watch_validation() {
                 allowed_methods: vec!["HEAD".into()],
                 ..data()
             },
+            auth: support::open_auth(),
         },
         Vec::new(),
     );
@@ -878,7 +882,7 @@ async fn prune_protects_baselines_and_unreviewed_evidence() {
     assert!(settings.json["last_prune"]["snapshots"].as_i64().unwrap() > 0);
 
     // Running again finds nothing.
-    let again = retention::prune(&db.pool, Policy::default(), 2, false)
+    let again = retention::prune(&db.pool, Policy::default(), 2, false, Actor::INSTANCE)
         .await
         .unwrap();
     assert_eq!((again.changes, again.snapshots), (0, 0));
@@ -943,10 +947,10 @@ async fn prune_keeps_live_deliveries_and_status_change_evidence() {
         Some(json!({"snapshots": 1})),
     )
     .await;
-    let dry = retention::prune(&db.pool, Policy::default(), 2, true)
+    let dry = retention::prune(&db.pool, Policy::default(), 2, true, Actor::INSTANCE)
         .await
         .unwrap();
-    let real = retention::prune(&db.pool, Policy::default(), 2, false)
+    let real = retention::prune(&db.pool, Policy::default(), 2, false, Actor::INSTANCE)
         .await
         .unwrap();
     assert_eq!(
@@ -1065,10 +1069,10 @@ async fn prune_handles_digests_and_reviewed_status_changes() {
         Some(json!({"snapshots": 1, "deliveries_days": 30})),
     )
     .await;
-    let dry = retention::prune(&db.pool, Policy::default(), 2, true)
+    let dry = retention::prune(&db.pool, Policy::default(), 2, true, Actor::INSTANCE)
         .await
         .unwrap();
-    let real = retention::prune(&db.pool, Policy::default(), 2, false)
+    let real = retention::prune(&db.pool, Policy::default(), 2, false, Actor::INSTANCE)
         .await
         .unwrap();
     // The dry run counts each delivery once and matches the real run.
@@ -1711,6 +1715,7 @@ async fn import_rejects_bad_files_and_blocked_urls() {
                 max_import_bytes: 1024,
                 ..data()
             },
+            auth: support::open_auth(),
         },
         Vec::new(),
     );
@@ -1885,8 +1890,8 @@ async fn export_streams_large_histories_in_pages() {
     let app = app(db.pool.clone());
     // Enough watches and changes to need several pages of each.
     sqlx::query(
-        "INSERT INTO watches (id, name, url, interval_secs) \
-         SELECT gen_random_uuid(), 'w' || i, 'https://e' || i || '.example/', 60 \
+        "INSERT INTO watches (workspace_id, id, name, url, interval_secs) \
+         SELECT '00000000-0000-0000-0000-000000000001', gen_random_uuid(), 'w' || i, 'https://e' || i || '.example/', 60 \
          FROM generate_series(1, 450) i",
     )
     .execute(&db.pool)

@@ -15,4 +15,9 @@ export const keys = {
   channel: (id: string) => ["channels", "detail", id] as const,
   watchChannels: (id: string) => ["channels", "watch", id] as const,
   rules: () => ["rules"] as const,
+  session: () => ["auth", "session"] as const,
+  me: () => ["auth", "me"] as const,
+  sessions: () => ["auth", "sessions"] as const,
+  tokens: () => ["auth", "tokens"] as const,
+  members: () => ["auth", "members"] as const,
 };

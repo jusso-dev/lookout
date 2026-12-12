@@ -92,7 +92,13 @@ impl Worker {
                     // Shutdown also interrupts a prune in progress. Each batch
                     // is its own statement, so finished batches stay done and
                     // the rest wait for the next run.
-                    let prune = crate::retention::prune(&pool, data.retention, data.prune_batch, false);
+                    let prune = crate::retention::prune(
+                        &pool,
+                        data.retention,
+                        data.prune_batch,
+                        false,
+                        crate::db::audit::Actor::INSTANCE,
+                    );
                     tokio::select! {
                         () = &mut shutdown => {
                             tracing::info!("prune interrupted by shutdown");

@@ -29,7 +29,9 @@ describe("Component catalogue", () => {
     await user.click(screen.getByRole("button", { name: "Open dialog" }));
     expect(await screen.findByRole("dialog", { name: "Example dialog" })).toBeInTheDocument();
     await expectNoSeriousA11yViolations();
-  });
+    // Two full axe passes over every specimen plus the app shell. That takes
+    // about 1 s locally but can pass 5 s on shared CI runners under jsdom.
+  }, 20_000);
 
   it("is linked from settings", async () => {
     renderApp("/settings");

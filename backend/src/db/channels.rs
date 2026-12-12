@@ -7,6 +7,7 @@ use sqlx::types::Json;
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
+use super::WorkspaceId;
 use crate::crypto::Keyring;
 
 /// Columns returned to API clients. The secret is reduced to `secret_set`.
@@ -48,10 +49,11 @@ pub struct ChannelPatch {
     pub enabled: Option<bool>,
 }
 
-pub async fn create(pool: &PgPool, new: &NewChannel) -> sqlx::Result<Channel> {
+pub async fn create(pool: &PgPool, ws: WorkspaceId, new: &NewChannel) -> sqlx::Result<Channel> {
     sqlx::query(
-        "INSERT INTO alert_channels (id, kind, name, config, secret_ciphertext, min_severity, enabled) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        "INSERT INTO alert_channels \
+             (id, kind, name, config, secret_ciphertext, min_severity, enabled, workspace_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(new.id)
     .bind(&new.kind)
@@ -60,30 +62,39 @@ pub async fn create(pool: &PgPool, new: &NewChannel) -> sqlx::Result<Channel> {
     .bind(&new.secret_ciphertext)
     .bind(&new.min_severity)
     .bind(new.enabled)
+    .bind(ws)
     .execute(pool)
     .await?;
-    get(pool, new.id).await?.ok_or(sqlx::Error::RowNotFound)
+    get(pool, ws, new.id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
-pub async fn get(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<Channel>> {
+pub async fn get(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result<Option<Channel>> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM alert_channels WHERE id = $1"
+        "SELECT {COLUMNS} FROM alert_channels WHERE id = $1 AND workspace_id = $2"
     )))
     .bind(id)
+    .bind(ws)
     .fetch_optional(pool)
     .await
 }
 
-pub async fn list(pool: &PgPool, limit: i64, offset: i64) -> sqlx::Result<(Vec<Channel>, i64)> {
+pub async fn list(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    limit: i64,
+    offset: i64,
+) -> sqlx::Result<(Vec<Channel>, i64)> {
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM alert_channels \
+        "SELECT {COLUMNS} FROM alert_channels WHERE workspace_id = $3 \
          ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2"
     )))
     .bind(limit)
     .bind(offset)
+    .bind(ws)
     .fetch_all(pool)
     .await?;
-    let total = sqlx::query_scalar("SELECT count(*) FROM alert_channels")
+    let total = sqlx::query_scalar("SELECT count(*) FROM alert_channels WHERE workspace_id = $1")
+        .bind(ws)
         .fetch_one(pool)
         .await?;
     Ok((items, total))
@@ -91,6 +102,7 @@ pub async fn list(pool: &PgPool, limit: i64, offset: i64) -> sqlx::Result<(Vec<C
 
 pub async fn update(
     pool: &PgPool,
+    ws: WorkspaceId,
     id: Uuid,
     patch: &ChannelPatch,
 ) -> sqlx::Result<Option<Channel>> {
@@ -102,7 +114,7 @@ pub async fn update(
              min_severity = COALESCE($5, min_severity), \
              enabled = COALESCE($6, enabled), \
              updated_at = now() \
-         WHERE id = $1",
+         WHERE id = $1 AND workspace_id = $7",
     )
     .bind(id)
     .bind(&patch.name)
@@ -110,18 +122,20 @@ pub async fn update(
     .bind(&patch.secret_ciphertext)
     .bind(&patch.min_severity)
     .bind(patch.enabled)
+    .bind(ws)
     .execute(pool)
     .await?;
     if updated.rows_affected() == 0 {
         return Ok(None);
     }
-    get(pool, id).await
+    get(pool, ws, id).await
 }
 
 /// Delete a channel. Its mappings and any unsent deliveries go with it.
-pub async fn delete(pool: &PgPool, id: Uuid) -> sqlx::Result<bool> {
-    let result = sqlx::query("DELETE FROM alert_channels WHERE id = $1")
+pub async fn delete(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result<bool> {
+    let result = sqlx::query("DELETE FROM alert_channels WHERE id = $1 AND workspace_id = $2")
         .bind(id)
+        .bind(ws)
         .execute(pool)
         .await?;
     Ok(result.rows_affected() > 0)
@@ -136,20 +150,24 @@ pub struct Target {
     pub secret_ciphertext: Option<Vec<u8>>,
 }
 
-pub async fn target(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<Target>> {
-    sqlx::query_as("SELECT id, kind, config, secret_ciphertext FROM alert_channels WHERE id = $1")
-        .bind(id)
-        .fetch_optional(pool)
-        .await
+pub async fn target(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result<Option<Target>> {
+    sqlx::query_as(
+        "SELECT id, kind, config, secret_ciphertext FROM alert_channels \
+         WHERE id = $1 AND workspace_id = $2",
+    )
+    .bind(id)
+    .bind(ws)
+    .fetch_optional(pool)
+    .await
 }
 
 /// Channel ids mapped to a watch, or `None` if the watch does not exist.
-pub async fn for_watch(pool: &PgPool, watch_id: Uuid) -> sqlx::Result<Option<Vec<Uuid>>> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM watches WHERE id = $1)")
-        .bind(watch_id)
-        .fetch_one(pool)
-        .await?;
-    if !exists {
+pub async fn for_watch(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    watch_id: Uuid,
+) -> sqlx::Result<Option<Vec<Uuid>>> {
+    if !super::watches::exists(pool, ws, watch_id).await? {
         return Ok(None);
     }
     let ids = sqlx::query_scalar(
@@ -164,31 +182,36 @@ pub async fn for_watch(pool: &PgPool, watch_id: Uuid) -> sqlx::Result<Option<Vec
 #[derive(Debug, PartialEq, Eq)]
 pub enum SetMappingError {
     WatchNotFound,
-    /// These ids are not channels.
+    /// These ids are not channels in the workspace.
     UnknownChannels(Vec<Uuid>),
 }
 
 /// Replace the channels mapped to a watch, atomically.
 pub async fn set_for_watch(
     pool: &PgPool,
+    ws: WorkspaceId,
     watch_id: Uuid,
     channel_ids: &[Uuid],
 ) -> sqlx::Result<Result<Vec<Uuid>, SetMappingError>> {
     let mut tx = pool.begin().await?;
     // Lock the watch so concurrent replacements serialise.
-    let exists = sqlx::query("SELECT 1 FROM watches WHERE id = $1 FOR UPDATE")
-        .bind(watch_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .is_some();
+    let exists =
+        sqlx::query("SELECT 1 FROM watches WHERE id = $1 AND workspace_id = $2 FOR UPDATE")
+            .bind(watch_id)
+            .bind(ws)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_some();
     if !exists {
         return Ok(Err(SetMappingError::WatchNotFound));
     }
     let unknown: Vec<Uuid> = sqlx::query_scalar(
         "SELECT DISTINCT u.id FROM unnest($1::uuid[]) AS u(id) \
-         WHERE NOT EXISTS (SELECT 1 FROM alert_channels c WHERE c.id = u.id) ORDER BY u.id",
+         WHERE NOT EXISTS (SELECT 1 FROM alert_channels c \
+             WHERE c.id = u.id AND c.workspace_id = $2) ORDER BY u.id",
     )
     .bind(channel_ids)
+    .bind(ws)
     .fetch_all(&mut *tx)
     .await?;
     if !unknown.is_empty() {

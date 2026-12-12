@@ -1,6 +1,9 @@
-import { useEffect, useRef } from "react";
+import { useContext, useEffect, useRef } from "react";
 import { NavLink, Outlet, useLocation, useNavigation } from "react-router";
 import { useConfig } from "../config";
+import { AccountMenu } from "../features/auth/AccountMenu";
+import { AuthBanner } from "../features/auth/AuthBanner";
+import { SessionContext } from "../features/auth/session-context";
 import { OfflineBanner } from "./OfflineBanner";
 import { ThemeMenu } from "./ThemeMenu";
 import "./layout.css";
@@ -33,6 +36,7 @@ function useRouteChangeFocus(mainRef: React.RefObject<HTMLElement | null>) {
 
 export function AppShell() {
   const config = useConfig();
+  const session = useContext(SessionContext);
   const mainRef = useRef<HTMLElement>(null);
   const navigation = useNavigation();
   useRouteChangeFocus(mainRef);
@@ -62,9 +66,11 @@ export function AppShell() {
               ))}
             </ul>
           </nav>
+          <AccountMenu />
           <ThemeMenu />
         </div>
       </header>
+      <AuthBanner />
       <OfflineBanner />
       {navigation.state === "loading" ? (
         <div className="route-progress" role="progressbar" aria-label="Loading page" />
@@ -78,7 +84,7 @@ export function AppShell() {
           <span className="muted"> (build {__BUILD_ID__})</span>
         </span>
         {config.version ? <span>Server {config.version}</span> : null}
-        {config.authMode === "none" ? (
+        {session?.auth_mode === "none" ? (
           <span className="footer-warn">Authentication is off</span>
         ) : null}
       </footer>

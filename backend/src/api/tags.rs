@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::AppState;
 use super::error::{ApiError, FieldErrors};
 use super::extract::{Json, Path};
+use crate::db::WorkspaceId;
 use crate::db::tags::{self, PALETTE, Tag};
 
 pub const MAX_NAME_LEN: usize = 50;
@@ -35,9 +36,12 @@ pub struct PaletteColour {
     hex: &'static str,
 }
 
-pub async fn list(State(state): State<AppState>) -> Result<Json<TagList>, ApiError> {
+pub async fn list(
+    State(state): State<AppState>,
+    ws: WorkspaceId,
+) -> Result<Json<TagList>, ApiError> {
     Ok(Json(TagList {
-        items: tags::list(&state.pool).await?,
+        items: tags::list(&state.pool, ws).await?,
         palette: PALETTE
             .iter()
             .map(|&(name, hex)| PaletteColour { name, hex })
@@ -47,6 +51,7 @@ pub async fn list(State(state): State<AppState>) -> Result<Json<TagList>, ApiErr
 
 pub async fn create(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Json(body): Json<TagBody>,
 ) -> Result<impl IntoResponse, ApiError> {
     let mut errors = FieldErrors::default();
@@ -63,7 +68,7 @@ pub async fn create(
     };
     errors.into_result()?;
     let (name, colour) = (name.unwrap_or_default(), colour.unwrap_or_default());
-    let tag = tags::create(&state.pool, &name, &colour)
+    let tag = tags::create(&state.pool, ws, &name, &colour)
         .await?
         .ok_or_else(|| duplicate(&name))?;
     Ok((
@@ -78,6 +83,7 @@ pub async fn create(
 
 pub async fn update(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
     Json(body): Json<TagBody>,
 ) -> Result<Json<Tag>, ApiError> {
@@ -91,7 +97,7 @@ pub async fn update(
         .as_ref()
         .and_then(|v| errors.check("colour", validate_colour(v)));
     errors.into_result()?;
-    match tags::update(&state.pool, id, name.as_deref(), colour.as_deref()).await? {
+    match tags::update(&state.pool, ws, id, name.as_deref(), colour.as_deref()).await? {
         Ok(Some(tag)) => Ok(Json(tag)),
         Ok(None) => Err(ApiError::not_found("tag")),
         Err(()) => Err(duplicate(name.as_deref().unwrap_or_default())),
@@ -101,9 +107,10 @@ pub async fn update(
 /// Delete a tag. Watches keep running; they only lose the label.
 pub async fn delete(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    if tags::delete(&state.pool, id).await? {
+    if tags::delete(&state.pool, ws, id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::not_found("tag"))

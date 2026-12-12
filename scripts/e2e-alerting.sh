@@ -8,6 +8,8 @@
 # test alert through the api, then reads the request back from the echo
 # server and verifies the HMAC signature. Needs curl, python3 and openssl,
 # and LOOKOUT_SECRET_KEY set on the stack (alert channel secrets are encrypted).
+# With sign-in on, set LOOKOUT_TOKEN to an API token with editor access
+# (scripts/smoke.sh writes one to SMOKE_TOKEN_FILE on a fresh stack).
 set -euo pipefail
 
 BASE_URL=${1:-http://localhost:${LOOKOUT_WEB_PORT:-8080}}
@@ -15,12 +17,16 @@ ECHO_URL=${2:-http://127.0.0.1:8090}
 BASE_URL=${BASE_URL%/}
 ECHO_URL=${ECHO_URL%/}
 SECRET="e2e-$(openssl rand -hex 16)"
+auth=()
+if [[ -n ${LOOKOUT_TOKEN:-} ]]; then
+    auth=(-H "Authorization: Bearer $LOOKOUT_TOKEN")
+fi
 
 tmp=$(mktemp -d)
 channel_id=
 cleanup() {
     if [[ -n $channel_id ]]; then
-        curl -fsS -o /dev/null -X DELETE "$BASE_URL/api/v1/channels/$channel_id" || true
+        curl -fsS -o /dev/null ${auth[@]+"${auth[@]}"} -X DELETE "$BASE_URL/api/v1/channels/$channel_id" || true
     fi
     rm -rf "$tmp"
 }
@@ -33,13 +39,13 @@ field() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys
 curl -fsS -o /dev/null -X DELETE "$ECHO_URL/requests" || fail "webhook-echo is not reachable at $ECHO_URL"
 
 body=$(python3 -I -c 'import json,sys; print(json.dumps({"kind":"webhook","name":"e2e echo","url":"http://webhook-echo:8080/hook","secret":sys.argv[1]}))' "$SECRET")
-status=$(curl -sS -o "$tmp/channel" -w '%{http_code}' -H 'Content-Type: application/json' \
+status=$(curl -sS -o "$tmp/channel" -w '%{http_code}' ${auth[@]+"${auth[@]}"} -H 'Content-Type: application/json' \
     --data "$body" "$BASE_URL/api/v1/channels")
 [[ $status == 201 ]] || fail "POST /api/v1/channels returned $status: $(head -c 300 "$tmp/channel")"
 channel_id=$(field "$tmp/channel" id)
 pass "created channel $channel_id"
 
-status=$(curl -sS -o "$tmp/test" -w '%{http_code}' -X POST "$BASE_URL/api/v1/channels/$channel_id/test")
+status=$(curl -sS -o "$tmp/test" -w '%{http_code}' ${auth[@]+"${auth[@]}"} -X POST "$BASE_URL/api/v1/channels/$channel_id/test")
 [[ $status == 200 ]] || fail "POST /channels/{id}/test returned $status: $(head -c 300 "$tmp/test")"
 [[ $(field "$tmp/test" ok) == True ]] || fail "test delivery failed: $(cat "$tmp/test")"
 pass "test alert delivered (status $(field "$tmp/test" status_code))"

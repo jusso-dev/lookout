@@ -37,8 +37,8 @@ git clone https://github.com/jusso-dev/lookout.git
 cd lookout
 make env        # writes .env with a random Postgres password
 make up         # builds both images and waits until healthy
-make smoke      # checks the running stack
-open http://localhost:8080   # or xdg-open on Linux
+make smoke      # checks the running stack (sign-in only until you create an account)
+open http://localhost:8080   # create the owner account on the setup page
 ```
 
 `make logs` follows logs, `make down` stops the stack and keeps data, and `make clean` deletes the database volume after asking.

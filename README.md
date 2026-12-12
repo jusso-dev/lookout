@@ -18,7 +18,7 @@ docker compose up -d --build --wait   # or: make up
 make smoke                            # optional check of the running stack
 ```
 
-Then open <http://localhost:8080>. Only the web UI is published; Postgres and the API stay on an internal network.
+Then open <http://localhost:8080> and create the owner account. Do that before exposing the port beyond localhost: until an account exists, whoever opens the page first becomes the owner. See [accounts and API tokens](docs/auth.md). Only the web UI is published; Postgres and the API stay on an internal network.
 
 ## Documentation
 

@@ -6,6 +6,8 @@ use sqlx::types::Json;
 use sqlx::{FromRow, PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
+use super::WorkspaceId;
+use super::audit::Actor;
 use crate::request::RequestOptions;
 use crate::schedule::ScheduleSpec;
 use crate::signals::Overrides;
@@ -22,7 +24,7 @@ macro_rules! config_columns {
     };
 }
 
-/// Columns returned to API clients (never `lease_until` or `owner_id`).
+/// Columns returned to API clients (never `lease_until` or `workspace_id`).
 macro_rules! columns {
     () => {
         concat!(
@@ -137,6 +139,7 @@ pub struct Watch {
 /// Write every configurable column of a new watch.
 pub async fn create(
     db: impl PgExecutor<'_>,
+    ws: WorkspaceId,
     id: Uuid,
     c: &WatchConfig,
     next_check_at: DateTime<Utc>,
@@ -147,9 +150,9 @@ pub async fn create(
              extract_mode, json_path, ignore_text, ignore_regex, ignore_whitespace, ignore_case, \
              trigger_rules, request, request_secret, schedule, retention_days, \
              retention_snapshots, next_check_at, script_allowlist, ignore_robots, \
-             alert_min_severity, ai_enabled) \
+             alert_min_severity, ai_enabled, workspace_id) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
-             $18, $19, $20, $21, $22, $23, $24, $25, $26)",
+             $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)",
     )
     .bind(id)
     .bind(&c.name)
@@ -177,18 +180,24 @@ pub async fn create(
     .bind(c.ignore_robots)
     .bind(&c.alert_min_severity)
     .bind(c.ai_enabled)
+    .bind(ws)
     .execute(db)
     .await?;
     Ok(())
 }
 
-pub async fn get(db: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option<Watch>> {
+pub async fn get(
+    db: impl PgExecutor<'_>,
+    ws: WorkspaceId,
+    id: Uuid,
+) -> sqlx::Result<Option<Watch>> {
     sqlx::query_as(concat!(
         "SELECT ",
         columns!(),
-        " FROM watches w WHERE w.id = $1"
+        " FROM watches w WHERE w.id = $1 AND w.workspace_id = $2"
     ))
     .bind(id)
+    .bind(ws)
     .fetch_optional(db)
     .await
 }
@@ -202,6 +211,7 @@ pub struct ListFilter {
 
 pub async fn list(
     pool: &PgPool,
+    ws: WorkspaceId,
     filter: ListFilter,
     limit: i64,
     offset: i64,
@@ -213,17 +223,19 @@ pub async fn list(
         watch: Watch,
         total: i64,
     }
-    const WHERE: &str = " WHERE ($1::uuid IS NULL OR EXISTS \
-        (SELECT 1 FROM watch_tags wt WHERE wt.watch_id = w.id AND wt.tag_id = $1))";
+    // $1 workspace, $2 tag; the page query adds $3 and $4.
+    const WHERE: &str = " WHERE w.workspace_id = $1 AND ($2::uuid IS NULL OR EXISTS \
+        (SELECT 1 FROM watch_tags wt WHERE wt.watch_id = w.id AND wt.tag_id = $2))";
     let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         concat!(
             "SELECT ",
             columns!(),
             ", count(*) OVER () AS total FROM watches w{} \
-             ORDER BY w.created_at DESC, w.id DESC LIMIT $2 OFFSET $3"
+             ORDER BY w.created_at DESC, w.id DESC LIMIT $3 OFFSET $4"
         ),
         WHERE
     )))
+    .bind(ws)
     .bind(filter.tag_id)
     .bind(limit)
     .bind(offset)
@@ -236,6 +248,7 @@ pub async fn list(
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT count(*) FROM watches w{WHERE}"
             )))
+            .bind(ws)
             .bind(filter.tag_id)
             .fetch_one(pool)
             .await?
@@ -252,13 +265,18 @@ pub struct Locked {
     pub last_checked_at: Option<DateTime<Utc>>,
 }
 
-pub async fn lock_config(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<Locked>> {
+pub async fn lock_config(
+    conn: &mut PgConnection,
+    ws: WorkspaceId,
+    id: Uuid,
+) -> sqlx::Result<Option<Locked>> {
     sqlx::query_as(concat!(
         "SELECT ",
         config_columns!(),
-        ", w.last_checked_at FROM watches w WHERE w.id = $1 FOR UPDATE"
+        ", w.last_checked_at FROM watches w WHERE w.id = $1 AND w.workspace_id = $2 FOR UPDATE"
     ))
     .bind(id)
+    .bind(ws)
     .fetch_optional(conn)
     .await
 }
@@ -266,6 +284,7 @@ pub async fn lock_config(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<Opti
 /// Write every configurable column. `next_check_at` reschedules when set.
 pub async fn write_config(
     db: impl PgExecutor<'_>,
+    ws: WorkspaceId,
     id: Uuid,
     c: &WatchConfig,
     next_check_at: Option<DateTime<Utc>>,
@@ -283,7 +302,7 @@ pub async fn write_config(
              include_empty_checks = CASE WHEN include_selectors = $6 \
                  THEN include_empty_checks ELSE 0 END, \
              updated_at = now() \
-         WHERE id = $1",
+         WHERE id = $1 AND workspace_id = $27",
     )
     .bind(id)
     .bind(&c.name)
@@ -311,9 +330,19 @@ pub async fn write_config(
     .bind(c.ignore_robots)
     .bind(&c.alert_min_severity)
     .bind(c.ai_enabled)
+    .bind(ws)
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// Whether the watch exists in the workspace.
+pub async fn exists(db: impl PgExecutor<'_>, ws: WorkspaceId, id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM watches WHERE id = $1 AND workspace_id = $2)")
+        .bind(id)
+        .bind(ws)
+        .fetch_one(db)
+        .await
 }
 
 /// Set the trusted baseline to one of the watch's successful snapshots.
@@ -321,11 +350,12 @@ pub async fn write_config(
 /// a successful snapshot of this watch.
 pub async fn set_baseline(
     pool: &PgPool,
+    ws: WorkspaceId,
     id: Uuid,
     snapshot_id: Uuid,
 ) -> sqlx::Result<Option<Result<Watch, ()>>> {
     let mut tx = pool.begin().await?;
-    if get(&mut *tx, id).await?.is_none() {
+    if get(&mut *tx, ws, id).await?.is_none() {
         return Ok(None);
     }
     let updated = sqlx::query(
@@ -340,23 +370,31 @@ pub async fn set_baseline(
     if updated.rows_affected() == 0 {
         return Ok(Some(Err(())));
     }
-    let watch = get(&mut *tx, id).await?.ok_or(sqlx::Error::RowNotFound)?;
+    let watch = get(&mut *tx, ws, id)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
     tx.commit().await?;
     Ok(Some(Ok(watch)))
 }
 
 /// Clear the trusted baseline. `None` if the watch does not exist.
-pub async fn clear_baseline(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<Watch>> {
+pub async fn clear_baseline(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    id: Uuid,
+) -> sqlx::Result<Option<Watch>> {
     let updated = sqlx::query(
-        "UPDATE watches SET baseline_snapshot_id = NULL, updated_at = now() WHERE id = $1",
+        "UPDATE watches SET baseline_snapshot_id = NULL, updated_at = now() \
+         WHERE id = $1 AND workspace_id = $2",
     )
     .bind(id)
+    .bind(ws)
     .execute(pool)
     .await?;
     if updated.rows_affected() == 0 {
         return Ok(None);
     }
-    get(pool, id).await
+    get(pool, ws, id).await
 }
 
 /// A watch as exported: its configuration plus tag and channel names.
@@ -372,16 +410,19 @@ pub struct ExportRow {
 /// One page of watches in id order, after `after`.
 pub async fn export_page(
     pool: &PgPool,
+    ws: WorkspaceId,
     after: Option<Uuid>,
     limit: i64,
 ) -> sqlx::Result<Vec<ExportRow>> {
     sqlx::query_as(concat!(
         "SELECT w.id, ",
         config_columns!(),
-        ", ARRAY(SELECT t.name FROM watch_tags wt JOIN tags t ON t.id = wt.tag_id               WHERE wt.watch_id = w.id ORDER BY lower(t.name)) AS tag_names,            ARRAY(SELECT c.name FROM watch_channels wc JOIN alert_channels c ON c.id = wc.channel_id               WHERE wc.watch_id = w.id ORDER BY c.name) AS channel_names          FROM watches w WHERE ($1::uuid IS NULL OR w.id > $1) ORDER BY w.id LIMIT $2"
+        ", ARRAY(SELECT t.name FROM watch_tags wt JOIN tags t ON t.id = wt.tag_id               WHERE wt.watch_id = w.id ORDER BY lower(t.name)) AS tag_names,            ARRAY(SELECT c.name FROM watch_channels wc JOIN alert_channels c ON c.id = wc.channel_id               WHERE wc.watch_id = w.id ORDER BY c.name) AS channel_names          FROM watches w WHERE w.workspace_id = $3 AND ($1::uuid IS NULL OR w.id > $1) \
+         ORDER BY w.id LIMIT $2"
     ))
     .bind(after)
     .bind(limit)
+    .bind(ws)
     .fetch_all(pool)
     .await
 }
@@ -398,13 +439,16 @@ pub struct Deleted {
 /// Hard delete a watch and everything that hangs off it (snapshots,
 /// changes, deliveries, channel and tag mappings cascade), and record it in
 /// the audit trail in the same transaction. `None` if it does not exist.
-pub async fn delete(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<Deleted>> {
+pub async fn delete(pool: &PgPool, actor: Actor, id: Uuid) -> sqlx::Result<Option<Deleted>> {
+    let ws = actor.workspace.ok_or(sqlx::Error::RowNotFound)?;
     let mut tx = pool.begin().await?;
-    let Some(name): Option<String> =
-        sqlx::query_scalar("SELECT name FROM watches WHERE id = $1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?
+    let Some(name): Option<String> = sqlx::query_scalar(
+        "SELECT name FROM watches WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(ws)
+    .fetch_optional(&mut *tx)
+    .await?
     else {
         return Ok(None);
     };
@@ -427,6 +471,7 @@ pub async fn delete(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<Deleted>> {
         .await?;
     super::audit::record(
         &mut *tx,
+        actor,
         "watch.deleted",
         "watch",
         Some(id),
@@ -438,11 +483,13 @@ pub async fn delete(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<Deleted>> {
 }
 
 /// Make a watch due now. Returns false if it does not exist.
-pub async fn check_now(pool: &PgPool, id: Uuid) -> sqlx::Result<bool> {
-    let result = sqlx::query("UPDATE watches SET next_check_at = now() WHERE id = $1")
-        .bind(id)
-        .execute(pool)
-        .await?;
+pub async fn check_now(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result<bool> {
+    let result =
+        sqlx::query("UPDATE watches SET next_check_at = now() WHERE id = $1 AND workspace_id = $2")
+            .bind(id)
+            .bind(ws)
+            .execute(pool)
+            .await?;
     Ok(result.rows_affected() > 0)
 }
 

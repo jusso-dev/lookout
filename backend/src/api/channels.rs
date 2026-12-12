@@ -15,6 +15,7 @@ use super::error::{ApiError, FieldErrors};
 use super::extract::{Json, Path, Query, page_size};
 use super::watches::{validate_name, validate_severity, validate_url};
 use crate::alert::ChangeEvent;
+use crate::db::WorkspaceId;
 use crate::db::channels::{self, Channel, ChannelPatch, NewChannel, SetMappingError};
 use crate::db::deliveries::{self, Delivery};
 use crate::signals::Severity;
@@ -74,16 +75,18 @@ pub struct ListParams {
 
 pub async fn list(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Query(params): Query<ListParams>,
 ) -> Result<Json<ChannelList>, ApiError> {
     let limit = page_size(params.limit, state.max_page_size)?;
     let offset = params.offset.unwrap_or(0);
-    let (items, total) = channels::list(&state.pool, limit.into(), offset.into()).await?;
+    let (items, total) = channels::list(&state.pool, ws, limit.into(), offset.into()).await?;
     Ok(Json(ChannelList { items, total }))
 }
 
 pub async fn create(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Json(body): Json<ChannelBody>,
 ) -> Result<impl IntoResponse, ApiError> {
     let mut errors = FieldErrors::default();
@@ -121,7 +124,7 @@ pub async fn create(
         min_severity: min_severity.unwrap_or_else(|| Severity::None.as_str().into()),
         enabled: enabled.unwrap_or(true),
     };
-    let channel = channels::create(&state.pool, &new).await?;
+    let channel = channels::create(&state.pool, ws, &new).await?;
     let location = format!("/api/v1/channels/{}", channel.id);
     Ok((
         StatusCode::CREATED,
@@ -206,9 +209,10 @@ impl Settings {
 }
 pub async fn get(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Channel>, ApiError> {
-    channels::get(&state.pool, id)
+    channels::get(&state.pool, ws, id)
         .await?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("channel"))
@@ -216,10 +220,11 @@ pub async fn get(
 
 pub async fn update(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
     Json(body): Json<ChannelBody>,
 ) -> Result<Json<Channel>, ApiError> {
-    let current = channels::get(&state.pool, id)
+    let current = channels::get(&state.pool, ws, id)
         .await?
         .ok_or_else(|| ApiError::not_found("channel"))?;
     let mut errors = FieldErrors::default();
@@ -247,7 +252,7 @@ pub async fn update(
         min_severity,
         enabled,
     };
-    channels::update(&state.pool, id, &patch)
+    channels::update(&state.pool, ws, id, &patch)
         .await?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("channel"))
@@ -255,9 +260,10 @@ pub async fn update(
 
 pub async fn delete(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    if channels::delete(&state.pool, id).await? {
+    if channels::delete(&state.pool, ws, id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::not_found("channel"))
@@ -278,9 +284,10 @@ pub struct TestResult {
 /// Works on disabled channels too, so they can be checked before enabling.
 pub async fn test(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
 ) -> Result<Json<TestResult>, ApiError> {
-    let target = channels::target(&state.pool, id)
+    let target = channels::target(&state.pool, ws, id)
         .await?
         .ok_or_else(|| ApiError::not_found("channel"))?;
     if target.secret_ciphertext.is_some() {
@@ -318,9 +325,10 @@ pub struct WatchChannels {
 
 pub async fn watch_channels(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
 ) -> Result<Json<WatchChannels>, ApiError> {
-    channels::for_watch(&state.pool, id)
+    channels::for_watch(&state.pool, ws, id)
         .await?
         .map(|channel_ids| Json(WatchChannels { channel_ids }))
         .ok_or_else(|| ApiError::not_found("watch"))
@@ -335,6 +343,7 @@ pub struct SetWatchChannels {
 /// Replace the set of channels that alert for a watch.
 pub async fn set_watch_channels(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
     Json(body): Json<SetWatchChannels>,
 ) -> Result<Json<WatchChannels>, ApiError> {
@@ -346,7 +355,7 @@ pub async fn set_watch_channels(
         );
         errors.into_result()?;
     }
-    match channels::set_for_watch(&state.pool, id, &body.channel_ids).await? {
+    match channels::set_for_watch(&state.pool, ws, id, &body.channel_ids).await? {
         Ok(channel_ids) => Ok(Json(WatchChannels { channel_ids })),
         Err(SetMappingError::WatchNotFound) => Err(ApiError::not_found("watch")),
         Err(SetMappingError::UnknownChannels(ids)) => {
@@ -369,16 +378,11 @@ pub struct DeliveryList {
 /// Alerts sent, pending, failed and dead for a change.
 pub async fn change_deliveries(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
 ) -> Result<Json<DeliveryList>, ApiError> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM changes WHERE id = $1)")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
-    if !exists {
-        return Err(ApiError::not_found("change"));
-    }
-    let items = deliveries::for_change(&state.pool, id).await?;
+    super::changes::ensure_exists(&state, ws, id).await?;
+    let items = deliveries::for_change(&state.pool, ws, id).await?;
     Ok(Json(DeliveryList { items }))
 }
 

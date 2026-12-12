@@ -1,4 +1,16 @@
-import type { Channel, ChangeDetail, Delivery, Snapshot, Watch } from "../api/types";
+import type {
+  ApiToken,
+  Channel,
+  ChangeDetail,
+  Delivery,
+  Member,
+  SessionInfo,
+  SessionState,
+  Workspace,
+  Snapshot,
+  Watch,
+} from "../api/types";
+import { resetPassword } from "./credentials";
 import { makeChange, makeChannel, makeDelivery, makeSnapshot, makeWatch } from "./fixtures";
 
 /** In-memory backend state for MSW handlers. Reset after every test. */
@@ -15,6 +27,44 @@ export interface Db {
   deliveries: Delivery[];
   /** Every channel secret the API was sent, to prove it is never echoed. */
   secrets: string[];
+  session: SessionState;
+  tokens: ApiToken[];
+  members: Member[];
+  sessions: SessionInfo[];
+  /** CSRF tokens sent on unsafe requests, in order. */
+  csrfSeen: (string | null)[];
+  /** Workspaces the signed-in user belongs to. */
+  workspaces: Workspace[];
+}
+
+export { MOCK_PASSWORD } from "./credentials";
+
+export const CSRF = "csrf-test-token";
+
+/** Signed in as the owner of the default workspace. */
+export function ownerSession(overrides: Partial<SessionState> = {}): SessionState {
+  return {
+    authenticated: true,
+    auth_mode: "password",
+    setup_required: false,
+    user: { id: "u-owner", email: "owner@example.com", display_name: "Olive Owner" },
+    workspace: { id: "00000000-0000-0000-0000-000000000001", name: "Default" },
+    role: "owner",
+    csrf_token: CSRF,
+    ...overrides,
+  };
+}
+
+export function signedOut(setupRequired = false): SessionState {
+  return {
+    authenticated: false,
+    auth_mode: "password",
+    setup_required: setupRequired,
+    user: null,
+    workspace: null,
+    role: null,
+    csrf_token: null,
+  };
 }
 
 function empty(): Db {
@@ -28,6 +78,30 @@ function empty(): Db {
     watchChannels: {},
     deliveries: [],
     secrets: [],
+    session: ownerSession(),
+    tokens: [],
+    members: [
+      {
+        user_id: "u-owner",
+        email: "owner@example.com",
+        display_name: "Olive Owner",
+        role: "owner",
+        joined_at: "2026-12-01T10:00:00Z",
+      },
+    ],
+    sessions: [
+      {
+        id: "s-1",
+        ip: "203.0.113.5",
+        user_agent: "Firefox on Linux",
+        created_at: "2026-12-01T10:00:00Z",
+        last_seen_at: "2026-12-11T10:00:00Z",
+        expires_at: "2026-12-18T10:00:00Z",
+        current: true,
+      },
+    ],
+    csrfSeen: [],
+    workspaces: [{ id: "00000000-0000-0000-0000-000000000001", name: "Default", role: "owner" }],
   };
 }
 
@@ -35,6 +109,7 @@ export const db: Db = empty();
 
 export function resetDb() {
   Object.assign(db, empty());
+  resetPassword();
 }
 
 /** A small realistic dataset used by most screen tests. */

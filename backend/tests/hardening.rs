@@ -39,6 +39,7 @@ fn state(pool: PgPool) -> AppState {
         alerting: support::alerting(SsrfPolicy::default()),
         ai: Default::default(),
         data: Default::default(),
+        auth: support::open_auth(),
     }
 }
 

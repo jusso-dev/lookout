@@ -33,7 +33,7 @@ src/
   pages/        one file per route, loaded lazily
   styles/       tokens.css, base.css, components.css
   test/         Vitest setup, MSW handlers, in-memory db, fixtures, axe helper
-e2e/            Playwright specs: golden path, axe per route, viewports, preferences, large diff
+e2e/            Playwright specs: golden path, sign-in and CSRF, axe per route, viewports, preferences, large diff
 ```
 
 ## Runtime configuration
@@ -48,7 +48,7 @@ The app fetches `/config.json` before the first render, so one image runs in any
 | --- | --- | --- |
 | `apiBaseUrl` | `/api/v1` | Relative path or absolute `http(s)` URL. `apiBase` is accepted as an alias. Protocol-relative and non-HTTP values are rejected. |
 | `aiEnabled` | `false` | Shows AI summary and verdict on changes when the API sends them. |
-| `authMode` | `none` | `none`, `password` or `oidc`. The footer warns when it is `none`. |
+| `authMode` | `none` | Fallback only. The real mode comes from `GET /api/v1/auth/session`; the banner and footer warn when it is `none`. |
 | `version` | `null` | Server version shown in the footer. |
 
 If the file is missing, is not JSON, or takes longer than 3 seconds, the defaults are used. Each bad key falls back on its own. `VITE_API_BASE` overrides the default base in `pnpm dev` only.
@@ -60,6 +60,8 @@ If the file is missing, is not JSON, or takes longer than 3 seconds, the default
 - builds URLs from the configured base,
 - sends `Accept: application/json` and a fresh `X-Request-Id` (UUID) on every request,
 - sends cookies same-origin only (no tokens in `localStorage` or URLs),
+- keeps the CSRF token from `GET /auth/session` (and setup, sign-in and workspace switch) in memory and sends it as `X-CSRF-Token` on `POST`, `PUT`, `PATCH` and `DELETE`, refreshing it once if the API answers `403 csrf_failed`,
+- reports `401 unauthenticated` to `App`, which refetches the session so `RequireAuth` sends the user to `/login?next=...`,
 - turns every non-2xx response into an `ApiError` with `status`, `code`, `message`, `details` and `requestId`. The server's `X-Request-Id` is preferred when present. Error bodies follow the contract shape `{"error":{"code","message","details"}}`,
 - turns network failures into `ApiError` with status `0` and code `network_error`,
 - passes `AbortError` through untouched so cancelled queries are not reported as failures.
@@ -129,6 +131,7 @@ Toasts render into two live regions that exist from first paint: `role=status` (
 ## Testing
 
 - `src/test/server.ts` is an MSW server with handlers for every contract endpoint, backed by an in-memory `db` reset after each test. Unhandled requests fail the test.
+- The mock API behaves like the real one for auth: `db.session` starts as the owner of the default workspace, protected routes answer `401 unauthenticated` when it is signed out (`db.session = signedOut()`), and the CSRF header of every unsafe request is recorded in `db.csrfSeen`. `renderApp` seeds the session query from `db.session`, so set it before rendering.
 - `renderApp(path)` renders the real route tree. `renderWithProviders(ui)` renders one component inside all providers.
 - `expectNoSeriousA11yViolations()` runs axe and fails on serious or critical violations. Colour contrast is off in jsdom (there is no layout); the token contrast test covers it.
 - Layers: unit (`lib/`, `features/*/parse|validation`, `config`, `theme/contrast`), component (`components/`), API client (`api/client.test.ts`), and integration through the router (`pages/__tests__/`).
@@ -152,7 +155,7 @@ The layout works from 360 px wide. Tables stack into labelled rows below 720 px.
 
 ## End-to-end tests
 
-`frontend/e2e/` runs with Playwright (Chromium) against the production bundle built in e2e mode, where `src/mocks/browser.ts` starts an MSW service worker with the same handlers and in-memory db as Vitest. No backend or Docker is needed. The mock db survives reloads within a test through `sessionStorage`, and `window.__lookoutMock` lets a spec add data (for example, a change "found" by the worker).
+`frontend/e2e/` runs with Playwright (Chromium) against the production bundle built in e2e mode, where `src/mocks/browser.ts` starts an MSW service worker with the same handlers and in-memory db as Vitest. No backend or Docker is needed. The mock db survives reloads within a test through `sessionStorage`, and `window.__lookoutMock` lets a spec add data (for example, a change "found" by the worker) or sign the session out (`m.db.session = m.signedOut()`).
 
 - `golden-path.spec.ts`: add a watch with a filter preview, open its change, read the diff, mark it reviewed, pause and delete; the change view (side by side, AI, sandboxed snapshot, alerts); and channels.
 - `a11y.spec.ts`: axe (WCAG 2.2 A and AA tags, serious and critical fail) on every route in light and dark themes, viewport and zoom reflow, keyboard checks, reduced motion and forced colours.

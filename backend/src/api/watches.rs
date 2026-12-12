@@ -8,11 +8,13 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::AppState;
+use super::access::Access;
 use super::changes::ChangeList;
 use super::error::{ApiError, FieldErrors};
 use super::extract::{Json, Path, Query, page_size, parse_cursor};
 use crate::config::DataConfig;
 use crate::crypto::Keyring;
+use crate::db::WorkspaceId;
 use crate::db::changes::ListFilter;
 use crate::db::snapshots::{self, Snapshot};
 use crate::db::tags::{self, SetTagsError};
@@ -281,24 +283,27 @@ pub struct ListParams {
 
 pub async fn list(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Query(params): Query<ListParams>,
 ) -> Result<Json<WatchList>, ApiError> {
     let limit = page_size(params.limit, state.max_page_size)?;
     let offset = params.offset.unwrap_or(0);
     let filter = watches::ListFilter { tag_id: params.tag };
-    let (items, total) = watches::list(&state.pool, filter, limit.into(), offset.into()).await?;
+    let (items, total) =
+        watches::list(&state.pool, ws, filter, limit.into(), offset.into()).await?;
     Ok(Json(WatchList { items, total }))
 }
 
 pub async fn create(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Json(body): Json<WatchBody>,
 ) -> Result<impl IntoResponse, ApiError> {
     let id = Uuid::new_v4();
     let config = validate_new(&body, id, Rules::new(&state)).map_err(ApiError::validation)?;
     let first = first_run(&config, &state.data.default_tz, None);
-    watches::create(&state.pool, id, &config, first).await?;
-    let watch = watches::get(&state.pool, id)
+    watches::create(&state.pool, ws, id, &config, first).await?;
+    let watch = watches::get(&state.pool, ws, id)
         .await?
         .ok_or_else(ApiError::internal)?;
     let location = format!("/api/v1/watches/{}", watch.id);
@@ -330,9 +335,10 @@ pub fn first_run(
 
 pub async fn get(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Watch>, ApiError> {
-    watches::get(&state.pool, id)
+    watches::get(&state.pool, ws, id)
         .await?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("watch"))
@@ -340,11 +346,12 @@ pub async fn get(
 
 pub async fn update(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
     Json(body): Json<WatchBody>,
 ) -> Result<Json<Watch>, ApiError> {
     let mut tx = state.pool.begin().await?;
-    let stored = watches::lock_config(&mut tx, id)
+    let stored = watches::lock_config(&mut tx, ws, id)
         .await?
         .ok_or_else(|| ApiError::not_found("watch"))?;
     let mut config = stored.config.clone();
@@ -357,13 +364,13 @@ pub async fn update(
         || config.schedule != stored.config.schedule;
     let next =
         rescheduled.then(|| first_run(&config, &state.data.default_tz, stored.last_checked_at));
-    watches::write_config(&mut *tx, id, &config, next).await?;
+    watches::write_config(&mut *tx, ws, id, &config, next).await?;
     tx.commit().await?;
     if config.script_allowlist != stored.config.script_allowlist {
-        // Until the audit log lands (Epic 6), allowlist edits go to the log.
+        // Until the audit log API lands (#85), allowlist edits go to the log.
         tracing::info!(watch_id = %id, hosts = ?config.script_allowlist, "script allowlist changed");
     }
-    watches::get(&state.pool, id)
+    watches::get(&state.pool, ws, id)
         .await?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("watch"))
@@ -378,10 +385,11 @@ pub struct SetBaseline {
 /// `PUT /watches/{id}/baseline`: trust a successful snapshot of this watch.
 pub async fn set_baseline(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
     Json(body): Json<SetBaseline>,
 ) -> Result<Json<Watch>, ApiError> {
-    match watches::set_baseline(&state.pool, id, body.snapshot_id).await? {
+    match watches::set_baseline(&state.pool, ws, id, body.snapshot_id).await? {
         None => Err(ApiError::not_found("watch")),
         Some(Ok(watch)) => {
             tracing::info!(watch_id = %id, snapshot_id = %body.snapshot_id, "trusted baseline set");
@@ -398,9 +406,10 @@ pub async fn set_baseline(
 /// `DELETE /watches/{id}/baseline`: compare with the previous fetch only.
 pub async fn clear_baseline(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Watch>, ApiError> {
-    watches::clear_baseline(&state.pool, id)
+    watches::clear_baseline(&state.pool, ws, id)
         .await?
         .map(Json)
         .ok_or_else(|| ApiError::not_found("watch"))
@@ -410,9 +419,10 @@ pub async fn clear_baseline(
 /// channel and tag mappings. Audit logged with the counts removed.
 pub async fn delete(
     State(state): State<AppState>,
+    access: Access,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    match watches::delete(&state.pool, id).await? {
+    match watches::delete(&state.pool, access.actor(), id).await? {
         Some(deleted) => {
             tracing::info!(watch_id = %id, snapshots = deleted.snapshots, changes = deleted.changes,
                 bytes = deleted.bytes, "watch deleted");
@@ -425,9 +435,10 @@ pub async fn delete(
 /// Queue a check: the watch becomes due now and the next worker tick runs it.
 pub async fn check_now(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    if watches::check_now(&state.pool, id).await? {
+    if watches::check_now(&state.pool, ws, id).await? {
         Ok(StatusCode::ACCEPTED)
     } else {
         Err(ApiError::not_found("watch"))
@@ -443,6 +454,7 @@ pub struct SetTags {
 /// Replace a watch's tags.
 pub async fn set_tags(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
     Json(body): Json<SetTags>,
 ) -> Result<Json<Watch>, ApiError> {
@@ -456,7 +468,7 @@ pub async fn set_tags(
             "must have at most {MAX_TAGS_PER_WATCH} tags"
         )));
     }
-    match tags::set_for_watch(&state.pool, id, &body.tag_ids).await? {
+    match tags::set_for_watch(&state.pool, ws, id, &body.tag_ids).await? {
         Ok(()) => {}
         Err(SetTagsError::WatchNotFound) => return Err(ApiError::not_found("watch")),
         Err(SetTagsError::UnknownTags(ids)) => {
@@ -464,7 +476,7 @@ pub async fn set_tags(
             return Err(invalid(format!("unknown tag ids: {}", ids.join(", "))));
         }
     }
-    get(State(state), Path(id)).await
+    get(State(state), ws, Path(id)).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -532,6 +544,7 @@ pub struct SnapshotParams {
 
 pub async fn snapshots(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
     Query(params): Query<SnapshotParams>,
 ) -> Result<Json<SnapshotList>, ApiError> {
@@ -539,8 +552,8 @@ pub async fn snapshots(
     let cursor = parse_cursor(params.cursor.as_deref())?;
     let errors_only =
         super::extract::optional_bool("errors", params.errors.as_deref())?.unwrap_or(false);
-    ensure_exists(&state, id).await?;
-    let page = snapshots::list(&state.pool, id, errors_only, cursor, limit).await?;
+    ensure_exists(&state, ws, id).await?;
+    let page = snapshots::list(&state.pool, ws, id, errors_only, cursor, limit).await?;
     Ok(Json(SnapshotList {
         items: page.items,
         next_cursor: page.next_cursor.map(|c| c.encode()),
@@ -549,12 +562,14 @@ pub async fn snapshots(
 
 pub async fn changes(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
     Query(params): Query<super::changes::ListParams>,
 ) -> Result<Json<ChangeList>, ApiError> {
-    ensure_exists(&state, id).await?;
+    ensure_exists(&state, ws, id).await?;
     super::changes::list_filtered(
         &state,
+        ws,
         params,
         ListFilter {
             watch_id: Some(id),
@@ -565,12 +580,8 @@ pub async fn changes(
     .map(Json)
 }
 
-async fn ensure_exists(state: &AppState, id: Uuid) -> Result<(), ApiError> {
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM watches WHERE id = $1)")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
-    if exists {
+async fn ensure_exists(state: &AppState, ws: WorkspaceId, id: Uuid) -> Result<(), ApiError> {
+    if watches::exists(&state.pool, ws, id).await? {
         Ok(())
     } else {
         Err(ApiError::not_found("watch"))

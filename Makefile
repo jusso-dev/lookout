@@ -78,9 +78,13 @@ test-env: ## Start the stack plus the test services (webhook-echo, Mailpit, db o
 test-env-down: ## Stop the test stack and DELETE its volumes
 	$(TEST_COMPOSE) down --volumes --remove-orphans
 
-e2e: ## Smoke and alerting end-to-end checks against `make test-env`
-	scripts/smoke.sh $(SMOKE_URL)
-	scripts/e2e-alerting.sh $(SMOKE_URL)
+e2e: ## Smoke and alerting end-to-end checks (a fresh `make test-env`, or with LOOKOUT_TOKEN set)
+	@if [ -n "$${LOOKOUT_TOKEN:-}" ]; then \
+		scripts/smoke.sh $(SMOKE_URL) && scripts/e2e-alerting.sh $(SMOKE_URL); \
+	else \
+		SMOKE_SETUP=1 SMOKE_TOKEN_FILE=.e2e-token scripts/smoke.sh $(SMOKE_URL) && \
+		LOOKOUT_TOKEN=$$(cat .e2e-token) scripts/e2e-alerting.sh $(SMOKE_URL); \
+	fi
 
 lint: lint-backend lint-frontend lint-ci lint-shell lint-docker ## Run every linter
 

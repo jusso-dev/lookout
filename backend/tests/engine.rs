@@ -7,7 +7,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use lookout::config::{AnalysisConfig, FetchConfig, WorkerConfig, default_user_agent};
-use lookout::db::{hosts, watches};
+use lookout::db::{WorkspaceId, hosts, watches};
 use lookout::fetch::Fetcher;
 use lookout::fetch::retry::RetryPolicy;
 use lookout::signals::Signal;
@@ -44,7 +44,7 @@ fn fetcher_with(policy: lookout::net::SsrfPolicy) -> Fetcher {
 
 async fn insert_watch(pool: &PgPool, url: &str) -> Uuid {
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO watches (id, name, url, interval_secs) VALUES ($1, 'w', $2, 60)")
+    sqlx::query("INSERT INTO watches (workspace_id, id, name, url, interval_secs) VALUES ('00000000-0000-0000-0000-000000000001', $1, 'w', $2, 60)")
         .bind(id)
         .bind(url)
         .execute(pool)
@@ -219,7 +219,10 @@ async fn robots_txt_is_cached_and_respected_with_an_override() {
 
     assert_eq!(check_with(&db.pool, private, &polite).await, Outcome::Error);
     assert_eq!(server.hits("/private/page"), 0, "never fetched");
-    let w = watches::get(&db.pool, private).await.unwrap().unwrap();
+    let w = watches::get(&db.pool, WorkspaceId::DEFAULT, private)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(w.last_error.unwrap().contains("robots.txt"));
 
     assert_eq!(
@@ -328,7 +331,7 @@ async fn trusted_baseline_is_compared_and_labelled() {
         )],
     );
     check(&db.pool, id).await;
-    watches::set_baseline(&db.pool, id, trusted)
+    watches::set_baseline(&db.pool, WorkspaceId::DEFAULT, id, trusted)
         .await
         .unwrap()
         .unwrap()
@@ -373,7 +376,7 @@ async fn trusted_baseline_is_compared_and_labelled() {
     // Only successful snapshots of the same watch can be trusted.
     let other = insert_watch(&db.pool, "https://other.example/").await;
     assert!(
-        watches::set_baseline(&db.pool, other, trusted)
+        watches::set_baseline(&db.pool, WorkspaceId::DEFAULT, other, trusted)
             .await
             .unwrap()
             .unwrap()
@@ -390,7 +393,10 @@ async fn trusted_baseline_is_compared_and_labelled() {
         .execute(&db.pool)
         .await
         .unwrap();
-    let w = watches::get(&db.pool, id).await.unwrap().unwrap();
+    let w = watches::get(&db.pool, WorkspaceId::DEFAULT, id)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(w.baseline_snapshot_id.is_none());
 }
 
@@ -451,8 +457,8 @@ async fn backlog_on_one_host_respects_the_cap() {
     );
     let url = server.url("/slow");
     sqlx::query(
-        "INSERT INTO watches (id, name, url, interval_secs) \
-         SELECT gen_random_uuid(), 'w', $1 || '?n=' || n, 3600 FROM generate_series(1, 500) n",
+        "INSERT INTO watches (workspace_id, id, name, url, interval_secs) \
+         SELECT '00000000-0000-0000-0000-000000000001', gen_random_uuid(), 'w', $1 || '?n=' || n, 3600 FROM generate_series(1, 500) n",
     )
     .bind(url.as_str())
     .execute(&db.pool)

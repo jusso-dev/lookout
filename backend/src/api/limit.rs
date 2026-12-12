@@ -91,33 +91,10 @@ impl RateLimiter {
         }
     }
 
-    fn is_trusted(&self, ip: IpAddr) -> bool {
-        let ip = canonical(ip);
-        self.trusted.iter().any(|net| net.contains(&ip))
-    }
-
     /// The client address, honouring `X-Forwarded-For` only from trusted
     /// proxies.
     pub fn client_ip(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
-        if !self.is_trusted(peer) {
-            return canonical(peer);
-        }
-        let forwarded = headers
-            .get_all("x-forwarded-for")
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(','))
-            .map(str::trim)
-            .collect::<Vec<_>>();
-        let mut client = canonical(peer);
-        for hop in forwarded.iter().rev() {
-            match hop.parse::<IpAddr>() {
-                Ok(ip) if self.is_trusted(ip) => client = canonical(ip),
-                Ok(ip) => return canonical(ip),
-                Err(_) => break,
-            }
-        }
-        client
+        client_ip(&self.trusted, peer, headers)
     }
 
     /// Check (and count) one request.
@@ -135,6 +112,32 @@ impl RateLimiter {
         }
         Ok(())
     }
+}
+
+/// The client address: the TCP peer, or when the peer is a trusted proxy,
+/// the right-most `X-Forwarded-For` hop that is not itself trusted. Also
+/// used for sign-in lockout, so both agree on who the client is.
+pub fn client_ip(trusted: &[IpNet], peer: IpAddr, headers: &HeaderMap) -> IpAddr {
+    let is_trusted = |ip: IpAddr| trusted.iter().any(|net| net.contains(&canonical(ip)));
+    if !is_trusted(peer) {
+        return canonical(peer);
+    }
+    let forwarded = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    let mut client = canonical(peer);
+    for hop in forwarded.iter().rev() {
+        match hop.parse::<IpAddr>() {
+            Ok(ip) if is_trusted(ip) => client = canonical(ip),
+            Ok(ip) => return canonical(ip),
+            Err(_) => break,
+        }
+    }
+    client
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {

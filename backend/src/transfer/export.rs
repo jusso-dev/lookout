@@ -11,6 +11,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{ExportedChannel, ExportedTag, ExportedWatch, FORMAT, SCHEMA_VERSION};
+use crate::db::WorkspaceId;
 use crate::db::watches::{self, ExportRow};
 
 /// Rows fetched per database round trip.
@@ -84,8 +85,14 @@ enum Step {
     Done,
 }
 
-/// Stream an export document as JSON bytes.
-pub fn stream(pool: PgPool, include: Include) -> impl Stream<Item = Result<Bytes, sqlx::Error>> {
+/// Stream an export of one workspace as JSON bytes. Instance-wide settings
+/// are only included when `settings` is true (instance admins).
+pub fn stream(
+    pool: PgPool,
+    ws: WorkspaceId,
+    include: Include,
+    settings: bool,
+) -> impl Stream<Item = Result<Bytes, sqlx::Error>> {
     futures_util::stream::try_unfold(Step::Header, move |step| {
         let pool = pool.clone();
         let include = include.clone();
@@ -110,7 +117,7 @@ pub fn stream(pool: PgPool, include: Include) -> impl Stream<Item = Result<Bytes
                     (s, next)
                 }
                 Step::Watches(after) => {
-                    let rows = watches::export_page(&pool, after, PAGE).await?;
+                    let rows = watches::export_page(&pool, ws, after, PAGE).await?;
                     let mut s = String::new();
                     for row in &rows {
                         if after.is_some() || !s.is_empty() {
@@ -126,7 +133,7 @@ pub fn stream(pool: PgPool, include: Include) -> impl Stream<Item = Result<Bytes
                 }
                 Step::Channels => {
                     let channels = if include.has("channels") {
-                        export_channels(&pool).await?
+                        export_channels(&pool, ws).await?
                     } else {
                         Vec::new()
                     };
@@ -141,8 +148,10 @@ pub fn stream(pool: PgPool, include: Include) -> impl Stream<Item = Result<Bytes
                 Step::Tags => {
                     let tags: Vec<ExportedTag> = if include.has("tags") {
                         sqlx::query_as::<_, (String, String)>(
-                            "SELECT name, colour FROM tags ORDER BY lower(name)",
+                            "SELECT name, colour FROM tags WHERE workspace_id = $1 \
+                             ORDER BY lower(name)",
                         )
+                        .bind(ws)
                         .fetch_all(&pool)
                         .await?
                         .into_iter()
@@ -157,7 +166,7 @@ pub fn stream(pool: PgPool, include: Include) -> impl Stream<Item = Result<Bytes
                     )
                 }
                 Step::Settings => {
-                    let settings: Map<String, Value> = if include.has("settings") {
+                    let settings: Map<String, Value> = if settings && include.has("settings") {
                         sqlx::query_as::<_, (String, Value)>(
                             "SELECT key, value FROM settings WHERE key = 'retention'",
                         )
@@ -178,7 +187,7 @@ pub fn stream(pool: PgPool, include: Include) -> impl Stream<Item = Result<Bytes
                     (s, next)
                 }
                 Step::History(after) => {
-                    let rows = history_page(&pool, after).await?;
+                    let rows = history_page(&pool, ws, after).await?;
                     let mut s = String::new();
                     for (i, row) in rows.iter().enumerate() {
                         if after.is_some() || i > 0 {
@@ -205,10 +214,12 @@ pub fn stream(pool: PgPool, include: Include) -> impl Stream<Item = Result<Bytes
     })
 }
 
-async fn export_channels(pool: &PgPool) -> sqlx::Result<Vec<ExportedChannel>> {
+async fn export_channels(pool: &PgPool, ws: WorkspaceId) -> sqlx::Result<Vec<ExportedChannel>> {
     let rows: Vec<(String, String, Value, String, bool)> = sqlx::query_as(
-        "SELECT name, kind, config, min_severity, enabled FROM alert_channels ORDER BY name, id",
+        "SELECT name, kind, config, min_severity, enabled FROM alert_channels \
+         WHERE workspace_id = $1 ORDER BY name, id",
     )
+    .bind(ws)
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -228,6 +239,7 @@ async fn export_channels(pool: &PgPool) -> sqlx::Result<Vec<ExportedChannel>> {
 /// One page of change history: metadata and diff, never snapshot bodies.
 async fn history_page(
     pool: &PgPool,
+    ws: WorkspaceId,
     after: Option<(chrono::DateTime<chrono::Utc>, Uuid)>,
 ) -> sqlx::Result<Vec<(Value, chrono::DateTime<chrono::Utc>, Uuid)>> {
     let rows: Vec<(Value, chrono::DateTime<chrono::Utc>, Uuid)> = sqlx::query_as(
@@ -236,12 +248,14 @@ async fn history_page(
              'added_lines', c.added_lines, 'removed_lines', c.removed_lines, \
              'reviewed_at', c.reviewed_at, 'diff', c.diff), c.created_at, c.id \
          FROM changes c JOIN watches w ON w.id = c.watch_id \
-         WHERE ($1::timestamptz IS NULL OR (c.created_at, c.id) > ($1, $2)) \
+         WHERE w.workspace_id = $4 \
+           AND ($1::timestamptz IS NULL OR (c.created_at, c.id) > ($1, $2)) \
          ORDER BY c.created_at, c.id LIMIT $3",
     )
     .bind(after.map(|a| a.0))
     .bind(after.map(|a| a.1))
     .bind(PAGE)
+    .bind(ws)
     .fetch_all(pool)
     .await?;
     Ok(rows)

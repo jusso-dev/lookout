@@ -95,8 +95,13 @@ jobs:
         if: steps.present.outputs.yes == 'true'
         run: docker compose up --no-build --detach --wait --wait-timeout 180
 
+      # Sign-in is on: smoke.sh completes first-run setup and leaves an API
+      # token for the alerting check below.
       - name: Smoke test
         if: steps.present.outputs.yes == 'true'
+        env:
+          SMOKE_SETUP: "1"
+          SMOKE_TOKEN_FILE: ${{ runner.temp }}/lookout-token
         run: scripts/smoke.sh "http://localhost:${LOOKOUT_WEB_PORT}"
 
       # Runtime hardening (#92). Exceptions are documented in
@@ -129,7 +134,23 @@ jobs:
 
       - name: Alerting end to end
         if: steps.present.outputs.yes == 'true'
-        run: scripts/e2e-alerting.sh "http://localhost:${LOOKOUT_WEB_PORT}" http://127.0.0.1:8090
+        run: |
+          LOOKOUT_TOKEN=$(cat "$RUNNER_TEMP/lookout-token")
+          export LOOKOUT_TOKEN
+          scripts/e2e-alerting.sh "http://localhost:${LOOKOUT_WEB_PORT}" http://127.0.0.1:8090
+
+      # #80: behind web (and a TLS proxy, simulated by trusting the runner's
+      # route into the stack), different clients get different lockouts.
+      - name: Per-client sign-in throttling
+        if: steps.present.outputs.yes == 'true'
+        run: |
+          set -euo pipefail
+          gateway=$(docker network inspect "${COMPOSE_PROJECT_NAME}_frontend" \
+            --format '{{(index .IPAM.Config 0).Gateway}}')
+          LOOKOUT_TRUSTED_PROXIES="172.31.250.10,${gateway}" LOOKOUT_LOGIN_MAX_ATTEMPTS=1 \
+            docker compose -f docker-compose.yml -f docker-compose.test.yml \
+            up --no-build --detach --wait --wait-timeout 180 api
+          scripts/check-client-ip.sh "http://localhost:${LOOKOUT_WEB_PORT}"
 
       - name: Dump logs on failure
         if: failure() && steps.present.outputs.yes == 'true'

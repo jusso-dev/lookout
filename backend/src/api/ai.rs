@@ -14,8 +14,8 @@ use super::error::ApiError;
 use super::extract::{Json, Path};
 use crate::ai::{PROMPT_VERSION, Status};
 use crate::config::{AiConfig, AiProvider};
-use crate::db::ai;
 use crate::db::changes::{self, ChangeDetail};
+use crate::db::{WorkspaceId, ai};
 
 /// What AI settings the API reports. Never holds the key or base URL.
 #[derive(Debug, Clone, Default)]
@@ -65,8 +65,14 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<Status>, ApiEr
 /// (now `ai_status: "pending"`).
 pub async fn analyse(
     State(state): State<AppState>,
+    ws: WorkspaceId,
     Path(id): Path<Uuid>,
 ) -> Result<(StatusCode, Json<ChangeDetail>), ApiError> {
+    // Not found first, so another workspace's change looks like any
+    // missing one whatever the AI settings are.
+    let watch_enabled = ai::watch_enabled_for_change(&state.pool, ws, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("change"))?;
     if !state.ai.enabled() {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -74,16 +80,12 @@ pub async fn analyse(
             "AI analysis is not configured on this instance (LOOKOUT_AI_PROVIDER)",
         ));
     }
-    match ai::watch_enabled_for_change(&state.pool, id).await? {
-        None => return Err(ApiError::not_found("change")),
-        Some(false) => {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "ai_disabled_for_watch",
-                "turn on ai_enabled for this watch first",
-            ));
-        }
-        Some(true) => {}
+    if !watch_enabled {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "ai_disabled_for_watch",
+            "turn on ai_enabled for this watch first",
+        ));
     }
     // Read back inside the transaction, so the response shows the pending
     // state even if a worker finishes the analysis straight after commit.
@@ -91,7 +93,7 @@ pub async fn analyse(
     if !ai::request(&mut *tx, id).await? {
         return Err(ApiError::not_found("change"));
     }
-    let change = changes::get(&mut *tx, id)
+    let change = changes::get(&mut *tx, ws, id)
         .await?
         .ok_or_else(|| ApiError::not_found("change"))?;
     tx.commit().await?;

@@ -62,7 +62,7 @@ each entry also covers its subdomains (`cdn.example.net` allows
 `eu.cdn.example.net`). Entries are host names, stored lowercase in IDNA
 form; URLs, IP addresses, wildcards and single-label names are refused.
 Allowlist edits are logged (`script allowlist changed`) until the audit log
-arrives with Epic 6. A look-alike host such as `exаmple.com` (with a Cyrillic `а`)
+gets a read API (#85). A look-alike host such as `exаmple.com` (with a Cyrillic `а`)
 appears in its `xn--` form and never matches the real one.
 
 Rules never fetch anything they find in the page.

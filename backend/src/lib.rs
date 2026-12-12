@@ -3,6 +3,7 @@
 pub mod ai;
 pub mod alert;
 pub mod api;
+pub mod auth;
 pub mod config;
 pub mod config_reference;
 pub mod content;
