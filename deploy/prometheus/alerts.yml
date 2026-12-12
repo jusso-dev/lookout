@@ -31,3 +31,14 @@ groups:
         labels: { severity: critical }
         annotations:
           summary: No checks have run for 30 minutes; is the worker up?
+      - alert: LookoutPruneStale
+        expr: lookout_prune_last_success_timestamp_seconds > 0 and (time() - lookout_prune_last_success_timestamp_seconds) > 86400
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: Retention pruning has not succeeded in over 24 hours.
+      - alert: LookoutPruneFailing
+        expr: increase(lookout_prune_failures_total[1h]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: Scheduled retention pruning failed; check worker logs.

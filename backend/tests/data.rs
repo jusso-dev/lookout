@@ -1924,3 +1924,143 @@ async fn export_streams_large_histories_in_pages() {
         "no snapshot bodies"
     );
 }
+
+#[tokio::test]
+async fn export_then_import_round_trip_ten_thousand_watches() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+
+    let ch = send(
+        &app,
+        "POST",
+        "/api/v1/channels",
+        Some(json!({
+            "kind": "webhook",
+            "name": "Ops hook",
+            "url": "https://hooks.example/ops",
+            "secret": "0123456789abcdef0123"
+        })),
+    )
+    .await;
+    assert_eq!(ch.status, StatusCode::CREATED, "{}", ch.json);
+    let channel_id: Uuid = ch.json["id"].as_str().unwrap().parse().unwrap();
+
+    let tag = send(
+        &app,
+        "POST",
+        "/api/v1/tags",
+        Some(json!({"name": "Fleet", "colour": "blue"})),
+    )
+    .await;
+    assert_eq!(tag.status, StatusCode::CREATED, "{}", tag.json);
+    let tag_id: Uuid = tag.json["id"].as_str().unwrap().parse().unwrap();
+
+    // Seed 10,000 watches with tags and channel mappings on a subset.
+    sqlx::query(
+        "INSERT INTO watches (workspace_id, id, name, url, interval_secs) \
+         SELECT '00000000-0000-0000-0000-000000000001', gen_random_uuid(), \
+                'w' || i, 'https://w' || i || '.example/', 3600 \
+         FROM generate_series(1, 10000) i",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO watch_tags (watch_id, tag_id) \
+         SELECT id, $1 FROM watches ORDER BY id LIMIT 1000",
+    )
+    .bind(tag_id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO watch_channels (watch_id, channel_id) \
+         SELECT id, $1 FROM watches ORDER BY id LIMIT 1000",
+    )
+    .bind(channel_id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    // 1. Single-request export -> import round-trip of all 10,000 watches.
+    let exported = send(&app, "GET", "/api/v1/export", None).await;
+    assert_eq!(exported.status, StatusCode::OK);
+    assert_eq!(exported.json["watches"].as_array().unwrap().len(), 10_000);
+
+    let fresh = test_db!();
+    let app2 = self::app(fresh.pool.clone());
+    let imported = raw(
+        &app2,
+        "POST",
+        "/api/v1/import",
+        "application/json",
+        exported.text.into_bytes(),
+    )
+    .await;
+    assert_eq!(imported.status, StatusCode::CREATED, "{}", imported.text);
+    // 10,000 watches + 1 channel + 1 tag.
+    assert_eq!(imported.json["summary"]["created"], 10_002);
+    assert_eq!(imported.json["summary"]["skipped"], 0);
+    assert_eq!(
+        count(&fresh.pool, "SELECT count(*) FROM watches").await,
+        10_000
+    );
+    assert_eq!(
+        count(&fresh.pool, "SELECT count(*) FROM watch_tags").await,
+        1_000
+    );
+    assert_eq!(
+        count(&fresh.pool, "SELECT count(*) FROM watch_channels").await,
+        1_000
+    );
+
+    // 2. Chunked export (?offset=&limit=) -> sequential import into a second fresh instance.
+    let fresh_chunked = test_db!();
+    let app3 = self::app(fresh_chunked.pool.clone());
+    let mut offset = 0usize;
+    let limit = 4_000usize;
+    let mut chunks = 0usize;
+    loop {
+        let uri = if offset == 0 {
+            format!("/api/v1/export?offset={offset}&limit={limit}")
+        } else {
+            format!("/api/v1/export?include=watches&offset={offset}&limit={limit}")
+        };
+        let chunk = send(&app, "GET", &uri, None).await;
+        assert_eq!(chunk.status, StatusCode::OK);
+        let n = chunk.json["watches"].as_array().unwrap().len();
+        let res = raw(
+            &app3,
+            "POST",
+            "/api/v1/import",
+            "application/json",
+            chunk.text.into_bytes(),
+        )
+        .await;
+        assert_eq!(res.status, StatusCode::CREATED, "{}", res.text);
+        chunks += 1;
+        offset += n;
+        if n < limit {
+            break;
+        }
+    }
+    assert_eq!(chunks, 3);
+    assert_eq!(
+        count(&fresh_chunked.pool, "SELECT count(*) FROM watches").await,
+        10_000
+    );
+    assert_eq!(
+        count(&fresh_chunked.pool, "SELECT count(*) FROM watch_tags").await,
+        1_000
+    );
+    assert_eq!(
+        count(&fresh_chunked.pool, "SELECT count(*) FROM watch_channels").await,
+        1_000
+    );
+
+    // Invalid offset/limit parameters are rejected cleanly.
+    let bad = send(&app, "GET", "/api/v1/export?limit=0", None).await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    let bad = send(&app, "GET", "/api/v1/export?offset=-1", None).await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+}

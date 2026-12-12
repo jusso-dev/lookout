@@ -39,6 +39,8 @@ pub enum Outcome {
     Unchanged,
     Changed,
     Error,
+    /// The worker lost its claim before writing back, so results were discarded.
+    LeaseLost,
 }
 
 impl Outcome {
@@ -48,6 +50,7 @@ impl Outcome {
             Outcome::Unchanged => "unchanged",
             Outcome::Changed => "changed",
             Outcome::Error => "error",
+            Outcome::LeaseLost => "skipped",
         }
     }
 }
@@ -187,21 +190,32 @@ pub async fn run_with(
             (outcome, Some(page.status))
         }
         Err(err) => {
-            record_error(pool, analysis, watch, previous.as_ref(), err, at).await?;
-            (Outcome::Error, err.status)
+            let outcome = record_error(pool, analysis, watch, previous.as_ref(), err, at).await?;
+            (outcome, err.status)
         }
     };
 
     METRICS.check(outcome.as_str(), fetched.duration.as_secs_f64());
-    tracing::info!(
-        watch_id = %watch.id,
-        host,
-        status,
-        duration_ms,
-        attempts = fetched.attempts,
-        outcome = outcome.as_str(),
-        "check finished"
-    );
+    if outcome == Outcome::LeaseLost {
+        tracing::warn!(
+            watch_id = %watch.id,
+            host,
+            status,
+            duration_ms,
+            attempts = fetched.attempts,
+            "check lease lost before write-back; discarding result"
+        );
+    } else {
+        tracing::info!(
+            watch_id = %watch.id,
+            host,
+            status,
+            duration_ms,
+            attempts = fetched.attempts,
+            outcome = outcome.as_str(),
+            "check finished"
+        );
+    }
     Ok(outcome)
 }
 
@@ -396,6 +410,9 @@ async fn record_page(
     let body = page.text.clone();
     let hash = content_hash(&body);
     let mut tx = pool.begin().await?;
+    if !watches::lock_claim(&mut tx, watch.id, watch.lease_token).await? {
+        return Ok(Outcome::LeaseLost);
+    }
     if !page.not_modified() {
         let empty_checks = watches::record_include_health(
             &mut *tx,
@@ -633,9 +650,12 @@ async fn record_error(
     previous: Option<&Baseline>,
     err: &FetchError,
     at: Recorded,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<Outcome> {
     let message = err.kind.to_string();
     let mut tx = pool.begin().await?;
+    if !watches::lock_claim(&mut tx, watch.id, watch.lease_token).await? {
+        return Ok(Outcome::LeaseLost);
+    }
     let snapshot_id = snapshots::insert(
         &mut *tx,
         &NewSnapshot {
@@ -724,5 +744,5 @@ async fn record_error(
             "watch keeps failing"
         );
     }
-    Ok(())
+    Ok(Outcome::Error)
 }

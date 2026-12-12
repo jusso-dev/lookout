@@ -17,8 +17,11 @@ use crate::net::SsrfPolicy;
 pub const FORMAT: &str = "lookout-export";
 /// Bumped for changes an older Lookout could not read.
 pub const SCHEMA_VERSION: u32 = 1;
-/// Most watches one import or bulk add may create.
+/// Most watches one bulk add may create.
 pub const MAX_ITEMS: usize = 5000;
+/// Most watches one Lookout or changedetection.io import request may carry.
+/// Larger instances export in chunks with `?offset=&limit=`.
+pub const MAX_IMPORT_WATCHES: usize = 25_000;
 
 /// One exported watch: its configuration as the watch API returns it,
 /// minus run state, plus tag and channel names. Header values and request

@@ -74,9 +74,21 @@ pub fn watch_json(row: &ExportRow) -> ExportedWatch {
     map
 }
 
+/// Optional watch slice for chunked exports (`?offset=&limit=`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WatchSlice {
+    pub offset: i64,
+    pub limit: Option<i64>,
+}
+
 enum Step {
     Header,
-    Watches(Option<Uuid>),
+    Watches {
+        after: Option<Uuid>,
+        offset: Option<i64>,
+        remaining: Option<i64>,
+        first: bool,
+    },
     Channels,
     Tags,
     Settings,
@@ -92,6 +104,18 @@ pub fn stream(
     ws: WorkspaceId,
     include: Include,
     settings: bool,
+) -> impl Stream<Item = Result<Bytes, sqlx::Error>> {
+    stream_slice(pool, ws, include, settings, WatchSlice::default())
+}
+
+/// [`stream`] restricted to a watch slice (`offset`/`limit`) for chunked
+/// exports of very large instances.
+pub fn stream_slice(
+    pool: PgPool,
+    ws: WorkspaceId,
+    include: Include,
+    settings: bool,
+    slice: WatchSlice,
 ) -> impl Stream<Item = Result<Bytes, sqlx::Error>> {
     futures_util::stream::try_unfold(Step::Header, move |step| {
         let pool = pool.clone();
@@ -110,23 +134,49 @@ pub fn stream(
                     let mut s = header[..header.len() - 1].to_owned();
                     s.push_str(",\"watches\":[");
                     let next = if include.has("watches") {
-                        Step::Watches(None)
+                        Step::Watches {
+                            after: None,
+                            offset: (slice.offset > 0).then_some(slice.offset),
+                            remaining: slice.limit,
+                            first: true,
+                        }
                     } else {
                         Step::Channels
                     };
                     (s, next)
                 }
-                Step::Watches(after) => {
-                    let rows = watches::export_page(&pool, ws, after, PAGE).await?;
+                Step::Watches {
+                    after,
+                    offset,
+                    remaining,
+                    mut first,
+                } => {
+                    let page_limit = remaining.map_or(PAGE, |rem| rem.min(PAGE));
+                    let rows = if page_limit <= 0 {
+                        Vec::new()
+                    } else if let Some(off) = offset {
+                        watches::export_page_offset(&pool, ws, off, page_limit).await?
+                    } else {
+                        watches::export_page(&pool, ws, after, page_limit).await?
+                    };
                     let mut s = String::new();
                     for row in &rows {
-                        if after.is_some() || !s.is_empty() {
+                        if !first {
                             s.push(',');
                         }
+                        first = false;
                         s.push_str(&Value::Object(watch_json(row)).to_string());
                     }
+                    let next_remaining = remaining.map(|rem| rem - rows.len() as i64);
+                    let more =
+                        rows.len() as i64 == page_limit && next_remaining.is_none_or(|rem| rem > 0);
                     let next = match rows.last() {
-                        Some(last) if rows.len() as i64 == PAGE => Step::Watches(Some(last.id)),
+                        Some(last) if more => Step::Watches {
+                            after: Some(last.id),
+                            offset: None,
+                            remaining: next_remaining,
+                            first,
+                        },
                         _ => Step::Channels,
                     };
                     (s, next)

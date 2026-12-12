@@ -39,8 +39,19 @@ appear in metrics and cardinality stays fixed.
 | `lookout_ai_calls_total` | counter | `operation`: `summarise`, `classify`; `outcome`: `ok`, `error`. Worker only, when AI is on ([AI analysis](ai.md)). |
 | `lookout_ai_tokens_total` | counter | `direction`: `in`, `out`. Tokens the provider reported. |
 | `lookout_ai_budget_exhausted_total` | counter | AI calls skipped because `LOOKOUT_AI_DAILY_CALL_BUDGET` was used up. |
+| `lookout_prune_rows_total` | counter | `kind`: `changes`, `snapshots`, `error_snapshots`, `deliveries`, `audit_entries`. Non-dry retention prune runs only. |
+| `lookout_prune_bytes_freed_total` | counter | Snapshot bodies, error messages and diffs freed by non-dry retention prunes, in bytes. |
+| `lookout_prune_duration_seconds` | histogram | Wall time of a non-dry retention prune pass. |
+| `lookout_prune_last_success_timestamp_seconds` | gauge | Unix timestamp of the last successful non-dry retention prune. |
+| `lookout_prune_failures_total` | counter | Scheduled retention prune passes that failed in the worker. |
 
-AI call counters arrive with Epic 5.
+## Alert recommendations
+
+In addition to check failure, queue lag and outbox alerts, monitor the worker's
+scheduled retention pruner so storage growth does not go unnoticed:
+
+- Alert if `lookout_prune_last_success_timestamp_seconds > 0 and (time() - lookout_prune_last_success_timestamp_seconds) > 86400` (no successful prune in 24 hours).
+- Alert if `increase(lookout_prune_failures_total[1h]) > 0` (scheduled prune failing).
 
 An example dashboard is in
 [`deploy/grafana/lookout.json`](../deploy/grafana/lookout.json) and alert

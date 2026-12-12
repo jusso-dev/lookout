@@ -10,7 +10,7 @@
     "schema_version": { "type": "integer", "minimum": 1 },
     "exported_at": { "type": "string", "format": "date-time" },
     "lookout_version": { "type": "string" },
-    "watches": { "type": "array", "maxItems": 5000, "items": { "$ref": "#/$defs/watch" } },
+    "watches": { "type": "array", "items": { "$ref": "#/$defs/watch" } },
     "channels": { "type": "array", "items": { "$ref": "#/$defs/channel" } },
     "tags": { "type": "array", "items": { "$ref": "#/$defs/tag" } },
     "settings": {

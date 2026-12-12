@@ -182,6 +182,17 @@ impl Fetcher {
         self
     }
 
+    /// Upper bound on how long one check's fetch (including retries, backoff,
+    /// inconsistent-304 recovery, robots.txt and per-host pacing) may run.
+    pub fn max_check_duration(&self, host_min_gap: Duration) -> Duration {
+        let attempts = self.retry.attempts.saturating_mul(2).saturating_add(1);
+        let per_attempt = self.timeout.saturating_add(host_min_gap);
+        per_attempt
+            .saturating_mul(attempts)
+            .saturating_add(self.retry.budget.saturating_mul(2))
+            .saturating_add(Duration::from_secs(30))
+    }
+
     /// GET with retries for timeouts, connection errors, 5xx, 408 and 429.
     pub async fn fetch(&self, url: &Url) -> FetchResult {
         self.fetch_with(url, &Validators::default(), || std::future::ready(()))

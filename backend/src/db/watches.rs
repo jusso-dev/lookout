@@ -1,5 +1,7 @@
 //! Watch rows: CRUD and the worker's claim/finish queries.
 
+use std::time::Duration;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
@@ -24,7 +26,7 @@ macro_rules! config_columns {
     };
 }
 
-/// Columns returned to API clients (never `lease_until` or `workspace_id`).
+/// Columns returned to API clients (never `lease_until`, `lease_token` or `workspace_id`).
 macro_rules! columns {
     () => {
         concat!(
@@ -183,6 +185,57 @@ pub async fn create(
     .bind(ws)
     .execute(db)
     .await?;
+    Ok(())
+}
+
+/// Insert many new watches in batched multi-row statements (at most 500 rows
+/// per query to stay well under PostgreSQL's 65,535 bind-parameter limit).
+pub async fn create_batch(
+    conn: &mut PgConnection,
+    ws: WorkspaceId,
+    rows: &[(Uuid, WatchConfig, DateTime<Utc>)],
+) -> sqlx::Result<()> {
+    const CHUNK_SIZE: usize = 500;
+    for chunk in rows.chunks(CHUNK_SIZE) {
+        let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+            "INSERT INTO watches (id, name, url, interval_secs, enabled, \
+                 include_selectors, exclude_selectors, ignore_selectors, severity_overrides, \
+                 extract_mode, json_path, ignore_text, ignore_regex, ignore_whitespace, \
+                 ignore_case, trigger_rules, request, request_secret, schedule, retention_days, \
+                 retention_snapshots, next_check_at, script_allowlist, ignore_robots, \
+                 alert_min_severity, ai_enabled, workspace_id) ",
+        );
+        qb.push_values(chunk, |mut b, (id, c, next_check_at)| {
+            b.push_bind(*id)
+                .push_bind(&c.name)
+                .push_bind(&c.url)
+                .push_bind(c.interval_secs)
+                .push_bind(c.enabled)
+                .push_bind(&c.include_selectors)
+                .push_bind(&c.exclude_selectors)
+                .push_bind(&c.ignore_selectors)
+                .push_bind(&c.severity_overrides)
+                .push_bind(&c.extract_mode)
+                .push_bind(&c.json_path)
+                .push_bind(&c.ignore_text)
+                .push_bind(&c.ignore_regex)
+                .push_bind(c.ignore_whitespace)
+                .push_bind(c.ignore_case)
+                .push_bind(&c.trigger_rules)
+                .push_bind(&c.request)
+                .push_bind(&c.request_secret)
+                .push_bind(&c.schedule)
+                .push_bind(c.retention_days)
+                .push_bind(c.retention_snapshots)
+                .push_bind(*next_check_at)
+                .push_bind(&c.script_allowlist)
+                .push_bind(c.ignore_robots)
+                .push_bind(&c.alert_min_severity)
+                .push_bind(c.ai_enabled)
+                .push_bind(ws);
+        });
+        qb.build().execute(&mut *conn).await?;
+    }
     Ok(())
 }
 
@@ -427,6 +480,30 @@ pub async fn export_page(
     .await
 }
 
+/// First page of a chunked export in id order, skipping `offset` rows.
+pub async fn export_page_offset(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    offset: i64,
+    limit: i64,
+) -> sqlx::Result<Vec<ExportRow>> {
+    sqlx::query_as(concat!(
+        "SELECT w.id, ",
+        config_columns!(),
+        ", ARRAY(SELECT t.name FROM watch_tags wt JOIN tags t ON t.id = wt.tag_id \
+              WHERE wt.watch_id = w.id ORDER BY lower(t.name)) AS tag_names, \
+           ARRAY(SELECT c.name FROM watch_channels wc JOIN alert_channels c ON c.id = wc.channel_id \
+              WHERE wc.watch_id = w.id ORDER BY c.name) AS channel_names \
+         FROM watches w WHERE w.workspace_id = $3 \
+         ORDER BY w.id LIMIT $2 OFFSET $1"
+    ))
+    .bind(offset)
+    .bind(limit)
+    .bind(ws)
+    .fetch_all(pool)
+    .await
+}
+
 /// Rows removed by a hard delete.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, FromRow)]
 pub struct Deleted {
@@ -509,6 +586,9 @@ pub struct Claimed {
     pub last_checked_at: Option<DateTime<Utc>>,
     /// `updated_at` of the configuration the last finished comparison used.
     pub compared_version: Option<DateTime<Utc>>,
+    /// Unique token for this claim; required to renew the lease or write back
+    /// check results.
+    pub lease_token: Uuid,
     /// Database time when the claim was made; the check's start time.
     pub claimed_at: DateTime<Utc>,
     /// Seconds between becoming due and being claimed.
@@ -518,13 +598,24 @@ pub struct Claimed {
 /// Claim up to `batch` due watches for `lease_secs`.
 ///
 /// `SKIP LOCKED` lets concurrent workers claim disjoint sets. A claim only
-/// sets `lease_until`; the watch stays due, so if the worker dies it is
-/// claimed again as soon as the lease has passed. [`finish`] moves
+/// sets `lease_until` and `lease_token`; the watch stays due, so if the worker
+/// dies it is claimed again as soon as the lease has passed. [`finish`] moves
 /// `next_check_at` on.
 pub async fn claim_due(pool: &PgPool, batch: i64, lease_secs: i64) -> sqlx::Result<Vec<Claimed>> {
+    claim_due_for(pool, batch, Duration::from_secs(lease_secs.max(0) as u64)).await
+}
+
+/// [`claim_due`] with an arbitrary [`Duration`] lease.
+pub async fn claim_due_for(
+    pool: &PgPool,
+    batch: i64,
+    lease: Duration,
+) -> sqlx::Result<Vec<Claimed>> {
     sqlx::query_as(concat!(
         "WITH claimed AS ( \
-             UPDATE watches w SET lease_until = now() + make_interval(secs => $2) \
+             UPDATE watches w \
+             SET lease_until = now() + make_interval(secs => $2), \
+                 lease_token = gen_random_uuid() \
              WHERE w.id IN ( \
                  SELECT id FROM watches \
                  WHERE enabled \
@@ -537,23 +628,88 @@ pub async fn claim_due(pool: &PgPool, batch: i64, lease_secs: i64) -> sqlx::Resu
          SELECT w.id, ",
         config_columns!(),
         ", w.baseline_snapshot_id, w.consecutive_failures, w.include_empty_checks, \
-             w.updated_at, w.last_checked_at, w.compared_version, now() AS claimed_at, \
+             w.updated_at, w.last_checked_at, w.compared_version, w.lease_token, \
+             now() AS claimed_at, \
              GREATEST(EXTRACT(EPOCH FROM now() - w.next_check_at), 0)::float8 AS lag_secs \
          FROM claimed w ORDER BY w.next_check_at"
     ))
     .bind(batch)
-    .bind(lease_secs as f64)
+    .bind(lease.as_secs_f64())
     .fetch_all(pool)
     .await
+}
+
+/// Extend an active lease while a check is still in flight. Returns `false` if
+/// the claim is no longer current (stolen by another worker, released, or the
+/// watch was deleted).
+pub async fn renew_lease(
+    pool: &PgPool,
+    id: Uuid,
+    lease_token: Uuid,
+    lease: Duration,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE watches \
+         SET lease_until = now() + make_interval(secs => $3) \
+         WHERE id = $1 AND lease_token = $2 AND lease_until IS NOT NULL",
+    )
+    .bind(id)
+    .bind(lease_token)
+    .bind(lease.as_secs_f64())
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Lock the watch row inside the write-back transaction and verify that
+/// `lease_token` still owns its active claim. Holding `FOR UPDATE` prevents a
+/// concurrent worker from stealing the watch while results are being recorded.
+pub async fn lock_claim(
+    conn: &mut PgConnection,
+    id: Uuid,
+    lease_token: Uuid,
+) -> sqlx::Result<bool> {
+    let row: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM watches \
+         WHERE id = $1 AND lease_token = $2 AND lease_until IS NOT NULL \
+         FOR UPDATE",
+    )
+    .bind(id)
+    .bind(lease_token)
+    .fetch_optional(conn)
+    .await?;
+    Ok(row.is_some())
 }
 
 /// Give back claims that will not finish (a worker shutting down), so the
 /// watches run again straight away instead of after the lease.
 pub async fn release(pool: &PgPool, ids: &[Uuid]) -> sqlx::Result<u64> {
-    let result = sqlx::query("UPDATE watches SET lease_until = NULL WHERE id = ANY($1)")
-        .bind(ids)
-        .execute(pool)
-        .await?;
+    let result =
+        sqlx::query("UPDATE watches SET lease_until = NULL, lease_token = NULL WHERE id = ANY($1)")
+            .bind(ids)
+            .execute(pool)
+            .await?;
+    Ok(result.rows_affected())
+}
+
+/// Release only the claims whose `lease_token` still matches, so a shutting-down
+/// worker never clears a lease taken over by another worker.
+pub async fn release_claims(pool: &PgPool, claims: &[(Uuid, Uuid)]) -> sqlx::Result<u64> {
+    if claims.is_empty() {
+        return Ok(0);
+    }
+    let ids: Vec<Uuid> = claims.iter().map(|(id, _)| *id).collect();
+    let tokens: Vec<Uuid> = claims.iter().map(|(_, token)| *token).collect();
+    let result = sqlx::query(
+        "UPDATE watches w \
+         SET lease_until = NULL, lease_token = NULL \
+         FROM unnest($1::uuid[], $2::uuid[]) AS c(id, token) \
+         WHERE w.id = c.id AND w.lease_token = c.token",
+    )
+    .bind(&ids)
+    .bind(&tokens)
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected())
 }
 
@@ -632,6 +788,7 @@ pub async fn finish_versioned(
                  THEN next_check_at \
                  ELSE COALESCE($7, $6 + make_interval(secs => interval_secs)) END, \
              lease_until = NULL, \
+             lease_token = NULL, \
              consecutive_failures = CASE WHEN $3 THEN consecutive_failures + 1 ELSE 0 END, \
              last_error = $4, \
              last_changed_at = CASE WHEN $5 THEN $2 ELSE last_changed_at END, \

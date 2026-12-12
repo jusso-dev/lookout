@@ -400,7 +400,8 @@ pub async fn prune(
     )
     .await?
     .0;
-    report.duration_ms = started.elapsed().as_millis() as i64;
+    let elapsed = started.elapsed();
+    report.duration_ms = elapsed.as_millis() as i64;
 
     tracing::info!(
         dry_run,
@@ -426,6 +427,11 @@ pub async fn prune(
         if removed > 0 {
             audit::record(pool, actor, "retention.pruned", "instance", None, &details).await?;
         }
+        crate::metrics::METRICS.record_prune(
+            &report,
+            elapsed.as_secs_f64(),
+            Utc::now().timestamp(),
+        );
     }
     Ok(report)
 }

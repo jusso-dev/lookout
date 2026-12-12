@@ -3,12 +3,13 @@
 
 pub mod check;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::config::{DataConfig, WorkerConfig};
 use crate::db::watches::{self, Claimed};
@@ -54,8 +55,9 @@ pub struct Worker {
     context: check::Context,
     global: Arc<Semaphore>,
     hosts: HostLimiter,
-    /// Watches claimed and not yet finished, released on shutdown.
-    in_flight: Mutex<HashSet<Uuid>>,
+    /// Watches claimed and not yet finished (`watch_id -> lease_token`),
+    /// released on shutdown.
+    in_flight: Mutex<HashMap<Uuid, Uuid>>,
 }
 
 impl Worker {
@@ -105,6 +107,7 @@ impl Worker {
                             break;
                         }
                         result = prune => if let Err(e) = result {
+                            METRICS.prune_failures.inc();
                             tracing::error!(error = %e, "prune failed");
                         },
                     }
@@ -152,8 +155,9 @@ impl Worker {
         if drained.is_err() {
             tasks.abort_all();
             while tasks.join_next().await.is_some() {}
-            let unfinished: Vec<Uuid> = this.in_flight.lock().expect("in flight").drain().collect();
-            match watches::release(&this.pool, &unfinished).await {
+            let unfinished: Vec<(Uuid, Uuid)> =
+                this.in_flight.lock().expect("in flight").drain().collect();
+            match watches::release_claims(&this.pool, &unfinished).await {
                 Ok(n) => tracing::warn!(released = n, "checks cut short; claims released"),
                 Err(e) => {
                     tracing::error!(error = %e, "could not release claims; they expire with the lease")
@@ -173,19 +177,20 @@ impl Worker {
         if free == 0 {
             return;
         }
-        let claimed =
-            match watches::claim_due(&self.pool, free as i64, self.config.lease.as_secs() as i64)
-                .await
-            {
-                Ok(claimed) => claimed,
-                Err(e) => {
-                    tracing::error!(error = %e, "failed to claim due watches");
-                    return;
-                }
-            };
+        let claimed = match watches::claim_due_for(&self.pool, free as i64, self.config.lease).await
+        {
+            Ok(claimed) => claimed,
+            Err(e) => {
+                tracing::error!(error = %e, "failed to claim due watches");
+                return;
+            }
+        };
         for watch in claimed {
             METRICS.queue_lag.observe(watch.lag_secs);
-            self.in_flight.lock().expect("in flight").insert(watch.id);
+            self.in_flight
+                .lock()
+                .expect("in flight")
+                .insert(watch.id, watch.lease_token);
             let permit = self
                 .global
                 .clone()
@@ -200,30 +205,120 @@ impl Worker {
         }
     }
 
-    async fn check(&self, watch: Claimed) {
-        let host = url::Url::parse(&watch.config.url)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_owned))
-            .unwrap_or_default();
-        let _host_permit = self.hosts.acquire(&host).await;
-        let politeness = Politeness {
-            min_gap: self.config.host_min_gap,
-            respect_robots: self.config.respect_robots,
-        };
-        let result = check::run_with(
-            &self.pool,
-            &self.fetcher,
-            &self.context,
-            &politeness,
-            &watch,
-        )
-        .await;
-        if let Err(e) = result {
-            // The lease expires and another tick retries the watch.
-            tracing::error!(watch_id = %watch.id, error = %e, "check could not be recorded");
-        }
-        self.in_flight.lock().expect("in flight").remove(&watch.id);
+    fn check_deadline(&self) -> Duration {
+        self.fetcher
+            .max_check_duration(self.config.host_min_gap)
+            .max(self.config.lease)
     }
+
+    async fn check(&self, watch: Claimed) {
+        let deadline = self.check_deadline();
+        let heartbeat = spawn_lease_heartbeat(
+            self.pool.clone(),
+            watch.id,
+            watch.lease_token,
+            self.config.lease,
+            deadline,
+        );
+        let run = async {
+            let host = url::Url::parse(&watch.config.url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .unwrap_or_default();
+            let _host_permit = self.hosts.acquire(&host).await;
+            let politeness = Politeness {
+                min_gap: self.config.host_min_gap,
+                respect_robots: self.config.respect_robots,
+            };
+            check::run_with(
+                &self.pool,
+                &self.fetcher,
+                &self.context,
+                &politeness,
+                &watch,
+            )
+            .await
+        };
+        match tokio::time::timeout(deadline, run).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => {
+                // The lease expires and another tick retries the watch.
+                tracing::error!(watch_id = %watch.id, error = %e, "check could not be recorded");
+            }
+            Err(_) => {
+                drop(heartbeat);
+                tracing::warn!(
+                    watch_id = %watch.id,
+                    deadline_secs = deadline.as_secs(),
+                    "check exceeded overall deadline; releasing claim"
+                );
+                if let Err(e) =
+                    watches::release_claims(&self.pool, &[(watch.id, watch.lease_token)]).await
+                {
+                    tracing::error!(
+                        watch_id = %watch.id,
+                        error = %e,
+                        "could not release timed-out claim; it will expire with the lease"
+                    );
+                }
+                self.remove_in_flight(watch.id, watch.lease_token);
+                return;
+            }
+        }
+        drop(heartbeat);
+        self.remove_in_flight(watch.id, watch.lease_token);
+    }
+
+    fn remove_in_flight(&self, id: Uuid, lease_token: Uuid) {
+        let mut in_flight = self.in_flight.lock().expect("in flight");
+        if in_flight.get(&id) == Some(&lease_token) {
+            in_flight.remove(&id);
+        }
+    }
+}
+
+/// Aborts the lease heartbeat task as soon as the check finishes or is aborted.
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Renew a watch's lease at a third of the lease period while a check is in
+/// flight, bounded by `deadline`. Stops immediately if the claim is lost.
+fn spawn_lease_heartbeat(
+    pool: PgPool,
+    watch_id: Uuid,
+    lease_token: Uuid,
+    lease: Duration,
+    deadline: Duration,
+) -> AbortOnDrop {
+    let renew_every = (lease / 3).max(Duration::from_millis(50));
+    let stop_at = Instant::now() + deadline;
+    AbortOnDrop(tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(renew_every);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The initial claim already holds a full lease; wait before the first renewal.
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            if Instant::now() >= stop_at {
+                break;
+            }
+            match watches::renew_lease(&pool, watch_id, lease_token, lease).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::warn!(%watch_id, "lease heartbeat stopped: claim no longer active");
+                    break;
+                }
+                Err(e) => {
+                    tracing::warn!(%watch_id, error = %e, "could not renew watch lease");
+                }
+            }
+        }
+    }))
 }
 
 #[cfg(test)]
