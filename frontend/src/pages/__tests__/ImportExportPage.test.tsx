@@ -142,11 +142,7 @@ describe("Import & Export page", () => {
   it("runs changedetection.io import, supports Back navigation, and downloads reports", async () => {
     const { user } = renderApp("/import-export");
     const wizard = await screen.findByRole("region", { name: "Import wizard" });
-    await user.click(
-      within(wizard).getByRole("radio", {
-        name: (label) => label.includes("changedetection.io"),
-      }),
-    );
+    await user.click(within(wizard).getByRole("radio", { name: /url-watches/ }));
     await user.click(within(wizard).getByRole("button", { name: "Continue" }));
 
     // Empty submit shows validation banner
