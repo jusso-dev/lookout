@@ -16,7 +16,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage",
+    "build:e2e": "vite build --mode e2e",
+    "test:e2e": "pnpm build:e2e && playwright test"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
@@ -30,7 +32,9 @@
     "react-router": "^7.18.7"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@eslint/js": "^9.39.5",
+    "@playwright/test": "1.66.0",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.3",

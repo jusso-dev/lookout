@@ -83,7 +83,9 @@ jobs:
       - name: Create .env
         if: steps.present.outputs.yes == 'true'
         run: |
-          sed "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" .env.example > .env
+          sed -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" \
+              -e "s|^LOOKOUT_SECRET_KEY=.*|LOOKOUT_SECRET_KEY=$(openssl rand -base64 32)|" \
+              .env.example > .env
 
       - name: Validate compose file
         if: steps.present.outputs.yes == 'true'
@@ -93,34 +95,55 @@ jobs:
         if: steps.present.outputs.yes == 'true'
         run: docker compose up --no-build --detach --wait --wait-timeout 180
 
+      # Sign-in is on: smoke.sh completes first-run setup and leaves an API
+      # token for the alerting check below.
       - name: Smoke test
         if: steps.present.outputs.yes == 'true'
+        env:
+          SMOKE_TOKEN_FILE: ${{ runner.temp }}/lookout-token
         run: scripts/smoke.sh "http://localhost:${LOOKOUT_WEB_PORT}"
 
-      - name: Web container is read-only and not root
+      # Runtime hardening (#92). Exceptions are documented in
+      # docs/threat-model.md: db (the postgres image starts as root to fix
+      # volume ownership, then drops to the postgres user).
+      - name: Containers run hardened
         if: steps.present.outputs.yes == 'true'
-        run: |
-          set -euo pipefail
-          id=$(docker compose ps -q web)
-          [ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$id")" = true ]
-          [ "$(docker compose exec -T web id -u)" = 10001 ]
+        run: scripts/check-hardening.sh api worker web
 
-      - name: Postgres and api are not published
+      - name: Only web is published
         if: steps.present.outputs.yes == 'true'
         run: |
           set -euo pipefail
           for svc in db api worker; do
-            if [ -n "$(docker compose port "$svc" 5432 2>/dev/null || true)$(docker compose port "$svc" 8080 2>/dev/null || true)" ]; then
-              echo "::error::$svc publishes a port"; exit 1
+            published=$(docker compose ps --all --format json "$svc" \
+              | jq -s '[flatten[] | .Publishers[]? | select((.PublishedPort // 0) != 0)] | length')
+            if [ "$published" != 0 ]; then
+              echo "::error::$svc publishes a port"
+              docker compose ps --all --format json "$svc" | jq -s 'flatten[] | .Publishers'
+              exit 1
             fi
           done
+          echo "only web publishes a port"
+
+      # #147: the test overlay adds webhook-echo and Mailpit. Reuses the
+      # images built above; only db is recreated (to publish it on localhost).
+      - name: Start test services
+        if: steps.present.outputs.yes == 'true'
+        run: docker compose -f docker-compose.yml -f docker-compose.test.yml up --no-build --detach --wait --wait-timeout 180
+
+      - name: Alerting end to end
+        if: steps.present.outputs.yes == 'true'
+        run: |
+          LOOKOUT_TOKEN=$(cat "$RUNNER_TEMP/lookout-token")
+          export LOOKOUT_TOKEN
+          scripts/e2e-alerting.sh "http://localhost:${LOOKOUT_WEB_PORT}" http://127.0.0.1:8090
 
       - name: Dump logs on failure
         if: failure() && steps.present.outputs.yes == 'true'
         run: |
-          docker compose ps --all || true
-          docker compose logs --no-color --timestamps --tail=500 || true
+          docker compose -f docker-compose.yml -f docker-compose.test.yml ps --all || true
+          docker compose -f docker-compose.yml -f docker-compose.test.yml logs --no-color --timestamps --tail=500 || true
 
       - name: Tear down
         if: always() && steps.present.outputs.yes == 'true'
-        run: docker compose down --volumes --remove-orphans || true
+        run: docker compose -f docker-compose.yml -f docker-compose.test.yml down --volumes --remove-orphans || true

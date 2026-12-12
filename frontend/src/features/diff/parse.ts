@@ -152,3 +152,114 @@ export function collapseContext(
   }
   return rows;
 }
+
+export type DiffMode = "inline" | "split";
+
+/** One rendered row. Pure data, so the windowing maths can be tested. */
+export type ViewRow =
+  | { type: "hunk"; key: string; header: string }
+  | { type: "collapsed"; key: string; count: number }
+  /** Inline mode, or a full-width note in split mode. */
+  | { type: "line"; key: string; line: DiffLine }
+  /** Split mode: old on the left, new on the right; either side may be empty. */
+  | { type: "pair"; key: string; left: DiffLine | null; right: DiffLine | null };
+
+/**
+ * Pair a run of lines for side-by-side view: context sits on both sides,
+ * a block of removals lines up with the block of additions that follows it.
+ */
+export function pairLines(
+  lines: readonly { line: DiffLine; key: string }[],
+): Extract<ViewRow, { type: "pair" | "line" }>[] {
+  const out: Extract<ViewRow, { type: "pair" | "line" }>[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const cur = lines[i];
+    if (!cur) break;
+    if (cur.line.kind === "context") {
+      out.push({ type: "pair", key: cur.key, left: cur.line, right: cur.line });
+      i++;
+      continue;
+    }
+    if (cur.line.kind === "meta") {
+      out.push({ type: "line", key: cur.key, line: cur.line });
+      i++;
+      continue;
+    }
+    const dels: { line: DiffLine; key: string }[] = [];
+    for (let d = lines[i]; d?.line.kind === "del"; d = lines[++i]) dels.push(d);
+    const adds: { line: DiffLine; key: string }[] = [];
+    for (let a = lines[i]; a?.line.kind === "add"; a = lines[++i]) adds.push(a);
+    const n = Math.max(dels.length, adds.length);
+    for (let k = 0; k < n; k++) {
+      const d = dels[k];
+      const a = adds[k];
+      out.push({
+        type: "pair",
+        key: d?.key ?? a?.key ?? `${i}:${k}`,
+        left: d?.line ?? null,
+        right: a?.line ?? null,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Flatten a parsed diff into display rows for a mode, with unchanged runs
+ * collapsed unless their key is in `expanded`.
+ */
+export function buildRows(
+  parsed: ParsedDiff,
+  mode: DiffMode,
+  expanded: ReadonlySet<string>,
+): ViewRow[] {
+  const rows: ViewRow[] = [];
+  parsed.hunks.forEach((h, hi) => {
+    if (h.header) rows.push({ type: "hunk", key: `h${hi}`, header: h.header });
+    let pending: { line: DiffLine; key: string }[] = [];
+    const flush = () => {
+      if (pending.length === 0) return;
+      if (mode === "split") rows.push(...pairLines(pending));
+      else for (const p of pending) rows.push({ type: "line", key: p.key, line: p.line });
+      pending = [];
+    };
+    for (const r of collapseContext(h.lines, 3, 4, `${hi}:`)) {
+      if (r.type === "line") {
+        pending.push({ line: r.line, key: r.key });
+      } else if (expanded.has(r.key)) {
+        r.lines.forEach((line, k) => pending.push({ line, key: `${r.key}-${k}` }));
+      } else {
+        flush();
+        rows.push({ type: "collapsed", key: r.key, count: r.lines.length });
+      }
+    }
+    flush();
+  });
+  return rows;
+}
+
+/** Index of the row containing pixel offset `y`, given cumulative row starts. */
+export function rowAt(offsets: readonly number[], y: number): number {
+  let lo = 0;
+  let hi = offsets.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if ((offsets[mid] ?? 0) <= y) lo = mid;
+    else hi = mid - 1;
+  }
+  return Math.max(0, lo);
+}
+
+/** Text of the first added (else removed) line, for suggestions. */
+export function firstChangedLine(diff: string): string {
+  const p = parseUnifiedDiff(diff);
+  let removed = "";
+  for (const h of p.hunks) {
+    for (const l of h.lines) {
+      if (l.kind === "add") return l.text;
+      if (l.kind === "del" && !removed) removed = l.text;
+    }
+  }
+  return removed;
+}

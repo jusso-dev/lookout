@@ -38,8 +38,12 @@ x-backend-env: &backend-env
   LOOKOUT_SESSION_TTL_HOURS: ${LOOKOUT_SESSION_TTL_HOURS:-168}
   LOOKOUT_LOGIN_MAX_ATTEMPTS: ${LOOKOUT_LOGIN_MAX_ATTEMPTS:-10}
   LOOKOUT_LOGIN_LOCKOUT_MINUTES: ${LOOKOUT_LOGIN_LOCKOUT_MINUTES:-15}
-  # The api is only reachable through `web`, which sets X-Real-IP.
-  LOOKOUT_TRUST_PROXY: "true"
+  # Optional AI analysis, off by default. See docs/ai.md for what is sent.
+  LOOKOUT_AI_PROVIDER: ${LOOKOUT_AI_PROVIDER:-none}
+  LOOKOUT_AI_BASE_URL: ${LOOKOUT_AI_BASE_URL:-}
+  LOOKOUT_AI_MODEL: ${LOOKOUT_AI_MODEL:-}
+  LOOKOUT_AI_API_KEY: ${LOOKOUT_AI_API_KEY:-}
+  LOOKOUT_AI_DAILY_CALL_BUDGET: ${LOOKOUT_AI_DAILY_CALL_BUDGET:-200}
   RUST_LOG: ${RUST_LOG:-info}
 
 services:
@@ -73,6 +77,8 @@ services:
       context: ./backend
     command: ["serve"]
     <<: *hardening
+    # Longer than LOOKOUT_SHUTDOWN_GRACE_SECS so requests can drain.
+    stop_grace_period: 30s
     environment:
       <<: *backend-env
       LOOKOUT_BIND: 0.0.0.0:8080
@@ -100,6 +106,9 @@ services:
     image: ${LOOKOUT_BACKEND_IMAGE:-ghcr.io/jusso-dev/lookout-backend}:${LOOKOUT_VERSION:-edge}
     command: ["worker"]
     <<: *hardening
+    # Longer than LOOKOUT_SHUTDOWN_GRACE_SECS so checks can finish and
+    # unfinished claims are released.
+    stop_grace_period: 30s
     environment:
       <<: *backend-env
     tmpfs:
@@ -154,6 +163,53 @@ services:
           cpus: "0.5"
           memory: 128M
 
+  # --- optional services (compose profiles) -----------------------------------
+  # `docker compose --profile mail-test up -d`: catches every email the stack
+  # sends. UI on http://127.0.0.1:8025, SMTP at mailpit:1025 inside the stack.
+  mailpit:
+    image: docker.io/axllent/mailpit:v1.35.0@sha256:e8e223dffcee725fc0e54371980e4c640a8994bcc38426a381f71988ef0749ec
+    profiles: [mail-test]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:size=16m
+    ports:
+      - "127.0.0.1:8025:8025"
+    # backend: reachable by api and worker; frontend: lets the UI port publish.
+    networks: [backend, frontend]
+
+  # `docker compose --profile dev up`: Vite dev server with hot reload on
+  # http://127.0.0.1:5173, proxying /api and /healthz to the api container.
+  # Development only: runs as root and installs packages from the internet.
+  # See docs/development.md and docker-compose.dev.yml.
+  web-dev:
+    image: docker.io/library/node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
+    profiles: [dev]
+    working_dir: /app
+    command:
+      - sh
+      - -c
+      - corepack enable && pnpm install --frozen-lockfile && exec pnpm dev --host 0.0.0.0 --port 5173 --strictPort
+    environment:
+      VITE_API_PROXY_TARGET: http://api:8080
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      CI: "true"
+    volumes:
+      - ./frontend:/app
+      # Keep the container's node_modules out of the host checkout.
+      - web-dev-node-modules:/app/node_modules
+    ports:
+      - "127.0.0.1:${LOOKOUT_DEV_WEB_PORT:-5173}:5173"
+    networks: [backend, frontend]
+    depends_on:
+      api:
+        condition: service_healthy
+
+  # The `browser` profile (headless browser sidecar for visual checks)
+  # arrives with Epic 8 (#96).
+
 networks:
   # No external access: db and api only talk to each other and to web.
   backend:
@@ -165,3 +221,4 @@ networks:
 
 volumes:
   pgdata: {}
+  web-dev-node-modules: {}

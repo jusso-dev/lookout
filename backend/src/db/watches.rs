@@ -1,29 +1,52 @@
 //! Watch rows: CRUD and the worker's claim/finish queries.
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
-use sqlx::{FromRow, PgExecutor, PgPool};
+use sqlx::{FromRow, PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use super::WorkspaceId;
+use super::audit::Actor;
+use crate::request::RequestOptions;
+use crate::schedule::ScheduleSpec;
 use crate::signals::Overrides;
+use crate::trigger::TriggerRules;
+
+/// Every column a user configures, in [`WatchConfig`] field order.
+macro_rules! config_columns {
+    () => {
+        "w.name, w.url, w.interval_secs, w.enabled, \
+    w.include_selectors, w.exclude_selectors, w.ignore_selectors, w.severity_overrides, \
+    w.script_allowlist, w.ignore_robots, w.alert_min_severity, w.ai_enabled, w.extract_mode, w.json_path, w.ignore_text, w.ignore_regex, w.ignore_whitespace, \
+    w.ignore_case, w.trigger_rules, w.request, w.request_secret, w.schedule, \
+    w.retention_days, w.retention_snapshots"
+    };
+}
 
 /// Columns returned to API clients (never `lease_until` or `workspace_id`).
 macro_rules! columns {
     () => {
-        "w.id, w.name, w.url, w.interval_secs, w.enabled, \
-    w.include_selectors, w.exclude_selectors, w.ignore_selectors, w.severity_overrides, \
-    w.last_checked_at, w.next_check_at, w.last_changed_at, \
-    w.consecutive_failures, w.last_error, w.created_at, w.updated_at, \
+        concat!(
+            "w.id, ",
+            config_columns!(),
+            ", w.baseline_snapshot_id, w.last_checked_at, w.next_check_at, w.last_changed_at, \
+    w.consecutive_failures, w.last_error, w.created_at, w.updated_at, w.include_empty_checks, \
+    w.include_empty_checks >= 3 AS selector_warning, \
     (SELECT count(*) FROM changes c WHERE c.watch_id = w.id AND c.reviewed_at IS NULL) \
-        AS unreviewed_count"
+        AS unreviewed_count, \
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('id', t.id, 'name', t.name, 'colour', t.colour) \
+                ORDER BY lower(t.name)) \
+              FROM watch_tags wt JOIN tags t ON t.id = wt.tag_id WHERE wt.watch_id = w.id), \
+             '[]') AS tags"
+        )
     };
 }
 
+/// Everything a user sets on a watch. `request_secret` (sealed header values
+/// and body) is never serialised.
 #[derive(Debug, Clone, Serialize, FromRow)]
-pub struct Watch {
-    pub id: Uuid,
+pub struct WatchConfig {
     pub name: String,
     pub url: String,
     pub interval_secs: i32,
@@ -32,6 +55,72 @@ pub struct Watch {
     pub exclude_selectors: Vec<String>,
     pub ignore_selectors: Vec<String>,
     pub severity_overrides: Json<Overrides>,
+    pub script_allowlist: Vec<String>,
+    pub ignore_robots: bool,
+    /// Overrides each mapped channel's `min_severity` when set.
+    pub alert_min_severity: Option<String>,
+    pub ai_enabled: bool,
+    pub extract_mode: String,
+    pub json_path: Option<String>,
+    pub ignore_text: Vec<String>,
+    pub ignore_regex: Vec<String>,
+    pub ignore_whitespace: bool,
+    pub ignore_case: bool,
+    pub trigger_rules: Json<TriggerRules>,
+    pub request: Json<RequestOptions>,
+    #[serde(skip)]
+    pub request_secret: Option<Vec<u8>>,
+    pub schedule: Json<ScheduleSpec>,
+    pub retention_days: Option<i32>,
+    pub retention_snapshots: Option<i32>,
+}
+
+impl Default for WatchConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            url: String::new(),
+            interval_secs: 3600,
+            enabled: true,
+            include_selectors: Vec::new(),
+            exclude_selectors: Vec::new(),
+            ignore_selectors: Vec::new(),
+            severity_overrides: Json::default(),
+            script_allowlist: Vec::new(),
+            ignore_robots: false,
+            alert_min_severity: None,
+            ai_enabled: false,
+            extract_mode: "html".into(),
+            json_path: None,
+            ignore_text: Vec::new(),
+            ignore_regex: Vec::new(),
+            ignore_whitespace: false,
+            ignore_case: false,
+            trigger_rules: Json::default(),
+            request: Json::default(),
+            request_secret: None,
+            schedule: Json::default(),
+            retention_days: None,
+            retention_snapshots: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagRef {
+    pub id: Uuid,
+    pub name: String,
+    pub colour: String,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Watch {
+    pub id: Uuid,
+    #[sqlx(flatten)]
+    #[serde(flatten)]
+    pub config: WatchConfig,
+    /// Trusted snapshot every change is also compared against.
+    pub baseline_snapshot_id: Option<Uuid>,
     pub last_checked_at: Option<DateTime<Utc>>,
     pub next_check_at: DateTime<Utc>,
     pub last_changed_at: Option<DateTime<Utc>>,
@@ -39,56 +128,62 @@ pub struct Watch {
     pub last_error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Checks in a row where the include selectors matched nothing.
+    pub include_empty_checks: i32,
+    /// `include_empty_checks` reached three: the selectors probably broke.
+    pub selector_warning: bool,
     pub unreviewed_count: i64,
+    pub tags: Json<Vec<TagRef>>,
 }
 
-/// Validated fields for a new watch.
-#[derive(Debug, Clone)]
-pub struct NewWatch {
-    pub name: String,
-    pub url: String,
-    pub interval_secs: i32,
-    pub enabled: bool,
-    pub include_selectors: Vec<String>,
-    pub exclude_selectors: Vec<String>,
-    pub ignore_selectors: Vec<String>,
-    pub severity_overrides: Overrides,
-}
-
-/// Validated partial update; `None` leaves a field as it is.
-#[derive(Debug, Clone, Default)]
-pub struct WatchPatch {
-    pub name: Option<String>,
-    pub url: Option<String>,
-    pub interval_secs: Option<i32>,
-    pub enabled: Option<bool>,
-    pub include_selectors: Option<Vec<String>>,
-    pub exclude_selectors: Option<Vec<String>>,
-    pub ignore_selectors: Option<Vec<String>>,
-    pub severity_overrides: Option<Overrides>,
-}
-
-pub async fn create(pool: &PgPool, ws: WorkspaceId, new: &NewWatch) -> sqlx::Result<Watch> {
-    let id = Uuid::new_v4();
+/// Write every configurable column of a new watch.
+pub async fn create(
+    db: impl PgExecutor<'_>,
+    ws: WorkspaceId,
+    id: Uuid,
+    c: &WatchConfig,
+    next_check_at: DateTime<Utc>,
+) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO watches (id, name, url, interval_secs, enabled, \
              include_selectors, exclude_selectors, ignore_selectors, severity_overrides, \
-             workspace_id) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+             extract_mode, json_path, ignore_text, ignore_regex, ignore_whitespace, ignore_case, \
+             trigger_rules, request, request_secret, schedule, retention_days, \
+             retention_snapshots, next_check_at, script_allowlist, ignore_robots, \
+             alert_min_severity, ai_enabled, workspace_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
+             $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)",
     )
     .bind(id)
-    .bind(&new.name)
-    .bind(&new.url)
-    .bind(new.interval_secs)
-    .bind(new.enabled)
-    .bind(&new.include_selectors)
-    .bind(&new.exclude_selectors)
-    .bind(&new.ignore_selectors)
-    .bind(Json(&new.severity_overrides))
+    .bind(&c.name)
+    .bind(&c.url)
+    .bind(c.interval_secs)
+    .bind(c.enabled)
+    .bind(&c.include_selectors)
+    .bind(&c.exclude_selectors)
+    .bind(&c.ignore_selectors)
+    .bind(&c.severity_overrides)
+    .bind(&c.extract_mode)
+    .bind(&c.json_path)
+    .bind(&c.ignore_text)
+    .bind(&c.ignore_regex)
+    .bind(c.ignore_whitespace)
+    .bind(c.ignore_case)
+    .bind(&c.trigger_rules)
+    .bind(&c.request)
+    .bind(&c.request_secret)
+    .bind(&c.schedule)
+    .bind(c.retention_days)
+    .bind(c.retention_snapshots)
+    .bind(next_check_at)
+    .bind(&c.script_allowlist)
+    .bind(c.ignore_robots)
+    .bind(&c.alert_min_severity)
+    .bind(c.ai_enabled)
     .bind(ws)
-    .execute(pool)
+    .execute(db)
     .await?;
-    get(pool, ws, id).await?.ok_or(sqlx::Error::RowNotFound)
+    Ok(())
 }
 
 pub async fn get(
@@ -107,81 +202,138 @@ pub async fn get(
     .await
 }
 
+/// List filters.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ListFilter {
+    /// Only watches with this tag.
+    pub tag_id: Option<Uuid>,
+}
+
 pub async fn list(
     pool: &PgPool,
     ws: WorkspaceId,
+    filter: ListFilter,
     limit: i64,
     offset: i64,
 ) -> sqlx::Result<(Vec<Watch>, i64)> {
-    let items = sqlx::query_as(concat!(
-        "SELECT ",
-        columns!(),
-        " FROM watches w WHERE w.workspace_id = $3 \
-          ORDER BY w.created_at DESC, w.id DESC LIMIT $1 OFFSET $2"
-    ))
+    // One statement, so the page and the total come from the same snapshot.
+    #[derive(FromRow)]
+    struct Row {
+        #[sqlx(flatten)]
+        watch: Watch,
+        total: i64,
+    }
+    // $1 workspace, $2 tag; the page query adds $3 and $4.
+    const WHERE: &str = " WHERE w.workspace_id = $1 AND ($2::uuid IS NULL OR EXISTS \
+        (SELECT 1 FROM watch_tags wt WHERE wt.watch_id = w.id AND wt.tag_id = $2))";
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        concat!(
+            "SELECT ",
+            columns!(),
+            ", count(*) OVER () AS total FROM watches w{} \
+             ORDER BY w.created_at DESC, w.id DESC LIMIT $3 OFFSET $4"
+        ),
+        WHERE
+    )))
+    .bind(ws)
+    .bind(filter.tag_id)
     .bind(limit)
     .bind(offset)
-    .bind(ws)
     .fetch_all(pool)
     .await?;
-    let total = sqlx::query_scalar("SELECT count(*) FROM watches WHERE workspace_id = $1")
-        .bind(ws)
-        .fetch_one(pool)
-        .await?;
-    Ok((items, total))
+    let total = match rows.first() {
+        Some(row) => row.total,
+        // Past the end of the list: count on its own.
+        None => {
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM watches w{WHERE}"
+            )))
+            .bind(ws)
+            .bind(filter.tag_id)
+            .fetch_one(pool)
+            .await?
+        }
+    };
+    Ok((rows.into_iter().map(|r| r.watch).collect(), total))
 }
 
-/// Apply a patch. A new interval reschedules from the last check (or now),
-/// so shortening it takes effect without waiting out the old one.
-pub async fn update(
-    pool: &PgPool,
+/// The stored configuration plus scheduling state, locked for an update.
+#[derive(Debug, Clone, FromRow)]
+pub struct Locked {
+    #[sqlx(flatten)]
+    pub config: WatchConfig,
+    pub last_checked_at: Option<DateTime<Utc>>,
+}
+
+pub async fn lock_config(
+    conn: &mut PgConnection,
     ws: WorkspaceId,
     id: Uuid,
-    patch: &WatchPatch,
-) -> sqlx::Result<Option<Watch>> {
-    let updated = sqlx::query(
-        "UPDATE watches SET \
-             name = COALESCE($2, name), \
-             url = COALESCE($3, url), \
-             enabled = COALESCE($5, enabled), \
-             include_selectors = COALESCE($6, include_selectors), \
-             exclude_selectors = COALESCE($7, exclude_selectors), \
-             ignore_selectors = COALESCE($8, ignore_selectors), \
-             severity_overrides = COALESCE($9, severity_overrides), \
-             next_check_at = CASE \
-                 WHEN $4::int IS NOT NULL AND $4::int <> interval_secs \
-                 THEN COALESCE(last_checked_at, now()) + make_interval(secs => $4::int) \
-                 ELSE next_check_at END, \
-             interval_secs = COALESCE($4, interval_secs), \
-             updated_at = now() \
-         WHERE id = $1 AND workspace_id = $10",
-    )
+) -> sqlx::Result<Option<Locked>> {
+    sqlx::query_as(concat!(
+        "SELECT ",
+        config_columns!(),
+        ", w.last_checked_at FROM watches w WHERE w.id = $1 AND w.workspace_id = $2 FOR UPDATE"
+    ))
     .bind(id)
-    .bind(&patch.name)
-    .bind(&patch.url)
-    .bind(patch.interval_secs)
-    .bind(patch.enabled)
-    .bind(&patch.include_selectors)
-    .bind(&patch.exclude_selectors)
-    .bind(&patch.ignore_selectors)
-    .bind(patch.severity_overrides.as_ref().map(Json))
     .bind(ws)
-    .execute(pool)
-    .await?;
-    if updated.rows_affected() == 0 {
-        return Ok(None);
-    }
-    get(pool, ws, id).await
+    .fetch_optional(conn)
+    .await
 }
 
-/// Delete a watch; snapshots and changes go with it (ON DELETE CASCADE).
-pub async fn delete(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result<bool> {
-    let result = sqlx::query("DELETE FROM watches WHERE id = $1 AND workspace_id = $2")
-        .bind(id)
-        .bind(ws)
-        .execute(pool)
-        .await?;
-    Ok(result.rows_affected() > 0)
+/// Write every configurable column. `next_check_at` reschedules when set.
+pub async fn write_config(
+    db: impl PgExecutor<'_>,
+    ws: WorkspaceId,
+    id: Uuid,
+    c: &WatchConfig,
+    next_check_at: Option<DateTime<Utc>>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE watches SET name = $2, url = $3, interval_secs = $4, enabled = $5, \
+             include_selectors = $6, exclude_selectors = $7, ignore_selectors = $8, \
+             severity_overrides = $9, extract_mode = $10, json_path = $11, ignore_text = $12, \
+             ignore_regex = $13, ignore_whitespace = $14, ignore_case = $15, \
+             trigger_rules = $16, request = $17, request_secret = $18, schedule = $19, \
+             retention_days = $20, retention_snapshots = $21, \
+             next_check_at = COALESCE($22, next_check_at), \
+             script_allowlist = $23, ignore_robots = $24, alert_min_severity = $25, \
+             ai_enabled = $26, \
+             include_empty_checks = CASE WHEN include_selectors = $6 \
+                 THEN include_empty_checks ELSE 0 END, \
+             updated_at = now() \
+         WHERE id = $1 AND workspace_id = $27",
+    )
+    .bind(id)
+    .bind(&c.name)
+    .bind(&c.url)
+    .bind(c.interval_secs)
+    .bind(c.enabled)
+    .bind(&c.include_selectors)
+    .bind(&c.exclude_selectors)
+    .bind(&c.ignore_selectors)
+    .bind(&c.severity_overrides)
+    .bind(&c.extract_mode)
+    .bind(&c.json_path)
+    .bind(&c.ignore_text)
+    .bind(&c.ignore_regex)
+    .bind(c.ignore_whitespace)
+    .bind(c.ignore_case)
+    .bind(&c.trigger_rules)
+    .bind(&c.request)
+    .bind(&c.request_secret)
+    .bind(&c.schedule)
+    .bind(c.retention_days)
+    .bind(c.retention_snapshots)
+    .bind(next_check_at)
+    .bind(&c.script_allowlist)
+    .bind(c.ignore_robots)
+    .bind(&c.alert_min_severity)
+    .bind(c.ai_enabled)
+    .bind(ws)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// Whether the watch exists in the workspace.
@@ -191,6 +343,143 @@ pub async fn exists(db: impl PgExecutor<'_>, ws: WorkspaceId, id: Uuid) -> sqlx:
         .bind(ws)
         .fetch_one(db)
         .await
+}
+
+/// Set the trusted baseline to one of the watch's successful snapshots.
+/// `Ok(None)` if the watch does not exist; `Err(())` if the snapshot is not
+/// a successful snapshot of this watch.
+pub async fn set_baseline(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    id: Uuid,
+    snapshot_id: Uuid,
+) -> sqlx::Result<Option<Result<Watch, ()>>> {
+    let mut tx = pool.begin().await?;
+    if get(&mut *tx, ws, id).await?.is_none() {
+        return Ok(None);
+    }
+    let updated = sqlx::query(
+        "UPDATE watches SET baseline_snapshot_id = $2, updated_at = now() \
+         WHERE id = $1 AND EXISTS (SELECT 1 FROM snapshots s \
+             WHERE s.id = $2 AND s.watch_id = $1 AND s.error IS NULL)",
+    )
+    .bind(id)
+    .bind(snapshot_id)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Ok(Some(Err(())));
+    }
+    let watch = get(&mut *tx, ws, id)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
+    tx.commit().await?;
+    Ok(Some(Ok(watch)))
+}
+
+/// Clear the trusted baseline. `None` if the watch does not exist.
+pub async fn clear_baseline(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    id: Uuid,
+) -> sqlx::Result<Option<Watch>> {
+    let updated = sqlx::query(
+        "UPDATE watches SET baseline_snapshot_id = NULL, updated_at = now() \
+         WHERE id = $1 AND workspace_id = $2",
+    )
+    .bind(id)
+    .bind(ws)
+    .execute(pool)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Ok(None);
+    }
+    get(pool, ws, id).await
+}
+
+/// A watch as exported: its configuration plus tag and channel names.
+#[derive(Debug, Clone, FromRow)]
+pub struct ExportRow {
+    pub id: Uuid,
+    #[sqlx(flatten)]
+    pub config: WatchConfig,
+    pub tag_names: Vec<String>,
+    pub channel_names: Vec<String>,
+}
+
+/// One page of watches in id order, after `after`.
+pub async fn export_page(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    after: Option<Uuid>,
+    limit: i64,
+) -> sqlx::Result<Vec<ExportRow>> {
+    sqlx::query_as(concat!(
+        "SELECT w.id, ",
+        config_columns!(),
+        ", ARRAY(SELECT t.name FROM watch_tags wt JOIN tags t ON t.id = wt.tag_id               WHERE wt.watch_id = w.id ORDER BY lower(t.name)) AS tag_names,            ARRAY(SELECT c.name FROM watch_channels wc JOIN alert_channels c ON c.id = wc.channel_id               WHERE wc.watch_id = w.id ORDER BY c.name) AS channel_names          FROM watches w WHERE w.workspace_id = $3 AND ($1::uuid IS NULL OR w.id > $1) \
+         ORDER BY w.id LIMIT $2"
+    ))
+    .bind(after)
+    .bind(limit)
+    .bind(ws)
+    .fetch_all(pool)
+    .await
+}
+
+/// Rows removed by a hard delete.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, FromRow)]
+pub struct Deleted {
+    pub snapshots: i64,
+    pub changes: i64,
+    pub deliveries: i64,
+    pub bytes: i64,
+}
+
+/// Hard delete a watch and everything that hangs off it (snapshots,
+/// changes, deliveries, channel and tag mappings cascade), and record it in
+/// the audit trail in the same transaction. `None` if it does not exist.
+pub async fn delete(pool: &PgPool, actor: Actor, id: Uuid) -> sqlx::Result<Option<Deleted>> {
+    let ws = actor.workspace.ok_or(sqlx::Error::RowNotFound)?;
+    let mut tx = pool.begin().await?;
+    let Some(name): Option<String> = sqlx::query_scalar(
+        "SELECT name FROM watches WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(ws)
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let deleted: Deleted = sqlx::query_as(
+        "SELECT \
+             (SELECT count(*) FROM snapshots WHERE watch_id = $1) AS snapshots, \
+             (SELECT count(*) FROM changes WHERE watch_id = $1) AS changes, \
+             (SELECT count(*) FROM alert_deliveries d JOIN changes c ON c.id = d.change_id \
+                WHERE c.watch_id = $1) AS deliveries, \
+             (SELECT COALESCE(sum(size_bytes), 0) FROM snapshots WHERE watch_id = $1) \
+               + (SELECT COALESCE(sum(size_bytes), 0) FROM changes WHERE watch_id = $1) \
+               AS bytes",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM watches WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    super::audit::record(
+        &mut *tx,
+        actor,
+        "watch.deleted",
+        "watch",
+        Some(id),
+        &serde_json::json!({ "name": name, "removed": deleted }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Some(deleted))
 }
 
 /// Make a watch due now. Returns false if it does not exist.
@@ -208,15 +497,22 @@ pub async fn check_now(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result
 #[derive(Debug, Clone, FromRow)]
 pub struct Claimed {
     pub id: Uuid,
-    pub url: String,
-    pub interval_secs: i32,
+    #[sqlx(flatten)]
+    pub config: WatchConfig,
+    pub baseline_snapshot_id: Option<Uuid>,
     pub consecutive_failures: i32,
-    pub include_selectors: Vec<String>,
-    pub exclude_selectors: Vec<String>,
-    pub ignore_selectors: Vec<String>,
-    pub severity_overrides: Json<Overrides>,
+    pub include_empty_checks: i32,
+    /// Last edit to the watch. Validators are only sent once a check has
+    /// finished since then, so a filter change is never answered with
+    /// "not modified".
+    pub updated_at: DateTime<Utc>,
+    pub last_checked_at: Option<DateTime<Utc>>,
+    /// `updated_at` of the configuration the last finished comparison used.
+    pub compared_version: Option<DateTime<Utc>>,
     /// Database time when the claim was made; the check's start time.
     pub claimed_at: DateTime<Utc>,
+    /// Seconds between becoming due and being claimed.
+    pub lag_secs: f64,
 }
 
 /// Claim up to `batch` due watches for `lease_secs`.
@@ -226,7 +522,7 @@ pub struct Claimed {
 /// claimed again as soon as the lease has passed. [`finish`] moves
 /// `next_check_at` on.
 pub async fn claim_due(pool: &PgPool, batch: i64, lease_secs: i64) -> sqlx::Result<Vec<Claimed>> {
-    sqlx::query_as(
+    sqlx::query_as(concat!(
         "WITH claimed AS ( \
              UPDATE watches w SET lease_until = now() + make_interval(secs => $2) \
              WHERE w.id IN ( \
@@ -237,17 +533,28 @@ pub async fn claim_due(pool: &PgPool, batch: i64, lease_secs: i64) -> sqlx::Resu
                  ORDER BY next_check_at \
                  LIMIT $1 \
                  FOR UPDATE SKIP LOCKED) \
-             RETURNING w.id, w.url, w.interval_secs, w.consecutive_failures, w.next_check_at, \
-                 w.include_selectors, w.exclude_selectors, w.ignore_selectors, \
-                 w.severity_overrides) \
-         SELECT id, url, interval_secs, consecutive_failures, include_selectors, \
-             exclude_selectors, ignore_selectors, severity_overrides, now() AS claimed_at \
-         FROM claimed ORDER BY next_check_at",
-    )
+             RETURNING w.*) \
+         SELECT w.id, ",
+        config_columns!(),
+        ", w.baseline_snapshot_id, w.consecutive_failures, w.include_empty_checks, \
+             w.updated_at, w.last_checked_at, w.compared_version, now() AS claimed_at, \
+             GREATEST(EXTRACT(EPOCH FROM now() - w.next_check_at), 0)::float8 AS lag_secs \
+         FROM claimed w ORDER BY w.next_check_at"
+    ))
     .bind(batch)
     .bind(lease_secs as f64)
     .fetch_all(pool)
     .await
+}
+
+/// Give back claims that will not finish (a worker shutting down), so the
+/// watches run again straight away instead of after the lease.
+pub async fn release(pool: &PgPool, ids: &[Uuid]) -> sqlx::Result<u64> {
+    let result = sqlx::query("UPDATE watches SET lease_until = NULL WHERE id = ANY($1)")
+        .bind(ids)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected())
 }
 
 /// How a check ended, for updating the watch row.
@@ -270,6 +577,48 @@ pub async fn finish(
     checked_at: DateTime<Utc>,
     outcome: Finish<'_>,
 ) -> sqlx::Result<()> {
+    finish_at(db, id, started_at, checked_at, outcome, None).await
+}
+
+/// [`finish`] with the next check time given by a schedule (`None` means
+/// `started_at + interval_secs`).
+///
+/// `version` is the watch's `updated_at` when it was claimed. If the watch
+/// was edited during the check and the edit changed its timing (interval
+/// or schedule), the edit already rescheduled it, so the appointment
+/// computed from the old timing is ignored and the edit's `next_check_at`
+/// stays. Other edits keep the computed appointment. The lease is released
+/// either way.
+pub async fn finish_at(
+    db: impl PgExecutor<'_>,
+    id: Uuid,
+    started_at: DateTime<Utc>,
+    checked_at: DateTime<Utc>,
+    outcome: Finish<'_>,
+    next_check_at: Option<DateTime<Utc>>,
+) -> sqlx::Result<()> {
+    finish_versioned(db, id, started_at, checked_at, outcome, next_check_at, None).await
+}
+
+/// The timing a check was scheduled with, to tell rescheduling edits apart.
+#[derive(Debug, Clone, Copy)]
+pub struct Claim<'a> {
+    pub version: DateTime<Utc>,
+    pub interval_secs: i32,
+    pub schedule: &'a Json<ScheduleSpec>,
+}
+
+/// [`finish_at`] for a check of the configuration claimed as `claim`.
+#[allow(clippy::too_many_arguments)]
+pub async fn finish_versioned(
+    db: impl PgExecutor<'_>,
+    id: Uuid,
+    started_at: DateTime<Utc>,
+    checked_at: DateTime<Utc>,
+    outcome: Finish<'_>,
+    next_check_at: Option<DateTime<Utc>>,
+    claim: Option<Claim<'_>>,
+) -> sqlx::Result<()> {
     let (failed, error, changed) = match outcome {
         Finish::Failed(e) => (true, Some(e), false),
         Finish::Changed => (false, None, true),
@@ -278,11 +627,16 @@ pub async fn finish(
     sqlx::query(
         "UPDATE watches SET \
              last_checked_at = $2, \
-             next_check_at = $6 + make_interval(secs => interval_secs), \
+             next_check_at = CASE WHEN $8::timestamptz IS NOT NULL AND updated_at <> $8 \
+                     AND (interval_secs <> $9 OR schedule <> $10) \
+                 THEN next_check_at \
+                 ELSE COALESCE($7, $6 + make_interval(secs => interval_secs)) END, \
              lease_until = NULL, \
              consecutive_failures = CASE WHEN $3 THEN consecutive_failures + 1 ELSE 0 END, \
              last_error = $4, \
-             last_changed_at = CASE WHEN $5 THEN $2 ELSE last_changed_at END \
+             last_changed_at = CASE WHEN $5 THEN $2 ELSE last_changed_at END, \
+             compared_version = CASE WHEN NOT $3 AND $8::timestamptz IS NOT NULL \
+                 AND updated_at = $8 THEN $8 ELSE compared_version END \
          WHERE id = $1",
     )
     .bind(id)
@@ -291,7 +645,32 @@ pub async fn finish(
     .bind(error)
     .bind(changed)
     .bind(started_at)
+    .bind(next_check_at)
+    .bind(claim.map(|c| c.version))
+    .bind(claim.map(|c| c.interval_secs))
+    .bind(claim.map(|c| c.schedule))
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// Count checks in a row where the include selectors matched nothing.
+/// Returns the new count, or `None` when the watch was edited since
+/// `version` (the result describes selectors that no longer apply).
+pub async fn record_include_health(
+    db: impl PgExecutor<'_>,
+    id: Uuid,
+    matched_nothing: bool,
+    version: DateTime<Utc>,
+) -> sqlx::Result<Option<i32>> {
+    sqlx::query_scalar(
+        "UPDATE watches SET include_empty_checks = \
+             CASE WHEN $2 THEN include_empty_checks + 1 ELSE 0 END \
+         WHERE id = $1 AND updated_at = $3 RETURNING include_empty_checks",
+    )
+    .bind(id)
+    .bind(matched_nothing)
+    .bind(version)
+    .fetch_optional(db)
+    .await
 }

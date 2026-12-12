@@ -2,11 +2,18 @@ import type { ApiClient } from "./client";
 import type {
   ApiToken,
   ChangeDetail,
+  Channel,
+  ChannelInput,
+  ChannelTestResult,
   CreatedToken,
+  Delivery,
+  FilterPreview,
+  FilterPreviewInput,
   Items,
   Me,
   Member,
   Role,
+  Rule,
   SessionInfo,
   SessionState,
   Workspace,
@@ -53,6 +60,34 @@ export function createEndpoints(client: ApiClient) {
       r<ChangeDetail>("GET", `/changes/${enc(id)}`, { signal }),
     reviewChange: (id: string) => r<unknown>("POST", `/changes/${enc(id)}/review`),
     unreviewChange: (id: string) => r<unknown>("DELETE", `/changes/${enc(id)}/review`),
+    /** Epic 5: re-run AI analysis. Ships with the AI backend. */
+    analyseChange: (id: string) => r<unknown>("POST", `/changes/${enc(id)}/analyse`),
+    listChangeDeliveries: (id: string, signal?: Signal) =>
+      r<{ items: Delivery[] }>("GET", `/changes/${enc(id)}/deliveries`, { signal }),
+
+    /** Snapshot text, served as text/plain. Never parsed or rendered as HTML. */
+    getSnapshotBody: (id: string, signal?: Signal) =>
+      r<string>("GET", `/snapshots/${enc(id)}/body`, { signal, responseType: "text" }),
+
+    listChannels: (p: { limit: number; offset: number }, signal?: Signal) =>
+      r<OffsetPage<Channel>>("GET", "/channels", { query: p, signal }),
+    getChannel: (id: string, signal?: Signal) =>
+      r<Channel>("GET", `/channels/${enc(id)}`, { signal }),
+    createChannel: (body: ChannelInput) => r<Channel>("POST", "/channels", { body }),
+    updateChannel: (id: string, body: ChannelInput) =>
+      r<Channel>("PATCH", `/channels/${enc(id)}`, { body }),
+    deleteChannel: (id: string) => r<undefined>("DELETE", `/channels/${enc(id)}`),
+    testChannel: (id: string) => r<ChannelTestResult>("POST", `/channels/${enc(id)}/test`),
+    getWatchChannels: (id: string, signal?: Signal) =>
+      r<{ channel_ids: string[] }>("GET", `/watches/${enc(id)}/channels`, { signal }),
+    setWatchChannels: (id: string, channelIds: string[]) =>
+      r<{ channel_ids: string[] }>("PUT", `/watches/${enc(id)}/channels`, {
+        body: { channel_ids: channelIds },
+      }),
+
+    listRules: (signal?: Signal) => r<{ items: Rule[] }>("GET", "/rules", { signal }),
+    previewFilters: (body: FilterPreviewInput, signal?: Signal) =>
+      r<FilterPreview>("POST", "/filters/preview", { body, signal }),
 
     getSession: (signal?: Signal) => r<SessionState>("GET", "/auth/session", { signal }),
     setup: (body: {

@@ -36,6 +36,11 @@ them. Treat a quiet change as "nothing obvious", not "safe".
 | `form_action_external` | high | A `<form action>` submits to a third-party host no form submitted to before. |
 | `content_shrank` | medium | The page's visible text fell below `LOOKOUT_SHRINK_RATIO` (default 0.2) of its previous size, and the previous version had at least `LOOKOUT_MIN_BODY_FOR_SHRINK` (default 500) bytes of text. |
 | `defacement_phrase` | high | A phrase from the phrase list appears in the visible text and did not appear before. |
+| `dom_structure_shift` | medium | The sequence of element names changed by at least `LOOKOUT_DOM_DISTANCE_THRESHOLD` (default 0.5). The distance is 1 minus the share of tags a minimal diff keeps: 0 is identical, 1 shares nothing. Pages with fewer than 20 elements on both sides are skipped, as are non-HTML bodies. At most 5000 tags per page are compared. |
+| `meta_refresh_external` | high | A `<meta http-equiv="refresh">` now sends visitors to a third-party host it did not redirect to before. |
+| `js_redirect_external` | high | An inline script now assigns a string to `location` / `location.href`, or passes one to `location.replace()` / `location.assign()`, pointing at a third-party host. This is a simple scan for the usual injected one-liners, not a JavaScript parser: obfuscated code can avoid it. |
+| `status_regressed` | medium | The page answered 2xx last time and now answers with another status. Recorded once, on the check where it happens; a page that keeps failing is not re-flagged. |
+| `final_host_changed` | medium | After redirects, the page ends up on a different site than last time (not the same host or a subdomain, and not the host the watch's URL now points at). |
 
 `GET /api/v1/rules` lists the same ids, descriptions and default severities
 for the UI.
@@ -50,7 +55,14 @@ against the page's `<base href>` when it has one, so a hijacked base URL
 shows up as new hosts.
 
 Hosts are compared after IDNA normalisation, lowercased and without a
-trailing dot. A look-alike host such as `exаmple.com` (with a Cyrillic `а`)
+trailing dot.
+
+A watch's `script_allowlist` lists script hosts `new_script_src` ignores:
+each entry also covers its subdomains (`cdn.example.net` allows
+`eu.cdn.example.net`). Entries are host names, stored lowercase in IDNA
+form; URLs, IP addresses, wildcards and single-label names are refused.
+Allowlist edits are logged (`script allowlist changed`) until the audit log
+gets a read API (#85). A look-alike host such as `exаmple.com` (with a Cyrillic `а`)
 appears in its `xn--` form and never matches the real one.
 
 Rules never fetch anything they find in the page.
@@ -73,6 +85,21 @@ Rules that need HTML (title, scripts, frames, forms) are skipped for JSON,
 plain text and other content. `content_shrank` and `defacement_phrase` still
 run on the raw text. HTML that is too large, too deep or has too many nodes
 for the [parse limits](#parse-limits) is treated the same way.
+
+## Trusted baseline
+
+`PUT /api/v1/watches/{id}/baseline` with `{"snapshot_id": "..."}` marks one
+of the watch's successful snapshots as known good;
+`DELETE /api/v1/watches/{id}/baseline` clears it. The watch shows it as
+`baseline_snapshot_id`.
+
+Each change is then compared twice: with the previous fetch, as always, and
+with the trusted baseline. Signals carry `compared_to`: `previous` or
+`baseline`. A rule that fires against both is reported once, from the
+previous fetch. So a script injected two fetches ago, which the previous
+comparison no longer sees, keeps being flagged against the baseline until
+the operator trusts a newer snapshot. Deleting the snapshot clears the
+baseline. Signals stored before this existed read as `previous`.
 
 ## Severity and weights
 
@@ -129,6 +156,7 @@ the watch has filters the check is recorded as an error.
 | `LOOKOUT_SHRINK_RATIO` | `0.2` | See `content_shrank`. Between 0 and 1. |
 | `LOOKOUT_MIN_BODY_FOR_SHRINK` | `500` | See `content_shrank`. Bytes of visible text. |
 | `LOOKOUT_PHRASES_FILE` | unset | Extra defacement phrases. |
+| `LOOKOUT_DOM_DISTANCE_THRESHOLD` | `0.5` | See `dom_structure_shift`. Between 0 and 1. Tuned on the fixture corpus: routine edits there score at most 0.23 and full-page replacements 0.62 to 0.80, so 0.5 sits in the gap. Injections that keep the page's layout (a script, a form action) barely move it; other rules catch those. |
 
 ## Measuring false positives
 

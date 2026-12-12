@@ -5,10 +5,11 @@ mod support;
 
 use std::time::Duration;
 
-use lookout::config::{AnalysisConfig, FetchConfig, WorkerConfig, default_user_agent};
+use lookout::config::{FetchConfig, WorkerConfig, default_user_agent};
 use lookout::fetch::Fetcher;
 use lookout::net::SsrfPolicy;
 use lookout::worker::Worker;
+use lookout::worker::check::Context;
 use support::fixture::{FixtureServer, Step};
 use uuid::Uuid;
 
@@ -45,10 +46,13 @@ async fn worker_detects_a_change_within_two_ticks() {
         concurrency: 4,
         per_host_concurrency: 2,
         lease: Duration::from_secs(60),
+        respect_robots: false,
+        host_min_gap: Duration::ZERO,
+        ..WorkerConfig::default()
     };
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let worker = tokio::spawn(
-        Worker::new(db.pool.clone(), fetcher, config, AnalysisConfig::default()).run(async {
+        Worker::new(db.pool.clone(), fetcher, config, Context::default()).run(async {
             let _ = stopped.await;
         }),
     );

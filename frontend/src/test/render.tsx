@@ -10,14 +10,22 @@ import { ToastProvider } from "../components/Toast";
 import { ConfigContext, DEFAULT_CONFIG, type RuntimeConfig } from "../config";
 import { routes } from "../routes";
 import { ThemeProvider } from "../theme/ThemeProvider";
+import { keys } from "../api/keys";
+import { db } from "./db";
 
+/**
+ * The session is seeded from the mock db, so pages render without waiting
+ * on `/auth/session` (set `db.session` before rendering to change it).
+ */
 export function testQueryClient() {
-  return new QueryClient({
+  const client = new QueryClient({
     defaultOptions: {
       queries: { retry: false, staleTime: Infinity, gcTime: Infinity },
       mutations: { retry: false },
     },
   });
+  client.setQueryData(keys.session(), structuredClone(db.session));
+  return client;
 }
 
 interface Providers {

@@ -79,6 +79,8 @@ export interface RequestOptions {
   query?: Query;
   body?: unknown;
   signal?: AbortSignal | undefined;
+  /** "text" returns the raw body (for text/plain endpoints). Default "json". */
+  responseType?: "json" | "text";
 }
 
 export interface ApiClient {
@@ -151,7 +153,7 @@ export function createApiClient(
   async function send<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
     const requestId = newRequestId();
     const headers: Record<string, string> = {
-      Accept: "application/json",
+      Accept: opts.responseType === "text" ? "text/plain, application/json" : "application/json",
       [REQUEST_ID_HEADER]: requestId,
     };
     if (!SAFE_METHODS.has(method) && csrfToken) headers[CSRF_HEADER] = csrfToken;
@@ -218,6 +220,8 @@ export function createApiClient(
         requestId: serverRequestId,
       });
     }
+
+    if (opts.responseType === "text") return text as T;
 
     if (text && data === undefined) {
       throw new ApiError({

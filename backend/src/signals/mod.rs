@@ -59,6 +59,17 @@ impl Severity {
     }
 }
 
+/// Which earlier version a signal compared the new fetch with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Comparison {
+    /// The previous successful fetch.
+    #[default]
+    Previous,
+    /// The watch's trusted baseline snapshot.
+    Baseline,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Signal {
     pub rule_id: String,
@@ -66,6 +77,10 @@ pub struct Signal {
     pub message: String,
     #[serde(default)]
     pub details: serde_json::Value,
+    /// Signals stored before v0.2 have no label and compared with the
+    /// previous fetch.
+    #[serde(default)]
+    pub compared_to: Comparison,
 }
 
 /// What a rule found: a plain message naming the offending value, plus
@@ -105,6 +120,33 @@ pub struct Meta<'a> {
     /// third-party. `None` treats every absolute link as third-party.
     pub url: Option<&'a Url>,
     pub overrides: &'a Overrides,
+    /// Final URL of the version compared against.
+    pub before_url: Option<&'a Url>,
+    /// The URL the watch is configured with.
+    pub watch_url: Option<&'a Url>,
+    /// HTTP status of the version compared against and of the new fetch.
+    pub before_status: Option<u16>,
+    pub status: Option<u16>,
+    /// Hosts (and their subdomains) `new_script_src` ignores.
+    pub script_allowlist: &'a [String],
+    pub compared_to: Comparison,
+}
+
+static NO_OVERRIDES: Overrides = Overrides::new();
+
+impl Default for Meta<'_> {
+    fn default() -> Self {
+        Self {
+            url: None,
+            overrides: &NO_OVERRIDES,
+            before_url: None,
+            watch_url: None,
+            before_status: None,
+            status: None,
+            script_allowlist: &[],
+            compared_to: Comparison::Previous,
+        }
+    }
 }
 
 /// Rule settings from the environment.
@@ -117,6 +159,9 @@ pub struct Config {
     pub min_body_for_shrink: usize,
     /// Folded (see [`fold`]) defacement phrases.
     pub phrases: Vec<String>,
+    /// `dom_structure_shift` fires when the tag-sequence distance (0 is
+    /// identical, 1 shares nothing) reaches this value.
+    pub dom_distance_threshold: f64,
 }
 
 impl Default for Config {
@@ -125,6 +170,7 @@ impl Default for Config {
             shrink_ratio: 0.2,
             min_body_for_shrink: 500,
             phrases: parse_phrases(DEFAULT_PHRASES),
+            dom_distance_threshold: 0.5,
         }
     }
 }
@@ -204,6 +250,15 @@ impl Document {
     pub fn size(&self) -> usize {
         self.text.len()
     }
+
+    /// No content: for checks that only compare response metadata (a failed
+    /// fetch), so every content rule stays quiet.
+    pub fn empty() -> Self {
+        Self {
+            html: None,
+            text: String::new(),
+        }
+    }
 }
 
 /// Run every rule, apply per-watch overrides and return the signals in rule
@@ -231,9 +286,22 @@ pub fn evaluate(
                 severity,
                 message: hit.message,
                 details: hit.details,
+                compared_to: meta.compared_to,
             })
         })
         .collect()
+}
+
+/// Add signals from a comparison with the trusted baseline, skipping rules
+/// that already fired against the previous fetch so one finding is not
+/// counted twice.
+pub fn merge_baseline(mut signals: Vec<Signal>, baseline: Vec<Signal>) -> Vec<Signal> {
+    for signal in baseline {
+        if !signals.iter().any(|s| s.rule_id == signal.rule_id) {
+            signals.push(signal);
+        }
+    }
+    signals
 }
 
 /// Score a change: each signal adds the weight of its severity and the
@@ -278,6 +346,7 @@ mod tests {
             severity,
             message: "m".into(),
             details: serde_json::Value::Null,
+            compared_to: Comparison::Previous,
         }
     }
 
@@ -346,6 +415,7 @@ mod tests {
         let meta = Meta {
             url: Some(&url),
             overrides: &none,
+            ..Meta::default()
         };
         let config = Config::default();
         let first = evaluate(&before, &after, &meta, &config);
@@ -389,7 +459,7 @@ mod tests {
             &doc(page),
             &Meta {
                 url: Some(&url),
-                overrides: &Overrides::new(),
+                ..Meta::default()
             },
             &Config::default(),
         );
@@ -403,6 +473,29 @@ mod tests {
         assert_eq!(json["severity"], "medium");
         assert_eq!(json["message"], "m");
         assert!(json.get("details").is_some());
+        assert_eq!(json["compared_to"], "previous");
+        // Signals stored before the label existed still load.
+        let old: Signal = serde_json::from_value(serde_json::json!({
+            "rule_id": "new_iframe", "severity": "low", "message": "m"
+        }))
+        .unwrap();
+        assert_eq!(old.compared_to, Comparison::Previous);
+    }
+
+    #[test]
+    fn baseline_signals_are_labelled_and_not_doubled() {
+        let mut from_baseline = signal("title_changed", Severity::Low);
+        from_baseline.compared_to = Comparison::Baseline;
+        let mut extra = signal("new_iframe", Severity::Medium);
+        extra.compared_to = Comparison::Baseline;
+        let merged = merge_baseline(
+            vec![signal("title_changed", Severity::Low)],
+            vec![from_baseline, extra],
+        );
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].compared_to, Comparison::Previous);
+        assert_eq!(merged[1].rule_id, "new_iframe");
+        assert_eq!(merged[1].compared_to, Comparison::Baseline);
     }
 
     #[test]

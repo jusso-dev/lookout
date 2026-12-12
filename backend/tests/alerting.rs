@@ -21,7 +21,7 @@ use lookout::db::{WorkspaceId, channels, deliveries};
 use lookout::fetch::Fetcher;
 use lookout::fetch::retry::RetryPolicy;
 use lookout::net::SsrfPolicy;
-use lookout::worker::check::{self, Outcome};
+use lookout::worker::check::{self, Context, Outcome};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::fixture::{FixtureServer, Received, Step};
@@ -281,7 +281,7 @@ async fn check_pipeline_enqueues_in_the_change_transaction() {
                 .await
                 .unwrap()
                 .remove(0);
-            check::run(&pool, &fetcher, &AnalysisConfig::default(), &claimed)
+            check::run(&pool, &fetcher, &Context::default(), &claimed)
                 .await
                 .unwrap()
         }
@@ -455,7 +455,7 @@ async fn concurrent_dispatchers_never_claim_the_same_delivery() {
     for _ in 0..30 {
         record_change(&db.pool, watch, "none").await;
     }
-    let claims = (0..6).map(|_| deliveries::claim_due(&db.pool, 10, 300));
+    let claims = (0..6).map(|_| deliveries::claim_due(&db.pool, 10, 300, 0));
     let mut ids: Vec<Uuid> = futures_util::future::join_all(claims)
         .await
         .into_iter()
@@ -484,7 +484,7 @@ async fn restart_loses_no_alerts() {
     record_change(&db.pool, watch, "none").await;
 
     // "Crashed" worker: claims both with a lease, then vanishes.
-    let claimed = deliveries::claim_due(&db.pool, 10, 300).await.unwrap();
+    let claimed = deliveries::claim_due(&db.pool, 10, 300, 0).await.unwrap();
     assert_eq!(claimed.len(), 2);
     let d = dispatcher(&db.pool);
     assert_eq!(d.run_once().await.unwrap(), 0, "leased rows are not stolen");
@@ -568,11 +568,41 @@ async fn reencrypt_moves_secrets_to_the_new_key() {
         current: new_key.clone(),
         previous: Some(keyring().current),
     };
+    // A watch with sealed request headers rotates in the same pass.
+    let watch = uuid::Uuid::new_v4();
+    let request = lookout::request::RequestSecret {
+        headers: [("x-api-key".to_owned(), "k".to_owned())].into(),
+        body: None,
+    };
+    sqlx::query(
+        "INSERT INTO watches (id, name, url, interval_secs, request_secret) \
+         VALUES ($1, 'w', 'https://e.example/', 60, $2)",
+    )
+    .bind(watch)
+    .bind(request.seal(&keyring(), watch))
+    .execute(&db.pool)
+    .await
+    .unwrap();
     assert_eq!(
         channels::reencrypt_secrets(&db.pool, &rotating)
             .await
             .unwrap(),
-        1
+        2
+    );
+    let sealed_watch: Vec<u8> =
+        sqlx::query_scalar("SELECT request_secret FROM watches WHERE id = $1")
+            .bind(watch)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        lookout::request::RequestSecret::open(
+            &lookout::crypto::Keyring::new(new_key.clone()),
+            &sealed_watch,
+            watch
+        )
+        .unwrap(),
+        request
     );
     let sealed: Vec<u8> =
         sqlx::query_scalar("SELECT secret_ciphertext FROM alert_channels WHERE id = $1")
@@ -610,6 +640,8 @@ fn app(pool: PgPool, ssrf: SsrfPolicy) -> Router {
             max_page_size: 200,
             previewer: Previewer::new(fetcher(), AnalysisConfig::default()),
             alerting: alerting(ssrf),
+            ai: Default::default(),
+            data: Default::default(),
             auth: support::open_auth(),
         },
         Vec::new(),
@@ -736,8 +768,17 @@ async fn channel_validation_is_per_field() {
     let r = send(&app, "POST", "/api/v1/channels", Some(json!({}))).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.json["error"]["code"], "validation_failed");
+    assert_eq!(r.json["error"]["details"]["fields"]["kind"], "is required");
+
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/channels",
+        Some(json!({ "kind": "webhook" })),
+    )
+    .await;
     let fields = &r.json["error"]["details"]["fields"];
-    for f in ["kind", "url", "secret"] {
+    for f in ["url", "secret"] {
         assert_eq!(fields[f], "is required", "{f}: {}", r.json);
     }
 
@@ -746,26 +787,66 @@ async fn channel_validation_is_per_field() {
         "POST",
         "/api/v1/channels",
         Some(json!({
-            "kind": "slack",
+            "kind": "webhook",
             "url": "ftp://x",
             "secret": "short-pw",
             "min_severity": "urgent",
-            "enabled": "yes"
+            "enabled": "yes",
+            "to": ["a@example.com"]
         })),
     )
     .await;
     let fields = &r.json["error"]["details"]["fields"];
-    assert!(
-        fields["kind"]
-            .as_str()
-            .unwrap()
-            .contains("not supported yet")
-    );
     assert_eq!(fields["url"], "must be http or https");
     assert!(fields["secret"].as_str().unwrap().contains("between 16"));
     assert!(fields["min_severity"].is_string());
     assert!(fields["enabled"].is_string());
+    assert!(
+        fields["to"]
+            .as_str()
+            .unwrap()
+            .contains("not used by webhook")
+    );
     assert!(!r.json.to_string().contains("short-pw"));
+
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/channels",
+        Some(json!({ "kind": "sms" })),
+    )
+    .await;
+    assert!(
+        r.json["error"]["details"]["fields"]["kind"]
+            .as_str()
+            .unwrap()
+            .contains("webhook, slack or email")
+    );
+    // No SMTP server configured: email channels are refused up front.
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/channels",
+        Some(json!({ "kind": "email", "to": ["ops@example.com"] })),
+    )
+    .await;
+    assert!(
+        r.json["error"]["details"]["fields"]["kind"]
+            .as_str()
+            .unwrap()
+            .contains("LOOKOUT_SMTP_URL")
+    );
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/channels",
+        Some(json!({ "kind": "slack", "url": "http://hooks.example/x" })),
+    )
+    .await;
+    assert_eq!(
+        r.json["error"]["details"]["fields"]["url"],
+        "must be an https URL"
+    );
 
     let r = send(
         &app,
@@ -792,6 +873,8 @@ async fn secret_endpoints_need_the_key() {
                 default_user_agent(),
             )
             .unwrap(),
+            ai: Default::default(),
+            data: Default::default(),
             auth: support::open_auth(),
         },
         Vec::new(),

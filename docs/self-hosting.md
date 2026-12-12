@@ -71,6 +71,19 @@ docker compose pull
 docker compose up -d --no-build --wait
 ```
 
+### Verifying published images
+
+Release images for `linux/amd64` and `linux/arm64` are signed with cosign and carry SBOM and build provenance attestations. Check them before you run a new version:
+
+```bash
+cosign verify ghcr.io/jusso-dev/lookout-backend:0.2.0 \
+  --certificate-identity-regexp '^https://github.com/jusso-dev/lookout/\.github/workflows/(images|release)\.yml@' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/jusso-dev/lookout-backend:0.2.0 --repo jusso-dev/lookout
+```
+
+Repeat for `lookout-web`. Tags: `X.Y.Z`, `X.Y`, `X` and `latest` for stable releases, `X.Y.Z-rc.N` for pre-releases (never `latest`) and `edge` for `main`. See [releasing.md](releasing.md).
+
 ## Configuration
 
 Settings live in `.env`, which compose reads automatically. The most common ones:
@@ -91,6 +104,7 @@ Settings live in `.env`, which compose reads automatically. The most common ones
 | `LOOKOUT_COOKIE_SECURE` | `true` when `LOOKOUT_PUBLIC_URL` is https | `Secure` flag on the session cookie |
 | `LOOKOUT_LOGIN_MAX_ATTEMPTS`, `LOOKOUT_LOGIN_LOCKOUT_MINUTES` | `10`, `15` | Sign-in lockout |
 | `LOOKOUT_LOG_FORMAT` | `json` | `json` or `text` |
+| `LOOKOUT_AI_PROVIDER` | `none` | `none`, `openai-compatible` or `mock` (tests and demos). Optional AI summaries and verdicts; see [AI change analysis](ai.md) for the other `LOOKOUT_AI_*` variables and exactly what is sent |
 | `RUST_LOG` | `info` | Log filter for api and worker |
 | `LOOKOUT_VERSION` | `edge` | Image tag |
 
@@ -107,7 +121,60 @@ The web container renders `/config.json` and its nginx config from these at star
 
 Invalid values stop the web container with a clear error in `docker compose logs web`.
 
-Further worker and api tuning variables (`LOOKOUT_WORKER_*`, `LOOKOUT_FETCH_*`, `LOOKOUT_SSRF_*` and more) are described in the epics and will move to a generated configuration reference (#158). To set one, add it to the `environment` of `api` and `worker` in a `docker-compose.override.yml`.
+Operations settings added in v0.2 (set them on `api` and `worker`):
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `LOOKOUT_SHUTDOWN_GRACE_SECS` | `25` | On SIGTERM the api stops accepting connections and the worker stops claiming watches; open requests and running checks get this long to finish. Checks still running after it are cut short and their claims released, so they run again straight away rather than after the lease. The compose file gives both containers a `stop_grace_period` of 30s so Docker does not kill them first. |
+| `LOOKOUT_RATE_LIMIT_PER_MIN` | `600` | API requests per minute per client IP, and per bearer token when one is sent. Over the limit the api answers `429 rate_limited` with `Retry-After`. 0 turns it off. Health checks are never limited. |
+| `LOOKOUT_TRUSTED_PROXIES` | empty | CIDRs or addresses whose `X-Forwarded-For` is believed. Only entries appended by trusted proxies are used, so a client cannot spoof its address. Empty means the TCP peer is the client. |
+| `LOOKOUT_MAX_REQUEST_BYTES` | `65536` | Largest request body; bigger ones get `413 payload_too_large`. |
+| `LOOKOUT_HOST_MIN_GAP_MS` | `1000` | Minimum time between requests to one site (scheme, host and port), shared by all workers through the database. |
+| `LOOKOUT_RESPECT_ROBOTS` | `true` | Honour robots.txt. A watch with `ignore_robots: true` overrides it, for sites you run yourself. |
+| `LOOKOUT_METRICS_BIND`, `LOOKOUT_METRICS_TOKEN` | off | Prometheus endpoint on its own port; see [metrics.md](metrics.md). |
+
+Behind the bundled web container every API request reaches the api from
+nginx, so set `LOOKOUT_TRUSTED_PROXIES` to the compose `frontend` network's
+range (`docker network inspect` shows it; `172.16.0.0/12` covers Docker's
+defaults). Otherwise the rate limit, and the per-IP sign-in lockout, is
+shared by all clients.
+
+### Being polite to watched sites
+
+Lookout identifies itself with the user agent
+`Lookout/<version> (+https://github.com/jusso-dev/lookout)`, which
+`LOOKOUT_USER_AGENT` overrides. robots.txt is matched on the product token,
+the part before the first `/` (`lookout` by default), falling back to the
+`*` group, following RFC 9309 (longest match wins; `*` and `$` work).
+
+robots.txt is fetched once per site and cached for a day. A missing file
+(4xx) allows everything. A file that cannot be read (5xx, timeout) also
+allows everything and is asked for again after an hour, so a monitor does
+not go quiet exactly when a site is failing. A URL that robots.txt
+disallows is recorded as a failed check, "disallowed by robots.txt"; set
+`ignore_robots` on the watch to monitor it anyway.
+
+Requests to one site are spaced at least `LOOKOUT_HOST_MIN_GAP_MS` apart
+across all workers, and at most `LOOKOUT_PER_HOST_CONCURRENCY` (default 2)
+run at once in each worker, out of `LOOKOUT_WORKER_CONCURRENCY` (default 8)
+in total; the worker logs these limits when it starts. When the last fetch
+had an `ETag` or `Last-Modified`, Lookout sends `If-None-Match` and
+`If-Modified-Since`, so an unchanged page costs the site a `304` and no
+body. A `304` whose `ETag` does not match the one sent is not trusted and
+the page is fetched again in full; after a watch is edited, the next fetch
+is a full one.
+
+Every other variable (worker tuning, fetch limits, the SSRF allowlist and more) is in the [configuration reference](configuration.md), which is generated from the code. To set one, add it to the `environment` of `api` and `worker` in a `docker-compose.override.yml`.
+
+### Optional services (profiles)
+
+| Command | Adds |
+| --- | --- |
+| `docker compose --profile mail-test up -d` | Mailpit: catches outgoing email. UI on `http://127.0.0.1:8025`, SMTP at `mailpit:1025`. |
+| `make dev` | Development: the Vite dev server with hot reload on `http://127.0.0.1:5173`, the api on `127.0.0.1:8081`, and backend rebuilds on change. See [CONTRIBUTING.md](../CONTRIBUTING.md#option-a-everything-in-docker). Never use it in production. |
+| `make test-env` | The test services (webhook echo, Mailpit). See [testing.md](testing.md#test-stack-147). |
+
+A `browser` profile (headless browser for visual checks) arrives with Epic 8.
 
 ### Secrets as files
 
@@ -145,11 +212,51 @@ LOOKOUT_PUBLIC_URL=https://lookout.example.com
 
 With `LOOKOUT_PUBLIC_URL` on https the session cookie is marked `Secure`. Keep `LOOKOUT_AUTH_MODE=password`: in production the api refuses to start with `none` unless `LOOKOUT_ALLOW_INSECURE=true` is set, and `none` must never be reachable from the internet. Extra layers at the proxy (a VPN, an IP allow list or SSO forward-auth) are still a good idea.
 
+### Caddy or Traefik in compose (automatic HTTPS)
+
+Two ready-made overlays put a proxy in the stack, obtain Let's Encrypt
+certificates, redirect HTTP to HTTPS, set HSTS and stream server-sent events
+without buffering. `web` is then no longer published; only the proxy listens
+on ports 80 and 443. Point the DNS name at the host first, and make sure ports
+80 and 443 are reachable for the ACME challenge.
+
+```bash
+# .env
+LOOKOUT_DOMAIN=lookout.example.com
+LOOKOUT_ACME_EMAIL=ops@example.com
+LOOKOUT_PUBLIC_URL=https://lookout.example.com
+```
+
+Caddy (recommended: no Docker socket needed):
+
+```bash
+docker compose -f docker-compose.yml -f deploy/caddy/docker-compose.caddy.yml up -d --wait
+```
+
+Traefik:
+
+```bash
+docker compose -f docker-compose.yml -f deploy/traefik/docker-compose.traefik.yml up -d --wait
+```
+
+The Traefik example reads routing labels through a read-only Docker socket.
+Access to that socket is equivalent to root on the host, so keep Traefik's
+dashboard off. Use Caddy if that is not acceptable.
+
+To avoid typing `-f` every time, set `COMPOSE_FILE` in `.env`, for example
+`COMPOSE_FILE=docker-compose.yml:deploy/caddy/docker-compose.caddy.yml`.
+Both overlays have commented basic authentication you should enable until
+Lookout has accounts. Back up the `caddy-data` or `traefik-letsencrypt` volume
+with the database so certificates survive a rebuild. Proxy configuration is
+in [`deploy/caddy/Caddyfile`](../deploy/caddy/Caddyfile) and
+[`deploy/traefik/docker-compose.traefik.yml`](../deploy/traefik/docker-compose.traefik.yml).
+
 ### Caddy on the host
 
 ```caddyfile
 lookout.example.com {
     encode zstd gzip
+    header Strict-Transport-Security "max-age=31536000; includeSubDomains"
     reverse_proxy 127.0.0.1:8080 {
         flush_interval -1   # do not buffer server-sent events
     }
@@ -158,15 +265,13 @@ lookout.example.com {
 
 Caddy obtains and renews certificates automatically.
 
-### Traefik or another proxy
+### Another proxy
 
 Point it at `http://127.0.0.1:8080` (or join it to the compose project's `frontend` network and target `web:8080`). Make sure it:
 
-- forwards `Host`, `X-Forwarded-For` and `X-Forwarded-Proto` (the bundled `web` container sets `X-Real-IP` for the api's sign-in lockout)
-- does not buffer responses on `/api/` (live updates use server-sent events)
+- forwards `Host`, `X-Forwarded-For` and `X-Forwarded-Proto`
+- does not buffer responses on `/api/` and has no short response timeout there (live updates use server-sent events)
 - sets HSTS (`Strict-Transport-Security`), since Lookout's own nginx cannot know it is behind TLS
-
-A full Caddy and Traefik example with a `docker-compose.override.example.yml` is planned (#196).
 
 ## Upgrades
 

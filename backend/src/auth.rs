@@ -98,9 +98,9 @@ pub struct AuthConfig {
     pub login_max_attempts: u32,
     /// Counting window and lockout length.
     pub lockout: Duration,
-    /// Take the client IP from `X-Real-IP`/`X-Forwarded-For` (set by the
-    /// bundled nginx). Only enable behind a proxy that overwrites them.
-    pub trust_proxy: bool,
+    /// Peers whose `X-Forwarded-For` is believed (`LOOKOUT_TRUSTED_PROXIES`,
+    /// shared with the rate limiter).
+    pub trusted_proxies: Vec<ipnet::IpNet>,
 }
 
 impl Default for AuthConfig {
@@ -111,7 +111,7 @@ impl Default for AuthConfig {
             cookie_secure: false,
             login_max_attempts: 10,
             lockout: Duration::from_secs(15 * 60),
-            trust_proxy: false,
+            trusted_proxies: Vec::new(),
         }
     }
 }

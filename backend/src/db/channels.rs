@@ -236,7 +236,7 @@ pub async fn set_for_watch(
     Ok(Ok(ids))
 }
 
-/// Re-encrypt every channel secret with the current key (after rotating
+/// Re-encrypt every channel secret and watch request secret with the current key (after rotating
 /// `LOOKOUT_SECRET_KEY`). Returns how many secrets were rewritten. Fails
 /// without changing anything if any secret cannot be decrypted.
 pub async fn reencrypt_secrets(pool: &PgPool, keys: &Keyring) -> Result<u64, ReencryptError> {
@@ -257,8 +257,25 @@ pub async fn reencrypt_secrets(pool: &PgPool, keys: &Keyring) -> Result<u64, Ree
             .execute(&mut *tx)
             .await?;
     }
+    // Watch request headers and bodies use the same keyring, bound to the
+    // watch id, and rotate in the same transaction.
+    let watches: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(
+        "SELECT id, request_secret FROM watches WHERE request_secret IS NOT NULL FOR UPDATE",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for (id, sealed) in &watches {
+        let secret = keys
+            .open(sealed, id.as_bytes())
+            .map_err(|_| ReencryptError::UndecryptableWatch(*id))?;
+        sqlx::query("UPDATE watches SET request_secret = $2 WHERE id = $1")
+            .bind(id)
+            .bind(keys.seal(secret.expose(), id.as_bytes()))
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
-    Ok(rows.len() as u64)
+    Ok((rows.len() + watches.len()) as u64)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -268,6 +285,11 @@ pub enum ReencryptError {
          LOOKOUT_SECRET_KEY_PREVIOUS; nothing was changed"
     )]
     Undecryptable(Uuid),
+    #[error(
+        "the request headers of watch {0} cannot be decrypted with LOOKOUT_SECRET_KEY or \
+         LOOKOUT_SECRET_KEY_PREVIOUS; nothing was changed"
+    )]
+    UndecryptableWatch(Uuid),
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }

@@ -40,6 +40,8 @@ fn app_with(pool: PgPool, auth: AuthConfig) -> Router {
         max_page_size: 200,
         previewer: Previewer::new(fetcher, AnalysisConfig::default()),
         alerting: support::alerting(SsrfPolicy::default()),
+        ai: Default::default(),
+        data: Default::default(),
         auth,
     };
     router(state, Vec::new())
@@ -840,19 +842,24 @@ async fn workspace_switching() {
 // --- Isolation ---------------------------------------------------------------
 
 /// Objects in workspace A, created through the API and direct inserts.
+#[derive(Default)]
 struct Fixture {
     watch: String,
     change: String,
     channel: String,
+    snapshot: String,
+    tag: String,
+    import_job: String,
 }
 
-async fn populate(app: &Router, pool: &PgPool, who: &Who) -> Fixture {
+/// Objects for one workspace; `host` keeps each workspace's URLs apart.
+async fn populate(app: &Router, pool: &PgPool, who: &Who, host: &str) -> Fixture {
     let r = send(
         app,
         who,
         "POST",
         "/api/v1/watches",
-        Some(json!({ "url": "https://a.example", "interval_secs": 300 })),
+        Some(json!({ "url": format!("https://{host}"), "interval_secs": 300 })),
     )
     .await;
     let watch = r.json["id"].as_str().unwrap().to_owned();
@@ -861,7 +868,7 @@ async fn populate(app: &Router, pool: &PgPool, who: &Who) -> Fixture {
         who,
         "POST",
         "/api/v1/channels",
-        Some(json!({ "kind": "webhook", "url": "https://hooks.a.example/x", "secret": "0123456789abcdef" })),
+        Some(json!({ "kind": "webhook", "url": format!("https://hooks.{host}/x"), "secret": "0123456789abcdef" })),
     )
     .await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.json);
@@ -905,10 +912,42 @@ async fn populate(app: &Router, pool: &PgPool, who: &Who) -> Fixture {
         .execute(pool)
         .await
         .unwrap();
+    let r = send(
+        app,
+        who,
+        "POST",
+        "/api/v1/tags",
+        Some(json!({ "name": "client" })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.json);
+    let tag = r.json["id"].as_str().unwrap().to_owned();
+    let r = send(
+        app,
+        who,
+        "PUT",
+        &format!("/api/v1/watches/{watch}/tags"),
+        Some(json!({ "tag_ids": [tag] })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+    let r = send(
+        app,
+        who,
+        "POST",
+        "/api/v1/watches/bulk?dry_run=true",
+        Some(json!({ "content": format!("https://bulk.{host}/") })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+    let import_job = r.json["id"].as_str().unwrap().to_owned();
     Fixture {
         watch,
         change: change.to_string(),
         channel,
+        snapshot: s1.to_string(),
+        tag,
+        import_job,
     }
 }
 
@@ -919,7 +958,63 @@ fn cross_workspace_requests(
     a: &Fixture,
 ) -> Vec<(&'static str, &'static str, String, Option<Value>)> {
     let (w, c, ch) = (&a.watch, &a.change, &a.channel);
+    let (snap, tag, job) = (&a.snapshot, &a.tag, &a.import_job);
     vec![
+        (
+            "PUT",
+            "/watches/{id}/baseline",
+            format!("/watches/{w}/baseline"),
+            Some(json!({ "snapshot_id": snap })),
+        ),
+        (
+            "DELETE",
+            "/watches/{id}/baseline",
+            format!("/watches/{w}/baseline"),
+            None,
+        ),
+        (
+            "PUT",
+            "/watches/{id}/tags",
+            format!("/watches/{w}/tags"),
+            Some(json!({ "tag_ids": [] })),
+        ),
+        (
+            "GET",
+            "/watches/{id}/retention",
+            format!("/watches/{w}/retention"),
+            None,
+        ),
+        (
+            "GET",
+            "/watches/{id}/storage",
+            format!("/watches/{w}/storage"),
+            None,
+        ),
+        (
+            "POST",
+            "/changes/{id}/analyse",
+            format!("/changes/{c}/analyse"),
+            None,
+        ),
+        (
+            "GET",
+            "/snapshots/{id}/body",
+            format!("/snapshots/{snap}/body"),
+            None,
+        ),
+        (
+            "PATCH",
+            "/tags/{id}",
+            format!("/tags/{tag}"),
+            Some(json!({ "name": "pwned" })),
+        ),
+        ("DELETE", "/tags/{id}", format!("/tags/{tag}"), None),
+        (
+            "GET",
+            "/import/jobs/{id}",
+            format!("/import/jobs/{job}"),
+            None,
+        ),
         ("GET", "/watches/{id}", format!("/watches/{w}"), None),
         (
             "PATCH",
@@ -994,16 +1089,31 @@ fn cross_workspace_requests(
     ]
 }
 
-/// Routes with no object id. List routes are checked for leaks separately;
-/// the rest act only on the caller's own account or workspace.
+/// Routes with no object id. List, export, import and storage routes are
+/// checked for leaks in `workspaces_cannot_see_or_change_each_other`;
+/// instance routes in `instance_routes_need_an_instance_admin`; the rest act
+/// only on the caller's own account or workspace, or read static data.
 const UNSCOPED_ROUTES: &[(&str, &str)] = &[
     ("GET", "/watches"),
     ("POST", "/watches"),
     ("GET", "/channels"),
     ("POST", "/channels"),
     ("GET", "/changes"),
+    ("GET", "/tags"),
+    ("POST", "/tags"),
+    ("GET", "/export"),
+    ("POST", "/import"),
+    ("POST", "/import/changedetection"),
+    ("GET", "/import/jobs"),
+    ("POST", "/watches/bulk"),
+    ("GET", "/storage"),
+    ("GET", "/ai/status"),
+    ("GET", "/settings/retention"),
+    ("PUT", "/settings/retention"),
+    ("POST", "/admin/prune"),
     ("GET", "/rules"),
     ("POST", "/filters/preview"),
+    ("POST", "/schedules/preview"),
     ("POST", "/auth/logout"),
     ("GET", "/me"),
     ("POST", "/me/password"),
@@ -1022,11 +1132,7 @@ const UNSCOPED_ROUTES: &[(&str, &str)] = &[
 
 #[test]
 fn isolation_suite_covers_every_route() {
-    let a = Fixture {
-        watch: String::new(),
-        change: String::new(),
-        channel: String::new(),
-    };
+    let a = Fixture::default();
     let covered: Vec<(&str, &str)> = cross_workspace_requests(&a)
         .iter()
         .map(|(m, r, _, _)| (*m, *r))
@@ -1046,7 +1152,7 @@ async fn workspaces_cannot_see_or_change_each_other() {
     let db = test_db!();
     let app = app(db.pool.clone());
     let owner_a = setup_owner(&app, "a@example.com").await;
-    let a = populate(&app, &db.pool, &owner_a).await;
+    let a = populate(&app, &db.pool, &owner_a, "a.example").await;
     let a_token = token(&app, &owner_a, None).await;
 
     // B owns a separate workspace and is not a member of A's.
@@ -1073,7 +1179,7 @@ async fn workspaces_cannot_see_or_change_each_other() {
         .unwrap();
     let b = browser(&login(&app, "b@example.com", PASSWORD).await);
     let b_token = Who::token(&token(&app, &b, None).await);
-    let b_fixture = populate(&app, &db.pool, &b).await;
+    let b_fixture = populate(&app, &db.pool, &b, "b.example").await;
 
     for who in [&b, &b_token] {
         for (method, _, path, body) in cross_workspace_requests(&a) {
@@ -1086,16 +1192,71 @@ async fn workspaces_cannot_see_or_change_each_other() {
                 r.json
             );
         }
-        // Lists only show B's own objects.
-        for uri in ["/api/v1/watches", "/api/v1/channels", "/api/v1/changes"] {
+        // Lists, the export and storage only show B's own objects.
+        let a_ids = [&a.watch, &a.channel, &a.change, &a.tag, &a.import_job];
+        for uri in [
+            "/api/v1/watches",
+            "/api/v1/channels",
+            "/api/v1/changes",
+            "/api/v1/tags",
+            "/api/v1/import/jobs",
+            "/api/v1/storage",
+            "/api/v1/export?include=watches,channels,tags,settings,history",
+        ] {
             let r = send(&app, who, "GET", uri, None).await;
+            assert_eq!(r.status, StatusCode::OK, "{uri}: {}", r.json);
             let text = r.json.to_string();
             assert!(
-                !text.contains(&a.watch) && !text.contains(&a.channel) && !text.contains(&a.change),
+                a_ids.iter().all(|id| !text.contains(id.as_str()))
+                    && !text.contains("a.example")
+                    && !text.contains("hooks.a.example"),
                 "{uri} leaks workspace A: {text}"
             );
+        }
+        for uri in [
+            "/api/v1/watches",
+            "/api/v1/channels",
+            "/api/v1/changes",
+            "/api/v1/tags",
+        ] {
+            let r = send(&app, who, "GET", uri, None).await;
             assert_eq!(r.json["items"].as_array().unwrap().len(), 1, "{uri}");
         }
+        let r = send(&app, who, "GET", "/api/v1/storage", None).await;
+        assert_eq!(r.json["total"]["snapshots"], 2, "only B's snapshots count");
+        assert!(
+            r.json["database_bytes"].is_null(),
+            "instance size is admin only"
+        );
+        let r = send(
+            &app,
+            who,
+            "GET",
+            &format!("/api/v1/watches?tag={}", a.tag),
+            None,
+        )
+        .await;
+        assert_eq!(r.json["items"], json!([]));
+        // B cannot tag its watch with A's tag.
+        let r = send(
+            &app,
+            who,
+            "PUT",
+            &format!("/api/v1/watches/{}/tags", b_fixture.watch),
+            Some(json!({ "tag_ids": [a.tag] })),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.json);
+        // B cannot set A's snapshot as its own watch's baseline.
+        let r = send(
+            &app,
+            who,
+            "PUT",
+            &format!("/api/v1/watches/{}/baseline", b_fixture.watch),
+            Some(json!({ "snapshot_id": a.snapshot })),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.json);
         let r = send(
             &app,
             who,
@@ -1204,6 +1365,228 @@ async fn workspaces_cannot_see_or_change_each_other() {
     )
     .await;
     assert_eq!(r.json["items"].as_array().unwrap().len(), 1);
+    let r = send(&app, &owner_a, "GET", "/api/v1/tags", None).await;
+    assert_eq!(r.json["items"][0]["name"], "client");
+    assert_eq!(r.json["items"][0]["watch_count"], 1);
+    let r = send(
+        &app,
+        &owner_a,
+        "GET",
+        &format!("/api/v1/import/jobs/{}", a.import_job),
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    // A's export has only A's data, and tag names do not clash across
+    // workspaces (both have "client").
+    let r = send(
+        &app,
+        &owner_a,
+        "GET",
+        "/api/v1/export?include=watches,channels,tags",
+        None,
+    )
+    .await;
+    let text = r.json.to_string();
+    assert!(
+        text.contains("a.example") && !text.contains(&b_fixture.watch),
+        "{text}"
+    );
+    assert_eq!(r.json["watches"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn imports_write_into_the_callers_workspace() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let owner_a = setup_owner(&app, "a@example.com").await;
+    let a = populate(&app, &db.pool, &owner_a, "a.example").await;
+    let r = send(
+        &app,
+        &owner_a,
+        "PUT",
+        "/api/v1/settings/retention",
+        Some(json!({ "days": 30 })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+    let export = send(
+        &app,
+        &owner_a,
+        "GET",
+        "/api/v1/export?include=watches,channels,tags,settings",
+        None,
+    )
+    .await;
+    assert_eq!(export.status, StatusCode::OK);
+    assert!(
+        export.json["settings"]["retention"].is_object(),
+        "{}",
+        export.json
+    );
+
+    // Owner of a second workspace imports A's export.
+    let r = send(
+        &app,
+        &owner_a,
+        "POST",
+        "/api/v1/workspaces",
+        Some(json!({ "name": "B" })),
+    )
+    .await;
+    let ws_b = r.json["id"].as_str().unwrap().to_owned();
+    send(
+        &app,
+        &owner_a,
+        "POST",
+        "/api/v1/me/workspace",
+        Some(json!({ "workspace_id": ws_b })),
+    )
+    .await;
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/import?conflict_policy=skip")
+        .header(
+            header::COOKIE,
+            format!("lookout_session={}", owner_a.cookie.clone().unwrap()),
+        )
+        .header("x-csrf-token", owner_a.csrf.clone().unwrap())
+        .header(header::CONTENT_TYPE, "application/json");
+    let response = app
+        .clone()
+        .oneshot(req.body(Body::from(export.json.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let report: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status, StatusCode::CREATED, "{report}");
+    // The URL exists in A but not in B, so B gets its own copy.
+    assert_eq!(
+        report["summary"]["created"], 3,
+        "watch, channel and tag: {report}"
+    );
+    let settings = report["report"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["kind"] == "settings")
+        .unwrap();
+    assert_eq!(
+        settings["status"], "skipped",
+        "only instance admins import settings"
+    );
+
+    let by_ws: Vec<(Uuid, i64)> = sqlx::query_as(
+        "SELECT workspace_id, count(*) FROM watches GROUP BY workspace_id ORDER BY 2",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(by_ws.len(), 2, "{by_ws:?}");
+    assert!(by_ws.iter().all(|(_, n)| *n == 1));
+    for table in ["alert_channels", "tags"] {
+        let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {table} WHERE workspace_id = $1"
+        )))
+        .bind(Uuid::parse_str(&ws_b).unwrap())
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(n, 1, "{table} in B");
+    }
+    // The imported watch maps only to B's channel, never to A's.
+    let crossed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM watch_channels wc JOIN watches w ON w.id = wc.watch_id \
+         JOIN alert_channels c ON c.id = wc.channel_id WHERE w.workspace_id <> c.workspace_id",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(crossed, 0);
+    // B sees only its own import job, not A's dry run.
+    let r = send(&app, &owner_a, "GET", "/api/v1/import/jobs", None).await;
+    let jobs = r.json["items"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_ne!(jobs[0]["id"], a.import_job.as_str());
+}
+
+#[tokio::test]
+async fn instance_routes_need_an_instance_admin() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let admin = setup_owner(&app, "admin@example.com").await;
+    let editor = member(&app, &admin, "e@example.com", "editor").await;
+    // Owner of another workspace only.
+    let other = member(&app, &admin, "o@example.com", "viewer").await;
+    let r = send(
+        &app,
+        &other,
+        "POST",
+        "/api/v1/workspaces",
+        Some(json!({ "name": "Other" })),
+    )
+    .await;
+    assert_eq!(
+        r.status,
+        StatusCode::FORBIDDEN,
+        "viewers cannot create workspaces"
+    );
+    let ws: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspaces (id, name) VALUES (gen_random_uuid(), 'Other') RETURNING id",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE memberships SET workspace_id = $1, role = 'owner' \
+         WHERE user_id = (SELECT id FROM users WHERE email = 'o@example.com')",
+    )
+    .bind(ws)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let other = browser(&login(&app, "o@example.com", PASSWORD).await);
+
+    let settings = json!({ "days": 30 });
+    for who in [&editor, &other] {
+        let r = send(
+            &app,
+            who,
+            "PUT",
+            "/api/v1/settings/retention",
+            Some(settings.clone()),
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN);
+        let r = send(&app, who, "POST", "/api/v1/admin/prune?dry_run=true", None).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN);
+        // Reading the instance policy and the AI budget is fine.
+        let r = send(&app, who, "GET", "/api/v1/settings/retention", None).await;
+        assert_eq!(r.status, StatusCode::OK);
+        let r = send(&app, who, "GET", "/api/v1/ai/status", None).await;
+        assert_eq!(r.status, StatusCode::OK);
+    }
+    let r = send(
+        &app,
+        &admin,
+        "PUT",
+        "/api/v1/settings/retention",
+        Some(settings),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+    let r = send(
+        &app,
+        &admin,
+        "POST",
+        "/api/v1/admin/prune?dry_run=true",
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+    let r = send(&app, &admin, "GET", "/api/v1/storage", None).await;
+    assert!(r.json["database_bytes"].is_i64());
 }
 
 #[tokio::test]
@@ -1211,7 +1594,7 @@ async fn reviews_record_the_reviewer() {
     let db = test_db!();
     let app = app(db.pool.clone());
     let owner = setup_owner(&app, "o@example.com").await;
-    let a = populate(&app, &db.pool, &owner).await;
+    let a = populate(&app, &db.pool, &owner, "a.example").await;
     let r = send(
         &app,
         &owner,

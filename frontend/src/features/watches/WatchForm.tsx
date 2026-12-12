@@ -8,10 +8,13 @@ import { Input } from "../../components/Input";
 import { ListInput } from "../../components/ListInput";
 import { Select } from "../../components/Select";
 import { CUSTOM_PRESET, INTERVAL_PRESETS, type IntervalUnit } from "../../lib/interval";
+import { FilterPreviewPanel } from "./FilterPreviewPanel";
 import {
   initialValues,
   mapServerErrors,
   toWatchInput,
+  validateSelectorField,
+  validateUrl,
   validateWatch,
   type WatchErrors,
   type WatchField,
@@ -121,6 +124,7 @@ export function WatchForm({ watch, submitLabel, onSubmit, onCancel }: WatchFormP
   }
 
   const custom = values.interval.preset === CUSTOM_PRESET;
+  const asInput = toWatchInput(values);
 
   return (
     <form className="form" noValidate onSubmit={(e) => void handleSubmit(e)} aria-busy={pending}>
@@ -236,6 +240,30 @@ export function WatchForm({ watch, submitLabel, onSubmit, onCancel }: WatchFormP
           }}
           placeholder=".timestamp"
           addLabel="Add ignore selector"
+        />
+        <FilterPreviewPanel
+          input={{
+            url: asInput.url,
+            include_selectors: asInput.include_selectors,
+            exclude_selectors: asInput.exclude_selectors,
+            ignore_selectors: asInput.ignore_selectors,
+          }}
+          validate={() => {
+            const fieldErrors: WatchErrors = {};
+            const url = validateUrl(values.url);
+            if (url) fieldErrors.url = url;
+            for (const f of [
+              "include_selectors",
+              "exclude_selectors",
+              "ignore_selectors",
+            ] as const) {
+              const e = validateSelectorField(values[f]);
+              if (e) fieldErrors[f] = e;
+            }
+            setErrors(fieldErrors);
+            const first = Object.values(fieldErrors)[0];
+            return first ? `Fix the form first: ${first}` : null;
+          }}
         />
       </fieldset>
 

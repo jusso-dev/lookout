@@ -63,12 +63,18 @@ export const routes: RouteObject[] = [
           {
             path: "channels",
             lazy: async () => ({
-              Component: (await import("./pages/PlaceholderPages")).ChannelsPage,
+              Component: (await import("./pages/ChannelsPage")).ChannelsPage,
             }),
           },
           {
             path: "settings",
             lazy: async () => ({ Component: (await import("./pages/SettingsPage")).SettingsPage }),
+          },
+          {
+            path: "catalogue",
+            lazy: async () => ({
+              Component: (await import("./pages/CataloguePage")).CataloguePage,
+            }),
           },
           {
             path: "account",

@@ -79,11 +79,30 @@ export interface ChangeDetail extends ChangeSummary {
   diff: string;
   signals: Signal[];
   severity: Severity;
+  /**
+   * AI fields arrive with Epic 5. All optional: older servers omit them and
+   * the UI hides the AI panel. Values are untrusted model output.
+   */
   ai_summary?: string | null;
+  /** Usually an `AiVerdict`; unknown values are shown as text. */
   ai_verdict?: string | null;
+  /** 0 to 1. */
+  ai_confidence?: number | null;
+  ai_reasons?: string[] | null;
+  /** Usually an `AiStatus`. */
+  ai_status?: string | null;
+  ai_model?: string | null;
+  ai_error?: string | null;
   prev_id?: Uuid | null;
   next_id?: Uuid | null;
 }
+
+export const AI_VERDICTS = ["likely_defacement", "benign_churn", "uncertain"] as const;
+export type AiVerdict = (typeof AI_VERDICTS)[number];
+
+/** Lifecycle of AI analysis on a change. */
+export const AI_STATUSES = ["pending", "done", "failed", "skipped", "budget_exhausted"] as const;
+export type AiStatus = (typeof AI_STATUSES)[number];
 
 export interface Snapshot {
   id: Uuid;
@@ -95,6 +114,85 @@ export interface Snapshot {
   truncated: boolean;
   error: string | null;
   duration_ms?: number | null;
+}
+
+export const CHANNEL_KINDS = ["webhook", "slack", "email"] as const;
+export type ChannelKind = (typeof CHANNEL_KINDS)[number];
+
+/** Alert channel. Secrets are write-only: only `secret_set` comes back. */
+export interface Channel {
+  id: Uuid;
+  /** Usually a `ChannelKind`. */
+  kind: string;
+  name: string;
+  config: { url?: string } & Record<string, unknown>;
+  min_severity: Severity;
+  enabled: boolean;
+  secret_set: boolean;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface ChannelInput {
+  kind?: ChannelKind;
+  name?: string;
+  url?: string;
+  /** Only sent when set or replaced. Never read back. */
+  secret?: string;
+  min_severity?: Severity;
+  enabled?: boolean;
+}
+
+export interface ChannelTestResult {
+  ok: boolean;
+  status_code: number | null;
+  error: string | null;
+  delivery_id: Uuid;
+}
+
+export const DELIVERY_STATUSES = ["pending", "sent", "failed", "dead"] as const;
+export type DeliveryStatus = (typeof DELIVERY_STATUSES)[number];
+
+export interface Delivery {
+  id: Uuid;
+  change_id: Uuid;
+  channel_id: Uuid;
+  channel_name: string;
+  channel_kind: string;
+  /** Usually a `DeliveryStatus`. */
+  status: string;
+  attempts: number;
+  next_attempt_at: Timestamp | null;
+  last_status_code: number | null;
+  last_error: string | null;
+  created_at: Timestamp;
+  sent_at: Timestamp | null;
+}
+
+export interface Rule {
+  id: string;
+  description: string;
+  default_severity: Severity;
+}
+
+export interface FilterPreviewInput {
+  url: string;
+  include_selectors: string[];
+  exclude_selectors: string[];
+  ignore_selectors: string[];
+}
+
+export interface FilterPreview {
+  text: string;
+  warnings: string[];
+  /** Elements matched per selector, same order as the input lists. */
+  matches?: {
+    include_selectors: number[];
+    exclude_selectors: number[];
+    ignore_selectors: number[];
+  };
+  final_url?: string;
+  status_code?: number;
 }
 
 export interface ApiErrorBody {

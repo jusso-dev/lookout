@@ -10,6 +10,8 @@
 # Sign-in: with LOOKOUT_TOKEN=lk_... the API calls use that token. Otherwise,
 # on a fresh stack the script completes first-run setup with a random
 # throwaway account (and fails on an instance that already has accounts).
+# With SMOKE_TOKEN_FILE=<path> it then creates an API token and writes it
+# there (mode 600) for later steps such as scripts/e2e-alerting.sh.
 # Used by `make smoke` and .github/workflows/compose-smoke.yml.
 set -euo pipefail
 
@@ -113,6 +115,18 @@ elif [[ $mode == password ]]; then
     csrf=$(json 'd["csrf_token"]')
     [[ $(header set-cookie) == *HttpOnly* ]] || fail "session cookie is not HttpOnly"
     pass "first-run setup and sign-in"
+    saved=$csrf csrf=wrong-token
+    code=$(req POST /api/v1/watches "{\"url\":\"$WATCH_URL\",\"interval_secs\":3600}")
+    csrf=$saved
+    [[ $code == 403 && $(json 'd["error"]["code"]') == csrf_failed ]] \
+        || fail "a cookie write with a wrong CSRF token returned $code, want 403 csrf_failed"
+    pass "CSRF token required on cookie writes"
+    if [[ -n ${SMOKE_TOKEN_FILE:-} ]]; then
+        code=$(req POST /api/v1/tokens '{"name":"smoke","expires_in_days":1}')
+        [[ $code == 201 ]] || fail "POST /api/v1/tokens returned $code: $(head -c 300 "$tmp/body")"
+        (umask 077 && json 'd["secret"]' > "$SMOKE_TOKEN_FILE")
+        pass "API token written to $SMOKE_TOKEN_FILE"
+    fi
 else
     pass "auth mode $mode"
 fi

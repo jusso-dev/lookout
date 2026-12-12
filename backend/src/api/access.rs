@@ -31,7 +31,8 @@ pub static X_CSRF_TOKEN: HeaderName = HeaderName::from_static("x-csrf-token");
 /// Minimum role per route, by method and route template (relative to
 /// `/api/v1`). Reads need viewer; changing workspace data needs editor;
 /// managing members needs owner. Account routes (own password, sessions
-/// and tokens) only need membership.
+/// and tokens) only need membership. Routes in [`INSTANCE_ADMIN`] also need
+/// an instance admin.
 pub const POLICY: &[(&str, &str, Role)] = &[
     ("GET", "/watches", Role::Viewer),
     ("POST", "/watches", Role::Editor),
@@ -54,9 +55,33 @@ pub const POLICY: &[(&str, &str, Role)] = &[
     ("POST", "/changes/{id}/review", Role::Editor),
     ("DELETE", "/changes/{id}/review", Role::Editor),
     ("GET", "/changes/{id}/deliveries", Role::Viewer),
+    ("PUT", "/watches/{id}/baseline", Role::Editor),
+    ("DELETE", "/watches/{id}/baseline", Role::Editor),
+    ("PUT", "/watches/{id}/tags", Role::Editor),
+    ("GET", "/watches/{id}/retention", Role::Viewer),
+    ("GET", "/watches/{id}/storage", Role::Viewer),
+    ("POST", "/watches/bulk", Role::Editor),
+    ("POST", "/changes/{id}/analyse", Role::Editor),
+    ("GET", "/snapshots/{id}/body", Role::Viewer),
+    ("GET", "/tags", Role::Viewer),
+    ("POST", "/tags", Role::Editor),
+    ("PATCH", "/tags/{id}", Role::Editor),
+    ("DELETE", "/tags/{id}", Role::Editor),
+    ("GET", "/export", Role::Viewer),
+    ("POST", "/import", Role::Editor),
+    ("POST", "/import/changedetection", Role::Editor),
+    ("GET", "/import/jobs", Role::Viewer),
+    ("GET", "/import/jobs/{id}", Role::Viewer),
+    ("GET", "/storage", Role::Viewer),
     ("GET", "/rules", Role::Viewer),
+    // Instance-wide: the AI budget is shared and reported to everyone.
+    ("GET", "/ai/status", Role::Viewer),
+    ("GET", "/settings/retention", Role::Viewer),
+    ("PUT", "/settings/retention", Role::Owner),
+    ("POST", "/admin/prune", Role::Owner),
     // Previews fetch arbitrary URLs, so they count as editing.
     ("POST", "/filters/preview", Role::Editor),
+    ("POST", "/schedules/preview", Role::Editor),
     ("POST", "/auth/logout", Role::Viewer),
     ("GET", "/me", Role::Viewer),
     ("POST", "/me/password", Role::Viewer),
@@ -72,6 +97,12 @@ pub const POLICY: &[(&str, &str, Role)] = &[
     ("PATCH", "/members/{id}", Role::Owner),
     ("DELETE", "/members/{id}", Role::Owner),
 ];
+
+/// Routes that change the whole instance rather than one workspace. They
+/// need an instance admin: an owner of the default workspace (the account
+/// created at first-run setup, and everyone when auth is off).
+pub const INSTANCE_ADMIN: &[(&str, &str)] =
+    &[("PUT", "/settings/retention"), ("POST", "/admin/prune")];
 
 /// The minimum role for a route, or `None` if it has no policy entry.
 pub fn required_role(method: &Method, route: &str) -> Option<Role> {
@@ -102,6 +133,19 @@ pub struct Access {
 }
 
 impl Access {
+    /// For the audit trail.
+    pub fn actor(&self) -> crate::db::audit::Actor {
+        crate::db::audit::Actor {
+            workspace: Some(self.workspace),
+            user: self.user_id,
+        }
+    }
+
+    /// Owner of the default workspace: may change instance-wide settings.
+    pub fn is_instance_admin(&self) -> bool {
+        self.role == Role::Owner && self.workspace == WorkspaceId::DEFAULT
+    }
+
     /// The signed-in user, for account routes that make no sense without one.
     pub fn user(&self) -> Result<Uuid, ApiError> {
         self.user_id.ok_or_else(|| {
@@ -161,11 +205,20 @@ pub async fn require(
     {
         check_csrf(request.headers(), &stored)?;
     }
-    if access.role < needed {
+    if access.role < needed
+        || (is_instance_route(request.method(), &route) && !access.is_instance_admin())
+    {
         return Err(ApiError::forbidden());
     }
     request.extensions_mut().insert(access);
     Ok(next.run(request).await)
+}
+
+fn is_instance_route(method: &Method, route: &str) -> bool {
+    let route = route.strip_prefix("/api/v1").unwrap_or(route);
+    INSTANCE_ADMIN
+        .iter()
+        .any(|(m, r)| *m == method.as_str() && *r == route)
 }
 
 fn is_safe(method: &Method) -> bool {
@@ -264,6 +317,7 @@ pub fn session_set_cookie(state: &AppState, value: Option<&str>) -> String {
 }
 
 /// The client address, for sign-in throttling and the sessions list.
+/// Resolved like the rate limiter does (see `limit::client_ip`).
 pub struct ClientIp(pub Option<IpAddr>);
 
 impl FromRequestParts<AppState> for ClientIp {
@@ -274,24 +328,10 @@ impl FromRequestParts<AppState> for ClientIp {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
-        Ok(Self(client_ip(
-            &parts.headers,
-            peer,
-            state.auth.trust_proxy,
-        )))
+        Ok(Self(peer.map(|c| {
+            super::limit::client_ip(&state.auth.trusted_proxies, c.0.ip(), &parts.headers)
+        })))
     }
-}
-
-/// The client address: `X-Real-IP` when the proxy is trusted, else the peer.
-pub fn client_ip(
-    headers: &HeaderMap,
-    peer: Option<&ConnectInfo<SocketAddr>>,
-    trust_proxy: bool,
-) -> Option<IpAddr> {
-    let forwarded = trust_proxy
-        .then(|| headers.get("x-real-ip")?.to_str().ok()?.trim().parse().ok())
-        .flatten();
-    forwarded.or_else(|| peer.map(|c| c.0.ip()))
 }
 
 #[cfg(test)]
@@ -326,6 +366,27 @@ mod tests {
     }
 
     #[test]
+    fn instance_routes_are_in_the_policy_as_owner() {
+        for (method, route) in INSTANCE_ADMIN {
+            let m = Method::from_bytes(method.as_bytes()).unwrap();
+            assert_eq!(
+                required_role(&m, route),
+                Some(Role::Owner),
+                "{method} {route}"
+            );
+        }
+        let admin = |ws, role| Access {
+            workspace: ws,
+            role,
+            user_id: None,
+            via: Via::Open,
+        };
+        assert!(admin(WorkspaceId::DEFAULT, Role::Owner).is_instance_admin());
+        assert!(!admin(WorkspaceId::DEFAULT, Role::Editor).is_instance_admin());
+        assert!(!admin(WorkspaceId(Uuid::new_v4()), Role::Owner).is_instance_admin());
+    }
+
+    #[test]
     fn policy_has_no_duplicates() {
         let mut seen = std::collections::HashSet::new();
         for (method, route, _) in POLICY {
@@ -349,21 +410,5 @@ mod tests {
         h.insert(header::AUTHORIZATION, HeaderValue::from_static("Basic abc"));
         assert_eq!(bearer(&h), None);
         assert_eq!(session_cookie(&HeaderMap::new()), None);
-    }
-
-    #[test]
-    fn client_ip_trusts_proxy_only_when_told() {
-        let mut h = HeaderMap::new();
-        h.insert("x-real-ip", HeaderValue::from_static("203.0.113.9"));
-        let peer = ConnectInfo("10.0.0.2:5000".parse::<SocketAddr>().unwrap());
-        assert_eq!(
-            client_ip(&h, Some(&peer), true),
-            Some("203.0.113.9".parse().unwrap())
-        );
-        assert_eq!(
-            client_ip(&h, Some(&peer), false),
-            Some("10.0.0.2".parse().unwrap())
-        );
-        assert_eq!(client_ip(&HeaderMap::new(), None, true), None);
     }
 }

@@ -11,6 +11,9 @@ Lookout aims for WCAG 2.2 AA. This page lists what is automated and what still n
 | Keyboard behaviour: buttons, switch, checkbox, select, tabs (arrows, Home, End), dialog (Escape, initial focus, focus return), error summary links, list input add and remove | `frontend/src/components/components.test.tsx` |
 | Skip link is the first tab stop; focus moves to `<main>` after navigation; 404 page has a title and heading | `frontend/src/pages/__tests__/routing.test.tsx` |
 | jsx-a11y (strict) lint rules | `frontend/eslint.config.js` |
+| axe in a real browser on every route, light and dark themes (WCAG 2.2 A/AA tags; serious and critical fail) | `frontend/e2e/a11y.spec.ts` |
+| No horizontal page scroll at 360, 768 and 1280 px and at 200 percent zoom on every route | `frontend/e2e/a11y.spec.ts` |
+| Reduced motion stops skeletons and transitions; forced colours keeps badges, borders and diff markers visible and passes axe | `frontend/e2e/a11y.spec.ts` |
 
 axe in jsdom cannot judge layout, colour, zoom or reading order, so the manual checks below still matter.
 
@@ -68,5 +71,5 @@ Use VoiceOver with Safari on macOS or iOS, and NVDA with Firefox or Chrome on Wi
 
 ## Known gaps
 
-- Playwright end-to-end runs with axe and real viewport checks (360, 768 and 1280 px) are planned in #148 and are not in CI yet.
-- Forced-colours, reduced-motion and 200 percent zoom are only checked by hand for now (#113).
+- Playwright runs in Chromium only. Firefox and WebKit are not in CI yet.
+- Automated checks emulate forced colours and zoom; Windows High Contrast themes and screen readers still need the manual pass above.

@@ -12,11 +12,15 @@ Upgrading an install from before accounts existed: migration `0008` moves every 
 
 | Action | Viewer | Editor | Owner |
 | --- | --- | --- | --- |
-| Read watches, changes, snapshots, channels, deliveries, rules, members | yes | yes | yes |
+| Read watches, changes, snapshots and their bodies, channels, deliveries, tags, storage, import reports, rules, members, AI status, retention settings | yes | yes | yes |
+| Export the workspace | yes | yes | yes |
 | Manage your own password, sessions and API tokens | yes | yes | yes |
-| Create, change and delete watches and channels; check now; filter previews | | yes | yes |
+| Create, change and delete watches, channels and tags; baselines; check now; bulk add and import; filter and schedule previews; re-run AI analysis | | yes | yes |
 | Mark changes reviewed | | yes | yes |
 | Add members, change roles, remove members; create workspaces | | | yes |
+| Change instance retention settings; prune now; import instance settings; see the database size | | | instance admin |
+
+An **instance admin** is an owner of the `Default` workspace: the account created at first-run setup, and anyone that owner makes an owner there. Retention settings, pruning and the AI daily budget apply to the whole instance, so only an instance admin may change them; everyone can read them. The `hosts` table (per-site request pacing and the robots.txt cache) is deliberately shared too, since it is about being polite to watched sites, and holds no workspace data. The worker, pruning, digests and the AI runner work across every workspace, but a change only alerts channels in its own workspace, and channels can only be mapped to watches in the same workspace.
 
 The matrix is enforced in one place, `access::POLICY` in `backend/src/api/access.rs`, which maps every `/api/v1` route and method to a minimum role. A route without an entry is refused, and `tests/auth.rs` fails if a route has no workspace isolation test entry.
 
@@ -33,7 +37,7 @@ A workspace always keeps at least one owner: demoting or removing the last one a
 
 Failed sign-ins are counted per email address (stored hashed) and per client IP. After `LOOKOUT_LOGIN_MAX_ATTEMPTS` failures (default 10) within `LOOKOUT_LOGIN_LOCKOUT_MINUTES` (default 15), the address is locked for that long and sign-in answers `429 too_many_attempts`, whether or not the account exists. An IP is locked after five times as many failures, so one office behind NAT is not locked out by one person. A successful sign-in clears the account's counter.
 
-The client IP is the TCP peer unless `LOOKOUT_TRUST_PROXY=true`, in which case `X-Real-IP` is used. The bundled `web` container sets that header, so compose enables it. Only enable it when every request reaches the api through a proxy that overwrites the header.
+The client IP is found the same way as for rate limiting: the TCP peer, or, when the peer is in `LOOKOUT_TRUSTED_PROXIES`, the right-most `X-Forwarded-For` hop that is not itself a trusted proxy. Behind the bundled `web` container set `LOOKOUT_TRUSTED_PROXIES` (see [self-hosting](self-hosting.md)); otherwise every client shares the proxy's address and the per-IP limit applies to all of them together. The per-account limit works either way.
 
 ### Locked out, or forgot the password
 
@@ -80,7 +84,7 @@ An owner can create more workspaces from Account. A person who belongs to severa
 | `LOOKOUT_COOKIE_SECURE` | `true` when `LOOKOUT_PUBLIC_URL` is https | `Secure` flag on the session cookie |
 | `LOOKOUT_LOGIN_MAX_ATTEMPTS` | `10` | Failed sign-ins per account before lockout |
 | `LOOKOUT_LOGIN_LOCKOUT_MINUTES` | `15` | Counting window and lockout length |
-| `LOOKOUT_TRUST_PROXY` | `false` (`true` in compose) | Use `X-Real-IP` as the client IP |
+| `LOOKOUT_TRUSTED_PROXIES` | empty | Shared with rate limiting: whose `X-Forwarded-For` is believed |
 
 ## Endpoints
 

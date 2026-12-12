@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jusso-dev/lookout/blob/main/docs/export-format.schema.json",
+  "title": "Lookout export",
+  "description": "A lookout-export document, schema_version 1. Secrets (channel signing secrets, request header values and bodies) are never included.",
+  "type": "object",
+  "required": ["format", "schema_version", "exported_at", "lookout_version", "watches", "channels", "tags", "settings"],
+  "properties": {
+    "format": { "const": "lookout-export" },
+    "schema_version": { "type": "integer", "minimum": 1 },
+    "exported_at": { "type": "string", "format": "date-time" },
+    "lookout_version": { "type": "string" },
+    "watches": { "type": "array", "maxItems": 5000, "items": { "$ref": "#/$defs/watch" } },
+    "channels": { "type": "array", "items": { "$ref": "#/$defs/channel" } },
+    "tags": { "type": "array", "items": { "$ref": "#/$defs/tag" } },
+    "settings": {
+      "type": "object",
+      "properties": { "retention": { "$ref": "#/$defs/retention" } },
+      "additionalProperties": false
+    },
+    "history": { "type": "array", "items": { "$ref": "#/$defs/change" } }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "stringList": { "type": "array", "items": { "type": "string" } },
+    "watch": {
+      "type": "object",
+      "required": ["url", "name", "interval_secs"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "url": { "type": "string", "format": "uri", "maxLength": 2048 },
+        "interval_secs": { "type": "integer", "minimum": 60, "maximum": 604800 },
+        "enabled": { "type": "boolean" },
+        "include_selectors": { "$ref": "#/$defs/stringList", "maxItems": 50 },
+        "exclude_selectors": { "$ref": "#/$defs/stringList", "maxItems": 50 },
+        "ignore_selectors": { "$ref": "#/$defs/stringList", "maxItems": 50 },
+        "severity_overrides": {
+          "type": "object",
+          "additionalProperties": { "enum": ["none", "low", "medium", "high", "critical"] }
+        },
+        "script_allowlist": { "$ref": "#/$defs/stringList", "maxItems": 100 },
+        "ignore_robots": { "type": "boolean" },
+        "alert_min_severity": { "enum": ["none", "low", "medium", "high", "critical"] },
+        "ai_enabled": { "type": "boolean" },
+        "extract_mode": { "enum": ["html", "text", "json"] },
+        "json_path": { "type": "string", "maxLength": 500 },
+        "ignore_text": { "$ref": "#/$defs/stringList", "maxItems": 20 },
+        "ignore_regex": { "$ref": "#/$defs/stringList", "maxItems": 20 },
+        "ignore_whitespace": { "type": "boolean" },
+        "ignore_case": { "type": "boolean" },
+        "trigger_rules": {
+          "type": "object",
+          "properties": {
+            "appears": { "$ref": "#/$defs/stringList" },
+            "disappears": { "$ref": "#/$defs/stringList" },
+            "regex": { "$ref": "#/$defs/stringList" },
+            "min_change_percent": { "type": "number", "minimum": 0, "maximum": 100 }
+          },
+          "additionalProperties": false
+        },
+        "request": {
+          "description": "Non-secret request options. header_names lists headers whose values must be re-entered after import; body_set says a body must be re-entered.",
+          "type": "object",
+          "properties": {
+            "method": { "enum": ["GET", "HEAD", "POST"] },
+            "user_agent": { "type": ["string", "null"], "maxLength": 300 },
+            "timeout_secs": { "type": ["integer", "null"], "minimum": 1, "maximum": 120 },
+            "header_names": { "$ref": "#/$defs/stringList" },
+            "body_set": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
+        "schedule": {
+          "type": "object",
+          "properties": {
+            "kind": { "enum": ["interval", "cron"] },
+            "cron": { "type": "string", "maxLength": 200 },
+            "timezone": { "type": "string" },
+            "active_hours": {
+              "type": "object",
+              "required": ["start", "end"],
+              "properties": {
+                "start": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" },
+                "end": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" },
+                "days": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 7 } }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "retention_days": { "type": "integer", "minimum": 0 },
+        "retention_snapshots": { "type": "integer", "minimum": 0 },
+        "tags": { "$ref": "#/$defs/stringList", "description": "Tag names." },
+        "channels": { "$ref": "#/$defs/stringList", "description": "Alert channel names." }
+      },
+      "additionalProperties": true
+    },
+    "channel": {
+      "type": "object",
+      "required": ["name", "kind", "config", "min_severity", "enabled"],
+      "properties": {
+        "name": { "type": "string" },
+        "kind": { "enum": ["webhook", "slack", "email"] },
+        "config": { "type": "object" },
+        "min_severity": { "enum": ["none", "low", "medium", "high", "critical"] },
+        "enabled": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "tag": {
+      "type": "object",
+      "required": ["name", "colour"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "colour": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
+      },
+      "additionalProperties": false
+    },
+    "retention": {
+      "type": "object",
+      "properties": {
+        "days": { "type": ["integer", "null"], "minimum": 0 },
+        "snapshots": { "type": ["integer", "null"], "minimum": 0 },
+        "errors_days": { "type": ["integer", "null"], "minimum": 0 },
+        "deliveries_days": { "type": ["integer", "null"], "minimum": 0 },
+        "audit_days": { "type": ["integer", "null"], "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "change": {
+      "type": "object",
+      "required": ["watch_url", "detected_at", "severity", "diff"],
+      "properties": {
+        "watch_url": { "type": "string" },
+        "watch_name": { "type": "string" },
+        "detected_at": { "type": "string", "format": "date-time" },
+        "severity": { "enum": ["none", "low", "medium", "high", "critical"] },
+        "signals": { "type": "array" },
+        "added_lines": { "type": "integer" },
+        "removed_lines": { "type": "integer" },
+        "reviewed_at": { "type": ["string", "null"], "format": "date-time" },
+        "diff": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

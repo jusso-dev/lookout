@@ -9,10 +9,13 @@ use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 
-use super::{Alerting, ChangeEvent, NotifyError, SCHEMA_VERSION, change_url, diff_excerpt};
+use super::{
+    Alerting, ChangeEvent, DigestItem, NotifyError, SCHEMA_VERSION, change_url, diff_excerpt,
+};
 use crate::config::AlertConfig;
 use crate::db::channels::Target;
 use crate::db::deliveries::{self, Claimed, Outcome};
+use crate::metrics::METRICS;
 use crate::signals::Severity;
 
 /// Wait before retry number `n` (1-based), before jitter.
@@ -79,6 +82,8 @@ impl Dispatcher {
         tokio::pin!(shutdown);
         tracing::info!(
             tick_secs = self.config.tick.as_secs(),
+            throttle_secs = self.config.throttle.as_secs(),
+            email = self.alerting.mailer.is_some(),
             "alert dispatcher started"
         );
         loop {
@@ -96,13 +101,20 @@ impl Dispatcher {
 
     /// Claim and send one batch. Returns how many deliveries were attempted.
     pub async fn run_once(&self) -> sqlx::Result<usize> {
-        let claimed =
-            deliveries::claim_due(&self.pool, i64::from(BATCH), self.lease().as_secs() as i64)
-                .await?;
+        let claimed = deliveries::claim_due(
+            &self.pool,
+            i64::from(BATCH),
+            self.lease().as_secs() as i64,
+            self.config.throttle.as_secs() as i64,
+        )
+        .await?;
         let n = claimed.len();
         for delivery in claimed {
             self.deliver(delivery).await?;
         }
+        METRICS
+            .outbox_depth
+            .set(deliveries::depth(&self.pool).await?);
         Ok(n)
     }
 
@@ -116,7 +128,8 @@ impl Dispatcher {
                 config: d.channel_config.clone(),
                 secret_ciphertext: d.secret_ciphertext.clone(),
             };
-            self.alerting.send(&target, &self.event(&d)).await
+            let event = self.event(&d).await?;
+            self.alerting.send(&target, &event).await
         } else {
             Err(NotifyError::permanent("channel was disabled"))
         };
@@ -134,6 +147,16 @@ impl Dispatcher {
             Outcome::Retry { status, .. } => (*status, "retry"),
             Outcome::Dead { status, .. } => (*status, "dead"),
         };
+        METRICS
+            .alerts
+            .get_or_create(&[("result", outcome_name)])
+            .inc();
+        if outcome_name == "sent" {
+            METRICS
+                .alerts_by_kind
+                .get_or_create(&[("kind", kind_label(&d.channel_kind))])
+                .inc();
+        }
         let error = result.err().map(|e| e.message);
         tracing::info!(
             delivery_id = %d.id,
@@ -150,8 +173,19 @@ impl Dispatcher {
         Ok(())
     }
 
-    fn event(&self, d: &Claimed) -> ChangeEvent {
-        ChangeEvent {
+    async fn event(&self, d: &Claimed) -> sqlx::Result<ChangeEvent> {
+        let public = &self.alerting.public_url;
+        let digest = deliveries::digest_items(&self.pool, d.id)
+            .await?
+            .into_iter()
+            .map(|(change_id, detected_at, severity)| DigestItem {
+                change_id,
+                detected_at,
+                severity: Severity::parse(&severity).unwrap_or_default(),
+                change_url: change_url(public, change_id),
+            })
+            .collect();
+        Ok(ChangeEvent {
             schema: SCHEMA_VERSION,
             delivery_id: d.id,
             test: false,
@@ -165,8 +199,19 @@ impl Dispatcher {
             signals: d.signals.0.clone(),
             ai_summary: d.ai_summary.clone(),
             ai_verdict: d.ai_verdict.clone(),
-            change_url: change_url(&self.alerting.public_url, d.change_id),
-        }
+            change_url: change_url(public, d.change_id),
+            digest,
+        })
+    }
+}
+
+/// Metric label for a channel kind (a fixed set, never free text).
+fn kind_label(kind: &str) -> &'static str {
+    match kind {
+        "webhook" => "webhook",
+        "slack" => "slack",
+        "email" => "email",
+        _ => "other",
     }
 }
 

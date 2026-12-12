@@ -1,8 +1,9 @@
 //! The one constructor for outbound HTTP clients.
 //!
-//! Every outbound request (page fetches, health checks, and later webhooks
-//! and AI calls) must use [`GuardedClient`], so the SSRF guard applies in one
-//! place: before the request, on each redirect, and on every resolved address.
+//! Every outbound request (page fetches, health checks, webhooks and AI
+//! provider calls) must use [`GuardedClient`], so the SSRF guard applies in
+//! one place: before the request, on each redirect, and on every resolved
+//! address.
 
 use std::error::Error as StdError;
 use std::fmt;
@@ -28,6 +29,11 @@ pub struct ClientOptions {
     pub user_agent: String,
 }
 
+/// A redirect to another origin when the request carries credentials.
+#[derive(Debug, thiserror::Error)]
+#[error("redirect to another site refused: the request has custom headers or a body")]
+pub struct CrossOriginRedirect;
+
 #[derive(Debug, thiserror::Error)]
 #[error("too many redirects (limit {0})")]
 pub struct TooManyRedirects(pub usize);
@@ -46,13 +52,29 @@ impl fmt::Debug for GuardedClient {
 
 impl GuardedClient {
     pub fn new(options: &ClientOptions, policy: SsrfPolicy) -> reqwest::Result<Self> {
-        Self::with_lookup(options, policy, system_lookup())
+        Self::build(options, policy, system_lookup(), false)
+    }
+
+    /// A client that only follows redirects within the original origin, for
+    /// requests with custom headers or a body: reqwest strips only the
+    /// standard credential headers on a cross-origin redirect.
+    pub fn same_origin(options: &ClientOptions, policy: SsrfPolicy) -> reqwest::Result<Self> {
+        Self::build(options, policy, system_lookup(), true)
     }
 
     pub fn with_lookup(
         options: &ClientOptions,
         policy: SsrfPolicy,
         lookup: Lookup,
+    ) -> reqwest::Result<Self> {
+        Self::build(options, policy, lookup, false)
+    }
+
+    fn build(
+        options: &ClientOptions,
+        policy: SsrfPolicy,
+        lookup: Lookup,
+        same_origin: bool,
     ) -> reqwest::Result<Self> {
         let policy = Arc::new(policy);
         let inner = reqwest::Client::builder()
@@ -62,7 +84,11 @@ impl GuardedClient {
                 policy: policy.clone(),
                 lookup,
             })
-            .redirect(redirect_policy(policy.clone(), options.max_redirects))
+            .redirect(redirect_policy(
+                policy.clone(),
+                options.max_redirects,
+                same_origin,
+            ))
             .referer(false)
             .timeout(options.timeout)
             .connect_timeout(options.timeout.min(Duration::from_secs(10)))
@@ -87,6 +113,10 @@ pub fn find_blocked<'a>(err: &'a (dyn StdError + 'static)) -> Option<&'a Blocked
     find_in_chain(err)
 }
 
+pub fn find_cross_origin<'a>(err: &'a (dyn StdError + 'static)) -> Option<&'a CrossOriginRedirect> {
+    find_in_chain(err)
+}
+
 pub fn find_too_many_redirects<'a>(
     err: &'a (dyn StdError + 'static),
 ) -> Option<&'a TooManyRedirects> {
@@ -104,10 +134,18 @@ fn find_in_chain<'a, T: StdError + 'static>(err: &'a (dyn StdError + 'static)) -
     None
 }
 
-fn redirect_policy(policy: Arc<SsrfPolicy>, max: usize) -> redirect::Policy {
+fn redirect_policy(policy: Arc<SsrfPolicy>, max: usize, same_origin: bool) -> redirect::Policy {
     redirect::Policy::custom(move |attempt| {
         if attempt.previous().len() > max {
             return attempt.error(TooManyRedirects(max));
+        }
+        if same_origin
+            && attempt
+                .previous()
+                .first()
+                .is_some_and(|first| first.origin() != attempt.url().origin())
+        {
+            return attempt.error(CrossOriginRedirect);
         }
         match policy.check_url(attempt.url()) {
             Ok(()) => attempt.follow(),

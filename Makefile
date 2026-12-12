@@ -9,9 +9,13 @@ COMPOSE ?= docker compose
 WEB_PORT ?= $(or $(LOOKOUT_WEB_PORT),8080)
 SMOKE_URL ?= http://localhost:$(WEB_PORT)
 
-.PHONY: help env up down logs ps build pull smoke clean \
-        test test-backend test-frontend lint lint-backend lint-frontend \
-        lint-ci lint-shell audit
+.PHONY: help env up down logs ps build pull smoke clean dev \
+        test test-backend test-frontend test-env test-env-down e2e \
+        lint lint-backend lint-frontend lint-ci lint-shell lint-docker audit \
+        config-reference changelog check-hardening
+
+TEST_COMPOSE ?= $(COMPOSE) -f docker-compose.yml -f docker-compose.test.yml
+DEV_COMPOSE ?= $(COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml --profile dev
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -52,7 +56,13 @@ clean: ## Stop the stack and DELETE the database volume
 	@read -r -p "This deletes all Lookout data in the pgdata volume. Type 'yes' to continue: " ans; \
 	if [ "$$ans" = yes ]; then $(COMPOSE) down -v --remove-orphans; else echo "aborted"; fi
 
+check-hardening: ## Check running api, worker and web are non-root, read-only and capability-free
+	scripts/check-hardening.sh api worker web
+
 # --- development -----------------------------------------------------------------
+
+dev: ## Stack with Vite hot reload (:5173), api on 127.0.0.1:8081, backend rebuild on change
+	$(DEV_COMPOSE) up --build --watch
 
 test: test-backend test-frontend ## Run all unit and integration tests
 
@@ -62,7 +72,17 @@ test-backend: ## cargo test (integration tests need DATABASE_URL)
 test-frontend: ## Vitest suite
 	cd frontend && pnpm test
 
-lint: lint-backend lint-frontend lint-ci lint-shell ## Run every linter
+test-env: ## Start the stack plus the test services (webhook-echo, Mailpit, db on :55432)
+	$(TEST_COMPOSE) up -d --build --wait
+
+test-env-down: ## Stop the test stack and DELETE its volumes
+	$(TEST_COMPOSE) down --volumes --remove-orphans
+
+e2e: ## Smoke and alerting end-to-end checks against a fresh `make test-env`
+	SMOKE_TOKEN_FILE=.e2e-token scripts/smoke.sh $(SMOKE_URL)
+	LOOKOUT_TOKEN=$$(cat .e2e-token) scripts/e2e-alerting.sh $(SMOKE_URL)
+
+lint: lint-backend lint-frontend lint-ci lint-shell lint-docker ## Run every linter
 
 lint-backend: ## rustfmt and clippy
 	cd backend && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
@@ -73,6 +93,9 @@ lint-frontend: ## eslint, prettier and tsc
 lint-ci: ## actionlint on GitHub workflows
 	actionlint
 
+lint-docker: ## hadolint on both Dockerfiles
+	hadolint backend/Dockerfile frontend/Dockerfile
+
 lint-shell: ## shellcheck on scripts
 	shellcheck scripts/*.sh
 	shellcheck -s sh frontend/nginx/*.sh
@@ -80,3 +103,12 @@ lint-shell: ## shellcheck on scripts
 audit: ## cargo-deny and pnpm audit
 	cd backend && cargo deny --locked check
 	cd frontend && pnpm audit --prod
+
+# --- docs and releases -----------------------------------------------------------
+
+config-reference: ## Regenerate docs/configuration.md from backend/src/config_reference.rs
+	cd backend && LOOKOUT_UPDATE_CONFIG_REFERENCE=1 cargo test --locked --test config_reference
+
+changelog: ## Prepare a release: make changelog VERSION=0.2.0 (see docs/releasing.md)
+	@test -n "$(VERSION)" || { echo "usage: make changelog VERSION=x.y.z"; exit 1; }
+	scripts/release-prep.sh $(VERSION)

@@ -91,3 +91,24 @@ CREATE INDEX alert_channels_workspace_created_idx
 ALTER TABLE changes
     ADD CONSTRAINT changes_reviewed_by_fkey
     FOREIGN KEY (reviewed_by) REFERENCES users (id) ON DELETE SET NULL;
+
+-- Tags and import reports belong to a workspace too; tag names are unique
+-- per workspace rather than per instance.
+ALTER TABLE tags ADD COLUMN workspace_id uuid REFERENCES workspaces (id) ON DELETE CASCADE;
+UPDATE tags SET workspace_id = '00000000-0000-0000-0000-000000000001';
+ALTER TABLE tags ALTER COLUMN workspace_id SET NOT NULL;
+DROP INDEX tags_name_idx;
+CREATE UNIQUE INDEX tags_workspace_name_idx ON tags (workspace_id, lower(name));
+
+ALTER TABLE import_jobs ADD COLUMN workspace_id uuid REFERENCES workspaces (id) ON DELETE CASCADE;
+UPDATE import_jobs SET workspace_id = '00000000-0000-0000-0000-000000000001';
+ALTER TABLE import_jobs ALTER COLUMN workspace_id SET NOT NULL;
+CREATE INDEX import_jobs_workspace_created_idx ON import_jobs (workspace_id, created_at DESC, id DESC);
+
+-- Audit entries name the workspace and the acting user when there is one;
+-- instance-wide actions such as scheduled pruning have neither.
+ALTER TABLE audit_entries
+    ADD COLUMN workspace_id uuid NULL REFERENCES workspaces (id) ON DELETE SET NULL,
+    ADD COLUMN actor_id     uuid NULL REFERENCES users (id) ON DELETE SET NULL;
+UPDATE audit_entries SET workspace_id = '00000000-0000-0000-0000-000000000001'
+    WHERE target_type <> 'instance';

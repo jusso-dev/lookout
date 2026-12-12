@@ -3,6 +3,7 @@
 
 pub mod db;
 pub mod fixture;
+pub mod smtp;
 
 use lookout::alert::Alerting;
 use lookout::auth::{AuthConfig, AuthMode};
@@ -28,6 +29,8 @@ pub fn alert_config() -> AlertConfig {
         tick: std::time::Duration::from_millis(100),
         max_attempts: 3,
         timeout: std::time::Duration::from_millis(500),
+        throttle: std::time::Duration::ZERO,
+        smtp: None,
     }
 }
 
