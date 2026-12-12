@@ -250,7 +250,7 @@ mod tests {
         assert!(verify_password(&password, Some(&hash)).await);
         assert!(!verify_password(&wrong, Some(&hash)).await);
         assert!(!verify_password(&password, None).await);
-        assert!(!verify_password("x", Some("not a phc string")).await);
+        assert!(!verify_password(&password, Some("not a phc string")).await);
         // A new salt every time.
         assert_ne!(hash, hash_password(&password).await);
     }
