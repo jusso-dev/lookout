@@ -221,6 +221,10 @@ fn map_watch(
     let ignore: Vec<String> = list("ignore_text")
         .iter()
         .map(|line| match as_regex(line) {
+            // In verbose (`x`) mode a trailing `#` comment would swallow the
+            // closing group, so end it with a newline, which verbose mode
+            // ignores as whitespace.
+            Some(re) if is_verbose(line) => format!(".*(?:{re}\n).*"),
             Some(re) => format!(".*(?:{re}).*"),
             None => format!("(?i).*{}.*", regex::escape(line)),
         })
@@ -372,6 +376,12 @@ fn as_regex(line: &str) -> Option<String> {
     } else {
         format!("(?{flags}){pattern}")
     })
+}
+
+/// Whether a `/pattern/flags` line sets the verbose flag.
+fn is_verbose(line: &str) -> bool {
+    line.rsplit_once('/')
+        .is_some_and(|(_, flags)| flags.contains('x'))
 }
 
 /// `{weeks, days, hours, minutes, seconds}` to seconds.
@@ -605,6 +615,17 @@ mod tests {
         assert_eq!(as_regex("/x/i").as_deref(), Some("(?i)x"));
         assert_eq!(as_regex("plain"), None);
         assert_eq!(as_regex("/path/to/page"), None);
+        // A verbose pattern with a trailing comment still compiles once
+        // wrapped, and grouping keeps alternatives inside the wildcards.
+        let p = json!({"watching": {"w": {"url": "https://e.example/",
+            "ignore_text": ["/foo #comment/x", "/foo|bar/"]}}});
+        let parsed = parse(&p).unwrap();
+        let ignore = parsed.watches[0].fields["ignore_regex"].as_array().unwrap();
+        for re in ignore {
+            crate::pattern::compile(re.as_str().unwrap()).unwrap();
+        }
+        let alt = crate::pattern::compile(ignore[1].as_str().unwrap()).unwrap();
+        assert_eq!(alt.replace_all("foo baz", ""), "");
         let mixed = json!({"enabled": true,
             "monday": {"enabled": true, "start_time": "09:00", "duration": {"hours": 8}},
             "tuesday": {"enabled": true, "start_time": "10:00", "duration": {"hours": 8}}});

@@ -123,17 +123,28 @@ impl Schedule {
     }
 
     /// The spec with the time zone filled in, as stored.
+    /// Active hours are stored as zero-padded `HH:MM` (`9:00` becomes
+    /// `09:00`), so exports match the documented format.
     pub fn normalise(spec: &ScheduleSpec, default_tz: &TimeZone) -> Result<ScheduleSpec, String> {
-        Self::compile(spec, default_tz)?;
+        let compiled = Self::compile(spec, default_tz)?;
         if spec.is_default() {
             return Ok(ScheduleSpec::default());
         }
+        let active_hours = match (&spec.active_hours, &compiled.active) {
+            (Some(given), Some(active)) => Some(ActiveHoursSpec {
+                start: active.start.strftime("%H:%M").to_string(),
+                end: active.end.strftime("%H:%M").to_string(),
+                days: given.days.clone(),
+            }),
+            _ => None,
+        };
         Ok(ScheduleSpec {
             timezone: Some(
                 spec.timezone
                     .clone()
                     .unwrap_or_else(|| default_tz.iana_name().unwrap_or("UTC").to_owned()),
             ),
+            active_hours,
             ..spec.clone()
         })
     }
@@ -258,9 +269,11 @@ impl ActiveHours {
                     resolve(tz, day, self.start)?,
                     resolve(tz, end_day, self.end)?,
                 );
-                // A window that a daylight saving gap swallows resolves to a
-                // start at or after its end; it never opens that day.
-                if start >= end {
+                // A window that a daylight saving gap swallows never opens
+                // that day: either both ends fall in the same gap (they
+                // shift to the same side of it, still ordered), or the
+                // shifted start lands at or after the end.
+                if start >= end || in_same_gap(tz, day, self.start, end_day, self.end) {
                     day = day.tomorrow().ok()?;
                     continue;
                 }
@@ -274,6 +287,20 @@ impl ActiveHours {
             day = day.tomorrow().ok()?;
         }
         best
+    }
+}
+
+/// Whether both local times are skipped by one daylight saving gap.
+fn in_same_gap(tz: &TimeZone, day: Date, start: Time, end_day: Date, end: Time) -> bool {
+    use jiff::tz::AmbiguousOffset;
+    let gap = |d: Date, t: Time| match tz.to_ambiguous_timestamp(d.to_datetime(t)).offset() {
+        AmbiguousOffset::Gap { before, after } => Some((before, after)),
+        _ => None,
+    };
+    match (gap(day, start), gap(end_day, end)) {
+        // Same gap: same day, same offsets on either side.
+        (Some(a), Some(b)) => day == end_day && a == b,
+        _ => false,
     }
 }
 
@@ -398,6 +425,26 @@ mod tests {
     }
 
     #[test]
+    fn window_wholly_inside_a_dst_gap_is_skipped() {
+        // 02:10-02:50 does not exist in New York on 2026-03-08; jiff would
+        // shift both ends to 03:10-03:50, outside the window. The next real
+        // opening is 9 March 02:10 EDT (06:10Z).
+        let s = compile(serde_json::json!({
+            "timezone": "America/New_York",
+            "active_hours": {"start": "02:10", "end": "02:50"}
+        }));
+        assert_eq!(
+            s.first_run(utc("2026-03-08T06:00:00Z"), HOUR),
+            utc("2026-03-09T06:10:00Z")
+        );
+        // An ordinary day is unaffected.
+        assert_eq!(
+            s.first_run(utc("2026-03-10T06:20:00Z"), HOUR),
+            utc("2026-03-10T06:20:00Z")
+        );
+    }
+
+    #[test]
     fn overnight_window() {
         let s = compile(serde_json::json!({
             "active_hours": {"start": "22:00", "end": "06:00"}
@@ -491,5 +538,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.timezone.as_deref(), Some("Europe/London"));
+        // Unpadded times are accepted and stored zero-padded.
+        let s = Schedule::normalise(
+            &spec(serde_json::json!({"active_hours": {"start": "9:00", "end": "17:5"}})),
+            &tz,
+        )
+        .unwrap();
+        let hours = s.active_hours.unwrap();
+        assert_eq!(
+            (hours.start.as_str(), hours.end.as_str()),
+            ("09:00", "17:05")
+        );
     }
 }

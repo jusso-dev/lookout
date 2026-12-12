@@ -202,15 +202,28 @@ const EXPIRED: &str = "\
           AND ((p.keep > 0 AND r.rn > p.keep) \
                OR (p.days > 0 AND r.fetched_at < now() - make_interval(days => p.days))))";
 
-/// Reviewed changes into an expired snapshot, unless an alert delivery
-/// still has to be kept: one not yet finished, or one younger than the
-/// delivery window (`$4` days, 0 keeps them forever).
+/// A delivery's effective status: a `digested` one is finished when the
+/// digest it was folded into is (its head's status), and unfinished while
+/// that head is pending or retrying. One whose head is gone counts as done.
+pub const DELIVERY_STATE: &str = "\
+    CASE WHEN d.status = 'digested' \
+         THEN COALESCE((SELECT h.status FROM alert_deliveries h WHERE h.id = d.digest_id), 'sent') \
+         ELSE d.status END";
+
+/// Reviewed changes into an expired snapshot, or into a failed check older
+/// than the error window (`$5` days), unless an alert delivery still has to
+/// be kept: one not yet finished, or one younger than the delivery window
+/// (`$4` days, 0 keeps them forever).
 const PRUNABLE_CHANGES: &str = "\
     prunable_changes AS ( \
         SELECT c.id FROM changes c \
-        WHERE c.reviewed_at IS NOT NULL AND c.to_snapshot_id IN (SELECT id FROM expired) \
+        WHERE c.reviewed_at IS NOT NULL \
+          AND (c.to_snapshot_id IN (SELECT id FROM expired) \
+               OR ($5 > 0 AND c.to_snapshot_id IN (SELECT s.id FROM snapshots s \
+                   WHERE s.error IS NOT NULL \
+                     AND s.fetched_at < now() - make_interval(days => $5)))) \
           AND NOT EXISTS (SELECT 1 FROM alert_deliveries d WHERE d.change_id = c.id \
-              AND (d.status NOT IN ('sent', 'dead') OR $4 = 0 \
+              AND ((DELIVERY_STATE) NOT IN ('sent', 'dead') OR $4 = 0 \
                    OR d.created_at >= now() - make_interval(days => $4))))";
 
 /// Expired snapshots no change still needs. In a dry run, changes that
@@ -242,7 +255,11 @@ pub async fn prune(
         ..Report::default()
     };
 
-    let ctes = format!("WITH {EXPIRED}, {PRUNABLE_CHANGES}, {PRUNABLE_SNAPSHOTS}");
+    let ctes = format!(
+        "WITH {EXPIRED}, {}, {PRUNABLE_SNAPSHOTS}",
+        PRUNABLE_CHANGES.replace("DELIVERY_STATE", DELIVERY_STATE)
+    );
+    let errors_days = policy.errors_days as i32;
     if dry_run {
         let (changes, snapshots, cascaded, bytes): (i64, i64, i64, i64) =
             sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -260,6 +277,7 @@ pub async fn prune(
             .bind(keep)
             .bind(true)
             .bind(deliveries_days)
+            .bind(errors_days)
             .fetch_one(pool)
             .await?;
         report.changes = changes;
@@ -281,7 +299,7 @@ pub async fn prune(
                      (SELECT n FROM cascaded) FROM d"
                 )
             },
-            (days, keep, deliveries_days),
+            (days, keep, deliveries_days, errors_days),
         )
         .await?;
         report.changes = n.0;
@@ -297,7 +315,7 @@ pub async fn prune(
                  SELECT count(*), COALESCE(sum(size_bytes), 0)::bigint FROM d"
                 )
             },
-            (days, keep, deliveries_days),
+            (days, keep, deliveries_days, errors_days),
         )
         .await?;
         report.snapshots = n.0;
@@ -305,32 +323,71 @@ pub async fn prune(
     }
 
     // Failed fetches are never a baseline. A status change (2xx to an error)
-    // points at its error snapshot; that snapshot is kept while the change is.
-    let (n, b) = by_age(
-        pool,
-        dry_run,
-        batch,
-        policy.errors_days,
-        "snapshots",
-        "error IS NOT NULL AND NOT EXISTS (SELECT 1 FROM changes c \
-             WHERE c.to_snapshot_id = snapshots.id OR c.from_snapshot_id = snapshots.id) \
-         AND fetched_at",
-        "size_bytes",
-    )
-    .await?;
+    // points at its error snapshot; that snapshot is kept while the change
+    // is. A real run has already removed prunable changes above; a dry run
+    // treats them as gone, so both count the same snapshots.
+    let unreferenced = "s.error IS NOT NULL AND NOT EXISTS (SELECT 1 FROM changes c \
+         WHERE (c.to_snapshot_id = s.id OR c.from_snapshot_id = s.id) \
+           AND c.id NOT IN (SELECT id FROM prunable_changes))";
+    let (n, b) = if dry_run && policy.errors_days > 0 {
+        sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
+            "{ctes} SELECT count(*), COALESCE(sum(s.size_bytes), 0)::bigint FROM snapshots s \
+             WHERE {unreferenced} AND s.fetched_at < now() - make_interval(days => $5)"
+        )))
+        .bind(days)
+        .bind(keep)
+        .bind(true)
+        .bind(deliveries_days)
+        .bind(errors_days)
+        .fetch_one(pool)
+        .await?
+    } else {
+        by_age(
+            pool,
+            dry_run,
+            batch,
+            policy.errors_days,
+            "snapshots s",
+            "s.error IS NOT NULL AND NOT EXISTS (SELECT 1 FROM changes c \
+                 WHERE c.to_snapshot_id = s.id OR c.from_snapshot_id = s.id) \
+             AND s.fetched_at",
+            "size_bytes",
+        )
+        .await?
+    };
     report.error_snapshots = n;
     report.bytes += b;
-    report.deliveries += by_age(
-        pool,
-        dry_run,
-        batch,
-        policy.deliveries_days,
-        "alert_deliveries",
-        "status IN ('sent', 'dead') AND created_at",
-        "0",
-    )
-    .await?
-    .0;
+    // Finished deliveries past their window, a `digested` one once its
+    // digest head is finished.
+    let finished = format!("({DELIVERY_STATE}) IN ('sent', 'dead') AND d.created_at");
+    report.deliveries += if dry_run && policy.deliveries_days > 0 {
+        // Those the change pass above already counted go with their change;
+        // count each delivery once.
+        sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "{ctes} SELECT count(*) FROM alert_deliveries d \
+             WHERE {finished} < now() - make_interval(days => $4) \
+               AND d.change_id NOT IN (SELECT id FROM prunable_changes)"
+        )))
+        .bind(days)
+        .bind(keep)
+        .bind(true)
+        .bind(deliveries_days)
+        .bind(errors_days)
+        .fetch_one(pool)
+        .await?
+    } else {
+        by_age(
+            pool,
+            dry_run,
+            batch,
+            policy.deliveries_days,
+            "alert_deliveries d",
+            &finished,
+            "0",
+        )
+        .await?
+        .0
+    };
     report.audit_entries = by_age(
         pool,
         dry_run,
@@ -385,7 +442,7 @@ async fn drain(
     pool: &PgPool,
     batch: i64,
     sql: impl Fn(i64) -> String,
-    (days, keep, deliveries_days): (i32, i32, i32),
+    (days, keep, deliveries_days, errors_days): (i32, i32, i32, i32),
 ) -> sqlx::Result<((i64, i64), i64)> {
     let (mut rows, mut extra, mut bytes) = (0, 0, 0);
     loop {
@@ -394,6 +451,7 @@ async fn drain(
             .bind(keep)
             .bind(false)
             .bind(deliveries_days)
+            .bind(errors_days)
             .fetch_one(pool)
             .await?;
         let n: i64 = row.try_get(0)?;
@@ -431,13 +489,15 @@ async fn by_age(
         .fetch_one(pool)
         .await;
     }
+    // `table` may carry an alias (`alert_deliveries d`) for the predicate.
+    let name = table.split_whitespace().next().unwrap_or(table);
     let (mut rows, mut bytes) = (0, 0);
     loop {
         let (n, b): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "WITH d AS (DELETE FROM {table} WHERE id IN \
+            "WITH gone AS (DELETE FROM {name} WHERE id IN \
                 (SELECT id FROM {table} WHERE {condition} LIMIT {batch} FOR UPDATE SKIP LOCKED) \
                 RETURNING {size} AS size) \
-             SELECT count(*), COALESCE(sum(size), 0)::bigint FROM d"
+             SELECT count(*), COALESCE(sum(size), 0)::bigint FROM gone"
         )))
         .bind(days as i32)
         .fetch_one(pool)

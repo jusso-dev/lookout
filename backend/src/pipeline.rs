@@ -63,12 +63,86 @@ pub enum PipelineError {
     Regex(String),
 }
 
+/// Most selectors one bracket segment may list (`[0,1,2]`).
+pub const MAX_JSON_PATH_UNION: usize = 8;
+/// Most segments that can select more than one value (unions, `*`, slices,
+/// filters, `..`).
+pub const MAX_JSON_PATH_FANOUT: usize = 3;
+
 /// Check a JSONPath expression.
+///
+/// serde_json_path evaluates a whole segment before the next and keeps
+/// duplicate selections, so `$.a[0,0,0,0][0,0,0,0]...` multiplies the
+/// intermediate result at every segment before any cap on the final list
+/// can run, and the library offers no way to stop it part way. The shape
+/// is bounded here instead: at most a few multi-valued segments, each with
+/// a short union. With the fetch body capped, the intermediate results stay
+/// bounded too.
 pub fn parse_json_path(path: &str) -> Result<JsonPath, String> {
     if path.chars().count() > MAX_JSON_PATH_LEN {
         return Err(format!("must be at most {MAX_JSON_PATH_LEN} characters"));
     }
-    JsonPath::parse(path).map_err(|e| format!("is not a valid JSONPath expression: {e}"))
+    let parsed =
+        JsonPath::parse(path).map_err(|e| format!("is not a valid JSONPath expression: {e}"))?;
+    let (fanout, widest) = json_path_shape(&parsed.to_string());
+    if widest > MAX_JSON_PATH_UNION {
+        return Err(format!(
+            "lists more than {MAX_JSON_PATH_UNION} selectors in one bracket"
+        ));
+    }
+    if fanout > MAX_JSON_PATH_FANOUT {
+        return Err(format!(
+            "has more than {MAX_JSON_PATH_FANOUT} segments that select several values \
+             (unions, wildcards, slices, filters or ..)"
+        ));
+    }
+    Ok(parsed)
+}
+
+/// Count multi-valued segments and the widest union in a normalised path
+/// (the parser's own rendering, so quoting is canonical).
+fn json_path_shape(path: &str) -> (usize, usize) {
+    let (mut fanout, mut widest) = (0, 0);
+    let (mut depth, mut quote, mut items) = (0usize, None, 1usize);
+    let mut chars = path.chars().peekable();
+    let mut prev = ' ';
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), '\\') if q == '\'' || q == '"' => {
+                chars.next();
+            }
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '[') => {
+                depth += 1;
+                if depth == 1 {
+                    items = 1;
+                    if chars.peek().is_some_and(|n| matches!(n, '*' | '?')) {
+                        fanout += 1;
+                    }
+                }
+            }
+            (None, ',') if depth == 1 => items += 1,
+            (None, ':') if depth == 1 => {
+                fanout += 1;
+            }
+            (None, ']') => {
+                if depth == 1 {
+                    widest = widest.max(items);
+                    if items > 1 {
+                        fanout += 1;
+                    }
+                }
+                depth = depth.saturating_sub(1);
+            }
+            (None, '.') if depth == 0 && prev == '.' => fanout += 1,
+            (None, '*') if depth == 0 => fanout += 1,
+            _ => {}
+        }
+        prev = c;
+    }
+    (fanout, widest)
 }
 
 /// Run the pipeline on a page body.
@@ -174,13 +248,13 @@ fn remove_matches(
         if i > 0 {
             out.push('\n');
         }
+        if std::time::Instant::now() > deadline {
+            return Err(over_budget());
+        }
         let mut last = 0;
         for m in re.find_iter(line) {
             if std::time::Instant::now() > deadline {
-                return Err(PipelineError::Regex(format!(
-                    "took longer than {} ms on this page; simplify the pattern",
-                    REGEX_BUDGET.as_millis()
-                )));
+                return Err(over_budget());
             }
             out.push_str(&line[last..m.start()]);
             last = m.end();
@@ -190,13 +264,22 @@ fn remove_matches(
     Ok(out)
 }
 
+fn over_budget() -> PipelineError {
+    PipelineError::Regex(format!(
+        "took longer than {} ms on this page; simplify the pattern",
+        REGEX_BUDGET.as_millis()
+    ))
+}
+
 fn ignore(mut text: String, options: &Options<'_>) -> Result<String, PipelineError> {
     let deadline = std::time::Instant::now() + REGEX_BUDGET;
     for needle in options.ignore_text {
         text = if options.ignore_case {
+            // An exact string may span lines, so search the whole text. A
+            // literal search is linear and cannot rescan.
             let re = Regex::new(&format!("(?i){}", regex::escape(needle)))
                 .map_err(|e| PipelineError::Regex(e.to_string()))?;
-            remove_matches(&text, &re, deadline)?
+            re.replace_all(&text, "").into_owned()
         } else {
             text.replace(needle.as_str(), "")
         };
@@ -204,6 +287,9 @@ fn ignore(mut text: String, options: &Options<'_>) -> Result<String, PipelineErr
     for p in options.ignore_regex {
         let re = pattern::compile(p).map_err(PipelineError::Regex)?;
         text = remove_matches(&text, &re, deadline)?;
+        if std::time::Instant::now() > deadline {
+            return Err(over_budget());
+        }
     }
     if options.ignore_whitespace {
         text = text
@@ -401,8 +487,10 @@ mod tests {
 
     #[test]
     fn json_path_selections_are_bounded() {
-        let big = format!(r#"{{"a":["{}"]}}"#, "x".repeat(200_000));
-        let path = format!("$.a[{}]", vec!["0"; 60].join(","));
+        // An allowed shape that still selects one big value many times is
+        // stopped by the byte cap before anything is cloned.
+        let big = format!(r#"{{"a":[[["{}"]]]}}"#, "x".repeat(200_000));
+        let path = format!("$.a{}", "[0,0,0,0,0,0,0,0]".repeat(3));
         let err = run(
             &big,
             None,
@@ -415,6 +503,56 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("more than"), "{err}");
+    }
+
+    #[test]
+    fn expanding_json_paths_are_refused() {
+        // Each `[0,0,0,0,0,0,0,0,0,0]` segment multiplies the intermediate
+        // result tenfold before any final cap could run.
+        let wide = format!("$.a{}", "[0,0,0,0,0,0,0,0,0,0]".repeat(8));
+        assert!(
+            parse_json_path(&wide)
+                .unwrap_err()
+                .contains("more than 8 selectors")
+        );
+        let deep = format!("$.a{}", "[0,0]".repeat(4));
+        assert!(
+            parse_json_path(&deep)
+                .unwrap_err()
+                .contains("more than 3 segments")
+        );
+        for p in [
+            "$..a..b..c..d",
+            "$.a[*][*][*][*]",
+            "$.a[1:2][1:2][1:2][1:2]",
+        ] {
+            assert!(parse_json_path(p).is_err(), "{p}");
+        }
+        for ok in [
+            "$.items[*].price",
+            "$.a.b",
+            "$['x,y','z']",
+            "$..price",
+            "$.a[?@.b == 'x,y,z,[0,0]']",
+            "$.a[0,1,2]",
+        ] {
+            assert!(parse_json_path(ok).is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn case_insensitive_ignore_text_spans_lines() {
+        let ignore_text = strings(&["FOO\nbar"]);
+        let out = run_with(
+            "keep\nfoo\nBAR\nend",
+            "text/plain",
+            Options {
+                ignore_text: &ignore_text,
+                ignore_case: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(out, "keep\nend\n");
     }
 
     #[test]

@@ -537,9 +537,11 @@ pub async fn finish(
 /// `started_at + interval_secs`).
 ///
 /// `version` is the watch's `updated_at` when it was claimed. If the watch
-/// was edited during the check, the edit already rescheduled it, so the
-/// appointment computed from the old configuration is ignored and the
-/// edit's `next_check_at` stays. The lease is released either way.
+/// was edited during the check and the edit changed its timing (interval
+/// or schedule), the edit already rescheduled it, so the appointment
+/// computed from the old timing is ignored and the edit's `next_check_at`
+/// stays. Other edits keep the computed appointment. The lease is released
+/// either way.
 pub async fn finish_at(
     db: impl PgExecutor<'_>,
     id: Uuid,
@@ -551,7 +553,15 @@ pub async fn finish_at(
     finish_versioned(db, id, started_at, checked_at, outcome, next_check_at, None).await
 }
 
-/// [`finish_at`] for a check of the configuration saved at `version`.
+/// The timing a check was scheduled with, to tell rescheduling edits apart.
+#[derive(Debug, Clone, Copy)]
+pub struct Claim<'a> {
+    pub version: DateTime<Utc>,
+    pub interval_secs: i32,
+    pub schedule: &'a Json<ScheduleSpec>,
+}
+
+/// [`finish_at`] for a check of the configuration claimed as `claim`.
 #[allow(clippy::too_many_arguments)]
 pub async fn finish_versioned(
     db: impl PgExecutor<'_>,
@@ -560,7 +570,7 @@ pub async fn finish_versioned(
     checked_at: DateTime<Utc>,
     outcome: Finish<'_>,
     next_check_at: Option<DateTime<Utc>>,
-    version: Option<DateTime<Utc>>,
+    claim: Option<Claim<'_>>,
 ) -> sqlx::Result<()> {
     let (failed, error, changed) = match outcome {
         Finish::Failed(e) => (true, Some(e), false),
@@ -571,6 +581,7 @@ pub async fn finish_versioned(
         "UPDATE watches SET \
              last_checked_at = $2, \
              next_check_at = CASE WHEN $8::timestamptz IS NOT NULL AND updated_at <> $8 \
+                     AND (interval_secs <> $9 OR schedule <> $10) \
                  THEN next_check_at \
                  ELSE COALESCE($7, $6 + make_interval(secs => interval_secs)) END, \
              lease_until = NULL, \
@@ -588,14 +599,15 @@ pub async fn finish_versioned(
     .bind(changed)
     .bind(started_at)
     .bind(next_check_at)
-    .bind(version)
+    .bind(claim.map(|c| c.version))
+    .bind(claim.map(|c| c.interval_secs))
+    .bind(claim.map(|c| c.schedule))
     .execute(db)
     .await?;
     Ok(())
 }
 
 /// Count checks in a row where the include selectors matched nothing.
-/// Returns the new count.
 /// Returns the new count, or `None` when the watch was edited since
 /// `version` (the result describes selectors that no longer apply).
 pub async fn record_include_health(

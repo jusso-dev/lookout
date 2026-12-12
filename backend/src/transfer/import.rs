@@ -183,6 +183,15 @@ pub async fn run(
             item.id = None;
         }
     }
+    // Every string that reaches the jsonb report is made storable here,
+    // once, so no field can abort the import with a NUL.
+    for item in &mut items {
+        item.name = storable(&item.name);
+        item.url = item.url.as_deref().map(storable);
+        for reason in &mut item.reasons {
+            *reason = storable(reason);
+        }
+    }
     let body = ReportBody {
         warnings: parsed.warnings.iter().map(|w| storable(w)).collect(),
         items,
@@ -257,7 +266,7 @@ fn item(kind: &str, index: usize, name: &str) -> Item {
     Item {
         kind: kind.into(),
         index,
-        name: storable(name),
+        name: name.into(),
         url: None,
         status: Status::Mapped,
         action: Action::None,
@@ -268,7 +277,7 @@ fn item(kind: &str, index: usize, name: &str) -> Item {
 
 fn skipped(mut item: Item, reasons: Vec<String>) -> Item {
     item.status = Status::Skipped;
-    item.reasons = reasons.iter().map(|r| storable(r)).collect();
+    item.reasons = reasons;
     item
 }
 
@@ -280,6 +289,23 @@ async fn import_watches(
     policy: ConflictPolicy,
     items: &mut Vec<Item>,
 ) -> sqlx::Result<()> {
+    // Take every per-URL lock up front in sorted order, so two imports that
+    // share URLs in a different order cannot deadlock. Concurrent imports
+    // of the same URL take turns, so each sees the other's watch and
+    // applies its own conflict policy.
+    let mut urls: Vec<String> = candidates
+        .iter()
+        .filter(|c| c.skip.is_none())
+        .filter_map(|c| c.fields.get("url").and_then(|u| validate_url(u).ok()))
+        .collect();
+    urls.sort();
+    urls.dedup();
+    for url in &urls {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 7))")
+            .bind(url)
+            .execute(&mut *tx)
+            .await?;
+    }
     let mut seen = HashSet::new();
     for (index, candidate) in candidates.iter().enumerate() {
         let url = candidate
@@ -298,14 +324,6 @@ async fn import_watches(
         if let Some(reason) = &candidate.skip {
             items.push(skipped(it, vec![reason.clone()]));
             continue;
-        }
-        if let Some(url) = &url {
-            // Concurrent imports of the same URL take turns, so each sees
-            // the other's watch and applies its conflict policy.
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 7))")
-                .bind(url)
-                .execute(&mut *tx)
-                .await?;
         }
         let existing: Option<Uuid> = match &url {
             Some(url) => {
@@ -383,6 +401,15 @@ async fn import_watches(
                     ));
                     continue;
                 };
+                // The watch may have moved since the unlocked lookup; its
+                // stored credentials then belong to another site.
+                if stored.config.url != config.url {
+                    items.push(skipped(
+                        it,
+                        vec!["the existing watch's URL changed during the import".into()],
+                    ));
+                    continue;
+                }
                 // Exports never carry header values or bodies, so keep the
                 // stored ones unless the import set new ones, and only when
                 // they still fit the imported request.
@@ -453,8 +480,7 @@ async fn import_watches(
                     .await?;
                 }
                 None => notes.push(format!(
-                    "alert channel \"{}\" was not found or is ambiguous",
-                    storable(name)
+                    "alert channel \"{name}\" was not found or is ambiguous"
                 )),
             }
         }
@@ -464,7 +490,7 @@ async fn import_watches(
         } else {
             Status::MappedWithChanges
         };
-        it.reasons = notes.iter().map(|n| storable(n)).collect();
+        it.reasons = notes;
         it.id = Some(id);
         items.push(it);
     }

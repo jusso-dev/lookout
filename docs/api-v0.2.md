@@ -65,9 +65,11 @@ Request headers: a `null` value keeps the stored value for that name (the
 UI never has it); leaving `headers` out keeps all of them, and leaving
 `body` out keeps the body. Omitting `request` keeps the whole object, but
 sending it replaces `method`, `user_agent` and `timeout_secs`: any of those
-left out go back to their defaults (GET, none, none). Moving a watch's URL
-to another origin requires `request` in the same PATCH (with values, not
-`null` placeholders, or `request: null`). Storing headers
+left out go back to their defaults (GET, none, none). Moving a watch that
+has stored header values or a body to another origin requires `request` in
+the same PATCH (with values, not `null` placeholders, or `request: null`);
+a watch without them can move with a URL-only PATCH and keeps its other
+request settings. Active-hours times are stored zero-padded (`09:00`). Storing headers
 or a body needs `LOOKOUT_SECRET_KEY`; without it the field error says so.
 
 Example field errors:

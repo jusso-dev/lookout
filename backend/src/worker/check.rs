@@ -294,6 +294,15 @@ fn compare(mut page: Page, context: &Context, watch: &Claimed) -> Result<(Page, 
     }
 }
 
+/// The timing this check was scheduled with.
+fn claim(watch: &Claimed) -> watches::Claim<'_> {
+    watches::Claim {
+        version: watch.updated_at,
+        interval_secs: watch.config.interval_secs,
+        schedule: &watch.config.schedule,
+    }
+}
+
 fn failed(err: FetchError) -> FetchResult {
     FetchResult {
         outcome: Err(err),
@@ -425,7 +434,7 @@ async fn record_page(
             at.checked_at,
             Finish::Unchanged,
             at.next,
-            Some(watch.updated_at),
+            Some(claim(watch)),
         )
         .await?;
         tx.commit().await?;
@@ -521,7 +530,7 @@ async fn record_page(
         at.checked_at,
         finish,
         at.next,
-        Some(watch.updated_at),
+        Some(claim(watch)),
     )
     .await?;
     tx.commit().await?;
@@ -667,6 +676,19 @@ async fn record_error(
             )
         };
         if !found.is_empty() {
+            // Trigger rules apply here too: the page text is gone, so only
+            // `disappears` (everything did) and `min_change_percent` (100%)
+            // can match.
+            let triggered = watch.config.trigger_rules.evaluate(&ChangeFacts {
+                before: &previous.body,
+                after: "",
+                added: 0,
+                removed: previous.body.lines().count() as i32,
+                diff: "",
+            });
+            if let Err(reason) = &triggered {
+                tracing::info!(watch_id = %watch.id, reason, "status change recorded without alerts");
+            }
             insert_change(
                 &mut tx,
                 analysis,
@@ -676,7 +698,7 @@ async fn record_error(
                 at,
                 ("", 0, 0),
                 &found,
-                true,
+                triggered.is_ok(),
             )
             .await?;
         }
@@ -688,7 +710,7 @@ async fn record_error(
         at.checked_at,
         Finish::Failed(&message),
         at.next,
-        Some(watch.updated_at),
+        Some(claim(watch)),
     )
     .await?;
     tx.commit().await?;

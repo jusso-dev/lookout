@@ -84,7 +84,7 @@ content: ...`).
 | Field | Effect |
 | --- | --- |
 | `ignore_text` | Exact strings removed from the compared text (at most 20, each up to 500 characters). Case-insensitive when `ignore_case` is set. |
-| `ignore_regex` | Regular expressions whose matches are removed (at most 20, each up to 500 characters). `.` does not cross lines, so `.*Updated.*` blanks a whole line. Matches are removed line by line, and all ignore patterns of one check share a one-second budget; going over it fails the check with a message saying so. |
+| `ignore_regex` | Regular expressions whose matches are removed (at most 20, each up to 500 characters). `.` does not cross lines, so `.*Updated.*` blanks a whole line. Matches are removed line by line, and all ignore patterns of one check share a one-second budget, checked between lines and matches (so one very long search can run past it before it is noticed); going over it fails the check with a message saying so. `ignore_text` strings are matched across the whole text, so they may span lines. |
 | `ignore_whitespace` | Collapse runs of spaces and tabs within each line. |
 | `ignore_case` | Compare lowercased text. |
 
@@ -170,9 +170,11 @@ Examples:
   refused`, so credentials never reach another site.
 - `timeout_secs` can shorten the per-attempt fetch timeout but never
   lengthen it past `LOOKOUT_FETCH_TIMEOUT_SECS`.
-- A POST is sent once per check: it is never retried after an error and a
-  304 answer to it is recorded as a failed check, because the server may
-  already have acted on it.
+- A POST is never retried after an error, and a 304 answer to it is
+  recorded as a failed check rather than fetched again, because the server
+  may already have acted on it. A same-origin 307 or 308 redirect is still
+  followed, which resends the POST with its body to the new address, as
+  HTTP requires.
 - Changing a watch's URL to another origin (scheme, host or port) does not
   carry its stored header values or body over: send `request` again with
   the values (or `null` to clear it) in the same update.

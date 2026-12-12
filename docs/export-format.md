@@ -80,7 +80,9 @@ adds them. After an import:
 `LOOKOUT_MAX_IMPORT_BYTES` (50 MiB). The bundled web proxy accepts import
 bodies up to 50 MiB; if you raise the limit, post larger files to the API
 directly. Each import runs in one transaction with its report, and imports
-of the same URL take turns, so two concurrent imports never both create it.
+of the same URL take turns, so each one sees the other's watch and applies
+its own conflict policy (two `skip` imports create one watch; a `rename`
+import still adds its copy).
 
 Every watch is validated exactly as `POST /api/v1/watches` validates it,
 and its URL is checked against the SSRF policy (private, loopback and

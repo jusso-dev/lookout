@@ -633,6 +633,9 @@ pub fn validate_name(value: &Value) -> Result<String, String> {
     if name.chars().count() > MAX_NAME_LEN {
         return Err(format!("must be at most {MAX_NAME_LEN} characters"));
     }
+    if name.chars().any(char::is_control) {
+        return Err("must not contain control characters".into());
+    }
     Ok(name.to_owned())
 }
 
@@ -965,6 +968,7 @@ mod tests {
         assert_eq!(validate_name(&json!("  Home ")), Ok("Home".into()));
         assert!(validate_name(&json!("   ")).is_err());
         assert!(validate_name(&json!("x".repeat(201))).is_err());
+        assert!(validate_name(&json!("a\u{0}b")).is_err());
         assert_eq!(default_name("https://Example.com/path"), "example.com");
     }
 }
