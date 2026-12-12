@@ -142,7 +142,7 @@ pub struct Config {
     pub allow_insecure: bool,
 }
 
-/// Request limits for `/api/v1`.
+/// Request limits and API surface options for `/api/v1` and `/api/docs`.
 #[derive(Debug, Clone)]
 pub struct ApiLimits {
     /// Requests per minute per client IP and per bearer token; 0 disables.
@@ -150,6 +150,8 @@ pub struct ApiLimits {
     pub max_request_bytes: usize,
     /// Peers whose `X-Forwarded-For` is believed.
     pub trusted_proxies: Vec<IpNet>,
+    /// Serve `/api/docs` and `/api/v1/openapi.json` (`LOOKOUT_API_DOCS_ENABLED`).
+    pub docs_enabled: bool,
 }
 
 impl Default for ApiLimits {
@@ -158,6 +160,7 @@ impl Default for ApiLimits {
             rate_limit_per_min: 600,
             max_request_bytes: 64 * 1024,
             trusted_proxies: Vec::new(),
+            docs_enabled: true,
         }
     }
 }
@@ -471,6 +474,7 @@ impl Config {
                     Vec::new(),
                     parse_networks,
                 )?,
+                docs_enabled: r.parse("LOOKOUT_API_DOCS_ENABLED", true)?,
             },
             metrics: MetricsConfig {
                 bind: r.parse_with("LOOKOUT_METRICS_BIND", None, |v| {

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Lookout API Reference</title>
+    <link rel="stylesheet" href="/api/docs/style.css" />
+    <script src="/api/docs/app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <h1 id="api-title">Lookout API</h1>
+          <span class="badge" id="api-version">loading...</span>
+          <span class="badge badge-muted" id="openapi-version">OpenAPI 3.1</span>
+        </div>
+        <div class="topbar-actions">
+          <a class="btn btn-secondary" href="/api/v1/openapi.json" target="_blank" rel="noopener">
+            openapi.json
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <div class="layout">
+      <aside class="sidebar" aria-label="API Navigation">
+        <div class="sidebar-block">
+          <label class="field-label" for="endpoint-filter">Filter endpoints</label>
+          <input
+            id="endpoint-filter"
+            class="input"
+            type="search"
+            placeholder="Search path, method or tag..."
+            autocomplete="off"
+          />
+        </div>
+
+        <section class="sidebar-block auth-panel" aria-label="Authentication">
+          <h2>Authentication</h2>
+          <label class="field-label" for="auth-mode">Auth method</label>
+          <select id="auth-mode" class="input">
+            <option value="bearer">Bearer API token</option>
+            <option value="session">Browser session cookie</option>
+            <option value="none">None (public / auth disabled)</option>
+          </select>
+
+          <div id="bearer-fields" class="auth-fields">
+            <label class="field-label" for="bearer-token">Bearer token</label>
+            <input
+              id="bearer-token"
+              class="input"
+              type="password"
+              placeholder="lk_..."
+              autocomplete="off"
+            />
+          </div>
+
+          <div id="session-fields" class="auth-fields hidden">
+            <label class="field-label" for="csrf-token">X-CSRF-Token</label>
+            <input
+              id="csrf-token"
+              class="input"
+              type="text"
+              placeholder="Required on POST/PUT/PATCH/DELETE"
+              autocomplete="off"
+            />
+            <button id="load-csrf-btn" class="btn btn-secondary btn-small" type="button">
+              Fetch CSRF from session
+            </button>
+            <p id="csrf-status" class="hint"></p>
+          </div>
+        </section>
+
+        <nav class="sidebar-block">
+          <h2>Sections</h2>
+          <ul id="tag-nav" class="nav-list"></ul>
+        </nav>
+      </aside>
+
+      <main class="content">
+        <div id="status-banner" class="banner" role="status">
+          Loading OpenAPI 3.1 specification from <code>/api/v1/openapi.json</code>...
+        </div>
+
+        <section id="overview-section" class="section hidden">
+          <h2>Overview</h2>
+          <div id="api-description" class="prose"></div>
+        </section>
+
+        <div id="endpoints-root"></div>
+
+        <section id="errors-section" class="section hidden">
+          <h2 id="section-errors">Error Model (RFC 9457)</h2>
+          <p class="muted">
+            All error responses use <code>Content-Type: application/problem+json</code> and include
+            <code>request_id</code> matching the <code>X-Request-Id</code> response header.
+          </p>
+          <div id="errors-table-wrap" class="table-wrap"></div>
+        </section>
+
+        <section id="schemas-section" class="section hidden">
+          <h2 id="section-schemas">Schemas</h2>
+          <div id="schemas-root"></div>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>

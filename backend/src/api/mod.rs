@@ -5,9 +5,11 @@ pub mod ai;
 pub mod auth;
 pub mod changes;
 pub mod channels;
+pub mod docs;
 pub mod error;
 pub mod extract;
 pub mod limit;
+pub mod openapi;
 pub mod preview;
 pub mod request_id;
 pub mod rules;
@@ -129,27 +131,34 @@ pub fn router_with_limits(
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed);
     // Every route above and in `auth::protected` needs a session or token
-    // and an entry in `access::POLICY`; only `auth::public` is open. The
-    // rate limit covers both, sign-in included.
-    let v1 = v1
+    // and an entry in `access::POLICY`; only `auth::public` (and, when
+    // enabled, `/openapi.json`) is open. The rate limit covers all of `/api/v1`.
+    let mut v1 = v1
         .merge(auth::protected())
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             access::require,
         ))
-        .merge(auth::public())
-        .layer(axum::middleware::from_fn_with_state(
-            limit::RateLimiter::new(limits.rate_limit_per_min, limits.trusted_proxies.clone()),
-            limit::middleware,
-        ));
+        .merge(auth::public());
+    if limits.docs_enabled {
+        v1 = v1.route("/openapi.json", get(openapi::spec_json));
+    }
+    let v1 = v1.layer(axum::middleware::from_fn_with_state(
+        limit::RateLimiter::new(limits.rate_limit_per_min, limits.trusted_proxies.clone()),
+        limit::middleware,
+    ));
 
     // Outermost last: request id wraps everything (so panics and 429s carry
     // one), then the panic catcher, then CORS, then the body limit.
-    Router::new()
+    let mut app = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
-        .nest("/api/v1", v1)
-        .fallback(not_found)
+        .nest("/api/v1", v1);
+    if limits.docs_enabled {
+        app = app.merge(docs::router());
+    }
+    app.fallback(not_found)
+        .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(limits.max_request_bytes))
         .layer(cors(cors_origins))
         .layer(CatchPanicLayer::custom(on_panic))

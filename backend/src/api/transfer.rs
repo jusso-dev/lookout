@@ -21,8 +21,11 @@ use uuid::Uuid;
 use super::AppState;
 use super::access::Access;
 use super::error::{ApiError, FieldErrors};
-use super::extract::{Json, Path, Query, RawBody, optional_bool};
+use super::extract::{
+    CursorParams, Json, Path, Query, RawBody, optional_bool, page_size, parse_cursor,
+};
 use super::watches::{Rules, validate_interval};
+use crate::db::cursor::{Cursor, Page};
 use crate::transfer::archive::Limits;
 use crate::transfer::bulk::{self, Defaults, Format};
 use crate::transfer::changedetection;
@@ -271,15 +274,36 @@ pub async fn bulk(
 
 #[derive(serde::Serialize)]
 pub struct JobList {
-    items: Vec<JobSummary>,
+    pub items: Vec<JobSummary>,
+    pub next_cursor: Option<String>,
 }
 
 pub async fn jobs(
     State(state): State<AppState>,
     ws: crate::db::WorkspaceId,
+    Query(params): Query<CursorParams>,
 ) -> Result<Json<JobList>, ApiError> {
+    let limit = page_size(params.limit, state.max_page_size)?;
+    let cursor = parse_cursor(params.cursor.as_deref())?;
+    let rows: Vec<JobSummary> = sqlx::query_as(
+        "SELECT id, source, dry_run, conflict_policy, created_at, summary FROM import_jobs \
+         WHERE workspace_id = $1 \
+           AND ($2::timestamptz IS NULL OR (created_at, id) < ($2, $3)) \
+         ORDER BY created_at DESC, id DESC LIMIT $4",
+    )
+    .bind(ws)
+    .bind(cursor.map(|c| c.at))
+    .bind(cursor.map(|c| c.id))
+    .bind(i64::from(limit) + 1)
+    .fetch_all(&state.pool)
+    .await?;
+    let page = Page::from_rows(rows, limit, |j| Cursor {
+        at: j.created_at,
+        id: j.id,
+    });
     Ok(Json(JobList {
-        items: import::list_jobs(&state.pool, ws, 50).await?,
+        items: page.items,
+        next_cursor: page.next_cursor.map(|c| c.encode()),
     }))
 }
 

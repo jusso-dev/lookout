@@ -544,7 +544,7 @@ async fn api_toggle_status_rerun_and_detail_fields() {
     )
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert!(r.json["error"]["details"]["fields"]["ai_enabled"].is_string());
+    assert!(r.json["details"]["fields"]["ai_enabled"].is_string());
 
     check_page(&db.pool, &server, "<p>one</p>", true).await;
     check_page(&db.pool, &server, "<p>two</p>", true).await;
@@ -570,7 +570,7 @@ async fn api_toggle_status_rerun_and_detail_fields() {
     let rerun = format!("/api/v1/changes/{change}/analyse");
     let r = send(&api, "POST", &rerun, None).await;
     assert_eq!(
-        (r.status, r.json["error"]["code"].as_str()),
+        (r.status, r.json["code"].as_str()),
         (StatusCode::CONFLICT, Some("ai_disabled_for_watch"))
     );
     let r = send(
@@ -644,7 +644,7 @@ async fn api_toggle_status_rerun_and_detail_fields() {
     assert_eq!(r.json["budget_exhausted"], false);
     let r = send(&off, "POST", &rerun, None).await;
     assert_eq!(
-        (r.status, r.json["error"]["code"].as_str()),
+        (r.status, r.json["code"].as_str()),
         (StatusCode::CONFLICT, Some("ai_disabled"))
     );
 }

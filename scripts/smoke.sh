@@ -106,7 +106,7 @@ if [[ -n ${LOOKOUT_TOKEN:-} ]]; then
     pass "auth mode $mode, using LOOKOUT_TOKEN"
 elif [[ $mode == password ]]; then
     code=$(req GET /api/v1/watches)
-    [[ $code == 401 && $(json 'd["error"]["code"]') == unauthenticated ]] \
+    [[ $code == 401 && $(json 'd["code"]') == unauthenticated ]] \
         || fail "unauthenticated GET /api/v1/watches returned $code, want 401"
     pass "API requires sign-in"
     if [[ ${SMOKE_SETUP:-} != 1 ]]; then
@@ -125,7 +125,7 @@ elif [[ $mode == password ]]; then
     saved=$csrf csrf=wrong-token
     code=$(req POST /api/v1/watches "{\"url\":\"$WATCH_URL\",\"interval_secs\":3600}")
     csrf=$saved
-    [[ $code == 403 && $(json 'd["error"]["code"]') == csrf_failed ]] \
+    [[ $code == 403 && $(json 'd["code"]') == csrf_failed ]] \
         || fail "a cookie write with a wrong CSRF token returned $code, want 403 csrf_failed"
     pass "CSRF token required on cookie writes"
     if [[ -n ${SMOKE_TOKEN_FILE:-} ]]; then
@@ -162,7 +162,7 @@ code=$(req DELETE "/api/v1/watches/$id")
 [[ $code == 204 || $code == 200 ]] || fail "DELETE /api/v1/watches/$id returned $code"
 code=$(req GET "/api/v1/watches/$id")
 [[ $code == 404 ]] || fail "deleted watch still returns $code"
-[[ $(json 'd["error"]["code"]') != "" ]] || fail "404 body is not the error envelope"
+[[ $(json 'd["code"]') != "" ]] || fail "404 body is not an RFC 9457 problem object"
 pass "DELETE /api/v1/watches/$id"
 
 echo "smoke: all checks passed against $BASE_URL"

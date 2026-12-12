@@ -3,11 +3,13 @@
 Request and response shapes for the endpoints added for Epics 14, 15 and 18,
 for UI work. Behaviour is explained in [filters.md](filters.md),
 [retention.md](retention.md) and [export-format.md](export-format.md).
-Conventions are unchanged ([ADR 0001](adr/0001-api-conventions.md)): JSON,
-UUID ids, RFC 3339 UTC timestamps, errors as
-`{"error": {"code", "message", "details"}}`. Validation errors are 400
-`validation_failed` with one message per field in `details.fields`, ready
-to show next to the field.
+Conventions follow [ADR 0001](adr/0001-api-conventions.md): JSON,
+UUID ids, RFC 3339 UTC timestamps, and RFC 9457 `application/problem+json`
+errors (`type`, `title`, `status`, `detail`, `request_id`, `code`, optional
+`details`). Validation errors are 400 `validation_failed` with one message per
+field in `details.fields`, ready to show next to the field. OpenAPI 3.1 is
+available at `GET /api/v1/openapi.json` (`docs/openapi.json`) and interactive
+docs at `GET /api/docs`.
 
 ## Watches
 
@@ -72,17 +74,30 @@ a watch without them can move with a URL-only PATCH and keeps its other
 request settings. Active-hours times are stored zero-padded (`09:00`). Storing headers
 or a body needs `LOOKOUT_SECRET_KEY`; without it the field error says so.
 
-Example field errors:
+Example field errors (`Content-Type: application/problem+json`):
 
 ```json
-{"error": {"code": "validation_failed", "message": "2 fields are invalid",
-  "details": {"fields": {
-    "ignore_regex": "\"(a\" is not a valid regular expression",
-    "schedule": "cron must have five fields: minute hour day-of-month month day-of-week"}}}}
+{
+  "type": "https://lookout.dev/problems/validation_failed",
+  "title": "Validation failed",
+  "status": 400,
+  "detail": "2 fields are invalid",
+  "request_id": "550e8400-e29b-41d4-a716-446655440000",
+  "code": "validation_failed",
+  "details": {
+    "fields": {
+      "ignore_regex": "\"(a\" is not a valid regular expression",
+      "schedule": "cron must have five fields: minute hour day-of-month month day-of-week"
+    }
+  }
+}
 ```
 
-`GET /api/v1/watches?tag={tag_id}` lists only watches with that tag;
-`total` counts the filtered set.
+`GET /api/v1/watches` supports cursor pagination (`?limit=&cursor=`, returning
+`next_cursor` alongside `total`; legacy `?offset=` is accepted only when
+`cursor` is absent), filtering (`tag`, `enabled`, `q`, `selector_warning`),
+and sorting (`sort=created_at|name|last_checked_at|next_check_at`,
+`order=asc|desc`). `total` counts the filtered set.
 
 `DELETE /api/v1/watches/{id}` is now a hard delete with an audit entry
 (204). The delete dialog should say it removes the watch, all its
@@ -116,7 +131,7 @@ null for interval schedules. Errors: 400 with `details.fields.schedule` or
 
 | Method and path | Body | Response |
 | --- | --- | --- |
-| `GET /api/v1/tags` | | 200 `{"items": [Tag], "palette": [{"name": "teal", "hex": "#0F766E"}, ...]}` |
+| `GET /api/v1/tags` | | 200 `{"items": [Tag], "next_cursor": string \| null, "palette": [{"name": "teal", "hex": "#0F766E"}, ...]}` |
 | `POST /api/v1/tags` | `{"name": "Prod", "colour": "teal"}` (colour optional, a palette name or hex) | 201 `Tag`, 409 `tag_exists` |
 | `PATCH /api/v1/tags/{id}` | `{"name"?, "colour"?}` | 200 `Tag`, 404, 409 `tag_exists` |
 | `DELETE /api/v1/tags/{id}` | | 204 (watches keep running) |
@@ -234,7 +249,8 @@ archive, OPML with a DOCTYPE; the message names the problem), 400
 `invalid_query` for a bad `conflict_policy` or `dry_run`, 400
 `validation_failed` for bad bulk fields.
 
-`GET /api/v1/import/jobs` lists the last 50 runs without items:
-`{"items": [{"id", "source", "dry_run", "conflict_policy", "created_at", "summary"}]}`.
+`GET /api/v1/import/jobs` lists import runs without items, cursor-paginated
+(`?limit=&cursor=`):
+`{"items": [{"id", "source", "dry_run", "conflict_policy", "created_at", "summary"}], "next_cursor": string | null}`.
 `GET /api/v1/import/jobs/{id}` returns the full report; add
 `?download=true` for an attachment.

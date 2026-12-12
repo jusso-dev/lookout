@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use super::WorkspaceId;
 use super::audit::Actor;
+use super::cursor::{SortOrder, WatchCursor, WatchSort};
 use crate::request::RequestOptions;
 use crate::schedule::ScheduleSpec;
 use crate::signals::Overrides;
@@ -202,59 +203,421 @@ pub async fn get(
     .await
 }
 
-/// List filters.
-#[derive(Debug, Clone, Copy, Default)]
+/// List filters for `GET /api/v1/watches`.
+#[derive(Debug, Clone, Default)]
 pub struct ListFilter {
     /// Only watches with this tag.
     pub tag_id: Option<Uuid>,
+    pub enabled: Option<bool>,
+    /// Case-insensitive substring match against `name` or `url`.
+    pub query: Option<String>,
+    pub selector_warning: Option<bool>,
+}
+
+/// Pagination mode for `GET /api/v1/watches`.
+#[derive(Debug, Clone)]
+pub enum ListPage {
+    Cursor(Option<WatchCursor>),
+    Offset(i64),
+}
+
+/// One page of watches plus the filtered total and optional next cursor.
+#[derive(Debug)]
+pub struct WatchPage {
+    pub items: Vec<Watch>,
+    pub total: i64,
+    pub next_cursor: Option<WatchCursor>,
+}
+
+fn escape_like(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('%');
+    for ch in s.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('%');
+    out
 }
 
 pub async fn list(
     pool: &PgPool,
     ws: WorkspaceId,
     filter: ListFilter,
-    limit: i64,
-    offset: i64,
-) -> sqlx::Result<(Vec<Watch>, i64)> {
-    // One statement, so the page and the total come from the same snapshot.
+    sort: WatchSort,
+    order: SortOrder,
+    page: ListPage,
+    limit: u32,
+) -> sqlx::Result<WatchPage> {
     #[derive(FromRow)]
     struct Row {
         #[sqlx(flatten)]
         watch: Watch,
+        sort_name: String,
         total: i64,
     }
-    // $1 workspace, $2 tag; the page query adds $3 and $4.
-    const WHERE: &str = " WHERE w.workspace_id = $1 AND ($2::uuid IS NULL OR EXISTS \
-        (SELECT 1 FROM watch_tags wt WHERE wt.watch_id = w.id AND wt.tag_id = $2))";
-    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        concat!(
-            "SELECT ",
-            columns!(),
-            ", count(*) OVER () AS total FROM watches w{} \
-             ORDER BY w.created_at DESC, w.id DESC LIMIT $3 OFFSET $4"
-        ),
-        WHERE
-    )))
-    .bind(ws)
-    .bind(filter.tag_id)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(pool)
-    .await?;
+
+    // $1 workspace, $2 tag, $3 enabled, $4 ilike pattern, $5 selector_warning.
+    const WHERE: &str = " WHERE w.workspace_id = $1 \
+        AND ($2::uuid IS NULL OR EXISTS \
+            (SELECT 1 FROM watch_tags wt WHERE wt.watch_id = w.id AND wt.tag_id = $2)) \
+        AND ($3::bool IS NULL OR w.enabled = $3) \
+        AND ($4::text IS NULL OR w.name ILIKE $4 ESCAPE '\\' OR w.url ILIKE $4 ESCAPE '\\') \
+        AND ($5::bool IS NULL OR (w.include_empty_checks >= 3) = $5)";
+
+    let pattern = filter
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(escape_like);
+    let fetch_limit = i64::from(limit) + 1;
+
+    let order_clause = match (sort, order) {
+        (WatchSort::CreatedAt, SortOrder::Desc) => "ORDER BY w.created_at DESC, w.id DESC",
+        (WatchSort::CreatedAt, SortOrder::Asc) => "ORDER BY w.created_at ASC, w.id ASC",
+        (WatchSort::Name, SortOrder::Desc) => "ORDER BY lower(w.name) DESC, w.id DESC",
+        (WatchSort::Name, SortOrder::Asc) => "ORDER BY lower(w.name) ASC, w.id ASC",
+        (WatchSort::LastCheckedAt, SortOrder::Desc) => {
+            "ORDER BY w.last_checked_at DESC NULLS LAST, w.id DESC"
+        }
+        (WatchSort::LastCheckedAt, SortOrder::Asc) => {
+            "ORDER BY w.last_checked_at ASC NULLS LAST, w.id ASC"
+        }
+        (WatchSort::NextCheckAt, SortOrder::Desc) => "ORDER BY w.next_check_at DESC, w.id DESC",
+        (WatchSort::NextCheckAt, SortOrder::Asc) => "ORDER BY w.next_check_at ASC, w.id ASC",
+    };
+
+    let mut rows: Vec<Row> = match page {
+        ListPage::Offset(offset) => {
+            let sql = format!(
+                concat!(
+                    "WITH total AS (SELECT count(*) AS n FROM watches w{where}) \
+                     SELECT ",
+                    columns!(),
+                    ", lower(w.name) AS sort_name, (SELECT n FROM total) AS total \
+                     FROM watches w{where} {order} LIMIT $6 OFFSET $7"
+                ),
+                where = WHERE,
+                order = order_clause,
+            );
+            sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .bind(ws)
+                .bind(filter.tag_id)
+                .bind(filter.enabled)
+                .bind(&pattern)
+                .bind(filter.selector_warning)
+                .bind(fetch_limit)
+                .bind(offset)
+                .fetch_all(pool)
+                .await?
+        }
+        ListPage::Cursor(cursor) => match (sort, order) {
+            (WatchSort::CreatedAt, SortOrder::Desc) => {
+                let (at, id) = match cursor {
+                    Some(WatchCursor::CreatedAt { at, id, .. }) => (Some(at), Some(id)),
+                    _ => (None, None),
+                };
+                let sql = format!(
+                    concat!(
+                        "WITH total AS (SELECT count(*) AS n FROM watches w{where}) \
+                         SELECT ",
+                        columns!(),
+                        ", lower(w.name) AS sort_name, (SELECT n FROM total) AS total \
+                         FROM watches w{where} \
+                           AND ($6::timestamptz IS NULL OR (w.created_at, w.id) < ($6, $7)) \
+                         {order} LIMIT $8"
+                    ),
+                    where = WHERE,
+                    order = order_clause,
+                );
+                sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                    .bind(ws)
+                    .bind(filter.tag_id)
+                    .bind(filter.enabled)
+                    .bind(&pattern)
+                    .bind(filter.selector_warning)
+                    .bind(at)
+                    .bind(id)
+                    .bind(fetch_limit)
+                    .fetch_all(pool)
+                    .await?
+            }
+            (WatchSort::CreatedAt, SortOrder::Asc) => {
+                let (at, id) = match cursor {
+                    Some(WatchCursor::CreatedAt { at, id, .. }) => (Some(at), Some(id)),
+                    _ => (None, None),
+                };
+                let sql = format!(
+                    concat!(
+                        "WITH total AS (SELECT count(*) AS n FROM watches w{where}) \
+                         SELECT ",
+                        columns!(),
+                        ", lower(w.name) AS sort_name, (SELECT n FROM total) AS total \
+                         FROM watches w{where} \
+                           AND ($6::timestamptz IS NULL OR (w.created_at, w.id) > ($6, $7)) \
+                         {order} LIMIT $8"
+                    ),
+                    where = WHERE,
+                    order = order_clause,
+                );
+                sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                    .bind(ws)
+                    .bind(filter.tag_id)
+                    .bind(filter.enabled)
+                    .bind(&pattern)
+                    .bind(filter.selector_warning)
+                    .bind(at)
+                    .bind(id)
+                    .bind(fetch_limit)
+                    .fetch_all(pool)
+                    .await?
+            }
+            (WatchSort::NextCheckAt, SortOrder::Desc) => {
+                let (at, id) = match cursor {
+                    Some(WatchCursor::NextCheckAt { at, id, .. }) => (Some(at), Some(id)),
+                    _ => (None, None),
+                };
+                let sql = format!(
+                    concat!(
+                        "WITH total AS (SELECT count(*) AS n FROM watches w{where}) \
+                         SELECT ",
+                        columns!(),
+                        ", lower(w.name) AS sort_name, (SELECT n FROM total) AS total \
+                         FROM watches w{where} \
+                           AND ($6::timestamptz IS NULL OR (w.next_check_at, w.id) < ($6, $7)) \
+                         {order} LIMIT $8"
+                    ),
+                    where = WHERE,
+                    order = order_clause,
+                );
+                sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                    .bind(ws)
+                    .bind(filter.tag_id)
+                    .bind(filter.enabled)
+                    .bind(&pattern)
+                    .bind(filter.selector_warning)
+                    .bind(at)
+                    .bind(id)
+                    .bind(fetch_limit)
+                    .fetch_all(pool)
+                    .await?
+            }
+            (WatchSort::NextCheckAt, SortOrder::Asc) => {
+                let (at, id) = match cursor {
+                    Some(WatchCursor::NextCheckAt { at, id, .. }) => (Some(at), Some(id)),
+                    _ => (None, None),
+                };
+                let sql = format!(
+                    concat!(
+                        "WITH total AS (SELECT count(*) AS n FROM watches w{where}) \
+                         SELECT ",
+                        columns!(),
+                        ", lower(w.name) AS sort_name, (SELECT n FROM total) AS total \
+                         FROM watches w{where} \
+                           AND ($6::timestamptz IS NULL OR (w.next_check_at, w.id) > ($6, $7)) \
+                         {order} LIMIT $8"
+                    ),
+                    where = WHERE,
+                    order = order_clause,
+                );
+                sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                    .bind(ws)
+                    .bind(filter.tag_id)
+                    .bind(filter.enabled)
+                    .bind(&pattern)
+                    .bind(filter.selector_warning)
+                    .bind(at)
+                    .bind(id)
+                    .bind(fetch_limit)
+                    .fetch_all(pool)
+                    .await?
+            }
+            (WatchSort::Name, SortOrder::Desc) => {
+                let (name, id) = match cursor {
+                    Some(WatchCursor::Name { name, id, .. }) => (Some(name), Some(id)),
+                    _ => (None, None),
+                };
+                let sql = format!(
+                    concat!(
+                        "WITH total AS (SELECT count(*) AS n FROM watches w{where}) \
+                         SELECT ",
+                        columns!(),
+                        ", lower(w.name) AS sort_name, (SELECT n FROM total) AS total \
+                         FROM watches w{where} \
+                           AND ($6::text IS NULL OR (lower(w.name), w.id) < ($6, $7)) \
+                         {order} LIMIT $8"
+                    ),
+                    where = WHERE,
+                    order = order_clause,
+                );
+                sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                    .bind(ws)
+                    .bind(filter.tag_id)
+                    .bind(filter.enabled)
+                    .bind(&pattern)
+                    .bind(filter.selector_warning)
+                    .bind(name)
+                    .bind(id)
+                    .bind(fetch_limit)
+                    .fetch_all(pool)
+                    .await?
+            }
+            (WatchSort::Name, SortOrder::Asc) => {
+                let (name, id) = match cursor {
+                    Some(WatchCursor::Name { name, id, .. }) => (Some(name), Some(id)),
+                    _ => (None, None),
+                };
+                let sql = format!(
+                    concat!(
+                        "WITH total AS (SELECT count(*) AS n FROM watches w{where}) \
+                         SELECT ",
+                        columns!(),
+                        ", lower(w.name) AS sort_name, (SELECT n FROM total) AS total \
+                         FROM watches w{where} \
+                           AND ($6::text IS NULL OR (lower(w.name), w.id) > ($6, $7)) \
+                         {order} LIMIT $8"
+                    ),
+                    where = WHERE,
+                    order = order_clause,
+                );
+                sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                    .bind(ws)
+                    .bind(filter.tag_id)
+                    .bind(filter.enabled)
+                    .bind(&pattern)
+                    .bind(filter.selector_warning)
+                    .bind(name)
+                    .bind(id)
+                    .bind(fetch_limit)
+                    .fetch_all(pool)
+                    .await?
+            }
+            (WatchSort::LastCheckedAt, SortOrder::Desc) => {
+                let (has_cursor, at, id) = match cursor {
+                    Some(WatchCursor::LastCheckedAt { at, id, .. }) => (true, at, Some(id)),
+                    _ => (false, None, None),
+                };
+                let sql = format!(
+                    concat!(
+                        "WITH total AS (SELECT count(*) AS n FROM watches w{where}) \
+                         SELECT ",
+                        columns!(),
+                        ", lower(w.name) AS sort_name, (SELECT n FROM total) AS total \
+                         FROM watches w{where} \
+                           AND (NOT $6 \
+                                OR ($7::timestamptz IS NOT NULL AND (w.last_checked_at IS NULL \
+                                    OR w.last_checked_at < $7 \
+                                    OR (w.last_checked_at = $7 AND w.id < $8))) \
+                                OR ($7::timestamptz IS NULL AND w.last_checked_at IS NULL AND w.id < $8)) \
+                         {order} LIMIT $9"
+                    ),
+                    where = WHERE,
+                    order = order_clause,
+                );
+                sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                    .bind(ws)
+                    .bind(filter.tag_id)
+                    .bind(filter.enabled)
+                    .bind(&pattern)
+                    .bind(filter.selector_warning)
+                    .bind(has_cursor)
+                    .bind(at)
+                    .bind(id)
+                    .bind(fetch_limit)
+                    .fetch_all(pool)
+                    .await?
+            }
+            (WatchSort::LastCheckedAt, SortOrder::Asc) => {
+                let (has_cursor, at, id) = match cursor {
+                    Some(WatchCursor::LastCheckedAt { at, id, .. }) => (true, at, Some(id)),
+                    _ => (false, None, None),
+                };
+                let sql = format!(
+                    concat!(
+                        "WITH total AS (SELECT count(*) AS n FROM watches w{where}) \
+                         SELECT ",
+                        columns!(),
+                        ", lower(w.name) AS sort_name, (SELECT n FROM total) AS total \
+                         FROM watches w{where} \
+                           AND (NOT $6 \
+                                OR ($7::timestamptz IS NOT NULL AND (w.last_checked_at IS NULL \
+                                    OR w.last_checked_at > $7 \
+                                    OR (w.last_checked_at = $7 AND w.id > $8))) \
+                                OR ($7::timestamptz IS NULL AND w.last_checked_at IS NULL AND w.id > $8)) \
+                         {order} LIMIT $9"
+                    ),
+                    where = WHERE,
+                    order = order_clause,
+                );
+                sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                    .bind(ws)
+                    .bind(filter.tag_id)
+                    .bind(filter.enabled)
+                    .bind(&pattern)
+                    .bind(filter.selector_warning)
+                    .bind(has_cursor)
+                    .bind(at)
+                    .bind(id)
+                    .bind(fetch_limit)
+                    .fetch_all(pool)
+                    .await?
+            }
+        },
+    };
+
     let total = match rows.first() {
         Some(row) => row.total,
-        // Past the end of the list: count on its own.
         None => {
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT count(*) FROM watches w{WHERE}"
             )))
             .bind(ws)
             .bind(filter.tag_id)
+            .bind(filter.enabled)
+            .bind(&pattern)
+            .bind(filter.selector_warning)
             .fetch_one(pool)
             .await?
         }
     };
-    Ok((rows.into_iter().map(|r| r.watch).collect(), total))
+
+    let has_more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    let next_cursor = if has_more {
+        rows.last().map(|r| match sort {
+            WatchSort::CreatedAt => WatchCursor::CreatedAt {
+                order,
+                at: r.watch.created_at,
+                id: r.watch.id,
+            },
+            WatchSort::Name => WatchCursor::Name {
+                order,
+                name: r.sort_name.clone(),
+                id: r.watch.id,
+            },
+            WatchSort::LastCheckedAt => WatchCursor::LastCheckedAt {
+                order,
+                at: r.watch.last_checked_at,
+                id: r.watch.id,
+            },
+            WatchSort::NextCheckAt => WatchCursor::NextCheckAt {
+                order,
+                at: r.watch.next_check_at,
+                id: r.watch.id,
+            },
+        })
+    } else {
+        None
+    };
+
+    Ok(WatchPage {
+        items: rows.into_iter().map(|r| r.watch).collect(),
+        total,
+        next_cursor,
+    })
 }
 
 /// The stored configuration plus scheduling state, locked for an update.

@@ -187,8 +187,8 @@ async fn setup_only_works_once_and_signs_in() {
     )
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert!(r.json["error"]["details"]["fields"]["email"].is_string());
-    assert!(r.json["error"]["details"]["fields"]["password"].is_string());
+    assert!(r.json["details"]["fields"]["email"].is_string());
+    assert!(r.json["details"]["fields"]["password"].is_string());
 
     let r = send(
         &app,
@@ -223,7 +223,7 @@ async fn setup_only_works_once_and_signs_in() {
     )
     .await;
     assert_eq!(again.status, StatusCode::CONFLICT);
-    assert_eq!(again.json["error"]["code"], "setup_complete");
+    assert_eq!(again.json["code"], "setup_complete");
 
     // Emails are case-insensitive.
     assert_eq!(
@@ -269,7 +269,7 @@ async fn api_needs_authentication() {
     ] {
         let r = send(&app, &Who::default(), method, uri, Some(json!({}))).await;
         assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
-        assert_eq!(r.json["error"]["code"], "unauthenticated");
+        assert_eq!(r.json["code"], "unauthenticated");
     }
     let r = send(
         &app,
@@ -374,7 +374,7 @@ async fn csrf_is_required_for_cookie_writes_only() {
     for who in [&no_csrf, &wrong] {
         let r = send(&app, who, "POST", "/api/v1/watches", Some(body.clone())).await;
         assert_eq!(r.status, StatusCode::FORBIDDEN);
-        assert_eq!(r.json["error"]["code"], "csrf_failed");
+        assert_eq!(r.json["code"], "csrf_failed");
     }
     // Reads do not need it.
     let r = send(&app, &no_csrf, "GET", "/api/v1/watches", None).await;
@@ -495,15 +495,19 @@ async fn login_failures_are_generic_and_lock_out() {
     let wrong = login(&app, "o@example.com", &bad).await;
     let unknown = login(&app, "ghost@example.com", &bad).await;
     assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(wrong.json, unknown.json, "no account enumeration");
-    assert_eq!(wrong.json["error"]["code"], "invalid_credentials");
+    let mut wrong_body = wrong.json.clone();
+    let mut unknown_body = unknown.json.clone();
+    wrong_body.as_object_mut().unwrap().remove("request_id");
+    unknown_body.as_object_mut().unwrap().remove("request_id");
+    assert_eq!(wrong_body, unknown_body, "no account enumeration");
+    assert_eq!(wrong.json["code"], "invalid_credentials");
 
     login(&app, "O@example.com", &bad).await;
     login(&app, "o@example.com", &bad).await;
     // Locked now, even with the right password.
     let r = login(&app, "o@example.com", &PASSWORD).await;
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(r.json["error"]["code"], "too_many_attempts");
+    assert_eq!(r.json["code"], "too_many_attempts");
     // An unknown account locks the same way, so lockout reveals nothing.
     for _ in 0..3 {
         login(&app, "ghost@example.com", &bad).await;
@@ -572,10 +576,7 @@ async fn tokens_cannot_change_credentials_or_access() {
     ] {
         let r = send(&app, &t, method, &uri, Some(body)).await;
         assert_eq!(r.status, StatusCode::FORBIDDEN, "{method} {uri}");
-        assert_eq!(
-            r.json["error"]["code"], "session_required",
-            "{method} {uri}"
-        );
+        assert_eq!(r.json["code"], "session_required", "{method} {uri}");
     }
     // Reads and its own revocation still work with the token.
     let r = send(&app, &t, "GET", "/api/v1/members", None).await;
@@ -663,7 +664,7 @@ async fn password_change_ends_other_sessions() {
     )
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    let fields = &r.json["error"]["details"]["fields"];
+    let fields = &r.json["details"]["fields"];
     assert!(fields["current_password"].is_string() && fields["new_password"].is_string());
 
     let r = send(&app, &a, "GET", "/api/v1/me/sessions", None).await;
@@ -731,7 +732,7 @@ async fn role_matrix_is_enforced() {
     ] {
         let r = send(&app, &viewer, method, uri, body).await;
         assert_eq!(r.status, StatusCode::FORBIDDEN, "{method} {uri}");
-        assert_eq!(r.json["error"]["code"], "forbidden");
+        assert_eq!(r.json["code"], "forbidden");
     }
     // A viewer may still manage their own tokens, capped at viewer.
     let r = send(
@@ -801,7 +802,7 @@ async fn members_keep_an_owner_and_role_changes_apply_at_once() {
         )
         .await;
         assert_eq!(r.status, StatusCode::CONFLICT, "{method}");
-        assert_eq!(r.json["error"]["code"], "last_owner");
+        assert_eq!(r.json["code"], "last_owner");
     }
 
     let editor = member(&app, &owner, "e@example.com", "editor").await;
@@ -905,9 +906,9 @@ async fn auth_mode_none_is_open_and_says_so() {
         Some(json!({"email":"a@b.co","password":"x"})),
     )
     .await;
-    assert_eq!(r.json["error"]["code"], "auth_disabled");
+    assert_eq!(r.json["code"], "auth_disabled");
     let r = send(&app, &anon, "GET", "/api/v1/tokens", None).await;
-    assert_eq!(r.json["error"]["code"], "auth_disabled");
+    assert_eq!(r.json["code"], "auth_disabled");
     // Auth off never creates or changes accounts: the first account would
     // use up first-run setup, leaving no owner once sign-in is turned on.
     let pw = other_password();
@@ -921,7 +922,7 @@ async fn auth_mode_none_is_open_and_says_so() {
     ] {
         let r = send(&app, &anon, method, uri, Some(body)).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{method} {uri}");
-        assert_eq!(r.json["error"]["code"], "auth_disabled", "{method} {uri}");
+        assert_eq!(r.json["code"], "auth_disabled", "{method} {uri}");
     }
     let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
         .fetch_one(&db.pool)
@@ -1097,14 +1098,11 @@ async fn names_with_control_characters_are_field_errors() {
     ] {
         let r = send(&app, &owner, "POST", uri, Some(body)).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{uri}: {}", r.json);
-        assert!(
-            r.json["error"]["details"]["fields"][field].is_string(),
-            "{uri}"
-        );
+        assert!(r.json["details"]["fields"][field].is_string(), "{uri}");
     }
     let r = login(&app, "o\u{0}@example.com", &PASSWORD).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(r.json["error"]["code"], "invalid_credentials");
+    assert_eq!(r.json["code"], "invalid_credentials");
 }
 
 #[tokio::test]

@@ -173,6 +173,13 @@ pub const ENV_VARS: &[EnvVar] = &[
         "Largest `limit` a list endpoint accepts (1 to 1000).",
     ),
     var(
+        "LOOKOUT_API_DOCS_ENABLED",
+        Backend,
+        "api",
+        Value("true"),
+        "Serve interactive API docs at `/api/docs` and the OpenAPI 3.1 spec at `/api/v1/openapi.json`. Set `false` to return 404 on both.",
+    ),
+    var(
         "LOOKOUT_LOG_FORMAT",
         Backend,
         AW,
