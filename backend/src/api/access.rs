@@ -104,6 +104,25 @@ pub const POLICY: &[(&str, &str, Role)] = &[
 pub const INSTANCE_ADMIN: &[(&str, &str)] =
     &[("PUT", "/settings/retention"), ("POST", "/admin/prune")];
 
+/// Routes an API token may not call: they change credentials or who has
+/// access, so a leaked script token cannot extend itself, lock people out
+/// or add members. They need a signed-in browser session (or auth `none`).
+pub const SESSION_ONLY: &[(&str, &str)] = &[
+    ("POST", "/tokens"),
+    ("POST", "/me/password"),
+    ("POST", "/workspaces"),
+    ("POST", "/members"),
+    ("PATCH", "/members/{id}"),
+    ("DELETE", "/members/{id}"),
+];
+
+fn listed(table: &[(&str, &str)], method: &Method, route: &str) -> bool {
+    let route = route.strip_prefix("/api/v1").unwrap_or(route);
+    table
+        .iter()
+        .any(|(m, r)| *m == method.as_str() && *r == route)
+}
+
 /// The minimum role for a route, or `None` if it has no policy entry.
 pub fn required_role(method: &Method, route: &str) -> Option<Role> {
     let route = route.strip_prefix("/api/v1").unwrap_or(route);
@@ -206,19 +225,19 @@ pub async fn require(
         check_csrf(request.headers(), &stored)?;
     }
     if access.role < needed
-        || (is_instance_route(request.method(), &route) && !access.is_instance_admin())
+        || (listed(INSTANCE_ADMIN, request.method(), &route) && !access.is_instance_admin())
     {
         return Err(ApiError::forbidden());
     }
+    if matches!(access.via, Via::Token(_)) && listed(SESSION_ONLY, request.method(), &route) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "session_required",
+            "API tokens cannot do this; sign in to the UI instead",
+        ));
+    }
     request.extensions_mut().insert(access);
     Ok(next.run(request).await)
-}
-
-fn is_instance_route(method: &Method, route: &str) -> bool {
-    let route = route.strip_prefix("/api/v1").unwrap_or(route);
-    INSTANCE_ADMIN
-        .iter()
-        .any(|(m, r)| *m == method.as_str() && *r == route)
 }
 
 fn is_safe(method: &Method) -> bool {
@@ -384,6 +403,14 @@ mod tests {
         assert!(admin(WorkspaceId::DEFAULT, Role::Owner).is_instance_admin());
         assert!(!admin(WorkspaceId::DEFAULT, Role::Editor).is_instance_admin());
         assert!(!admin(WorkspaceId(Uuid::new_v4()), Role::Owner).is_instance_admin());
+    }
+
+    #[test]
+    fn session_only_routes_are_in_the_policy() {
+        for (method, route) in SESSION_ONLY {
+            let m = Method::from_bytes(method.as_bytes()).unwrap();
+            assert!(required_role(&m, route).is_some(), "{method} {route}");
+        }
     }
 
     #[test]

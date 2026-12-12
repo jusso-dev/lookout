@@ -573,21 +573,14 @@ pub struct CreatedToken {
     secret: String,
 }
 
-/// Create a token. Only from a signed-in session: a token cannot mint
-/// another one and so outlive its own expiry or revocation.
+/// Create a token. Session only (`access::SESSION_ONLY`): a token cannot
+/// mint another one and so outlive its own expiry or revocation.
 pub async fn create_token(
     State(state): State<AppState>,
     access: Access,
     Json(body): Json<TokenBody>,
 ) -> Result<(StatusCode, Json<CreatedToken>), ApiError> {
     let user_id = access.user()?;
-    if !matches!(access.via, Via::Session(_)) {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "session_required",
-            "API tokens can only be created from a signed-in session",
-        ));
-    }
     let mut errors = FieldErrors::default();
     let name = body.name.trim();
     if name.is_empty() || name.chars().count() > MAX_TOKEN_NAME_LEN {

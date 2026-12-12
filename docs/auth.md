@@ -61,7 +61,7 @@ Account → API tokens creates a token for scripts and CI. It is shown once, in 
 curl -H "Authorization: Bearer lk_..." https://lookout.example.com/api/v1/watches
 ```
 
-A token belongs to one workspace and one user. Its access is the lower of the role chosen at creation and the user's current role. Tokens can expire (30, 90 or 365 days, or never) and can be revoked; revoked and expired tokens get `401`. The list shows when each was last used.
+A token belongs to one workspace and one user. Tokens are for automation, so they cannot create tokens, change a password, create workspaces or add, change or remove members: those answer `403 session_required` and need a signed-in browser session (`access::SESSION_ONLY`). Its access is the lower of the role chosen at creation and the user's current role. Tokens can expire (30, 90 or 365 days, or never) and can be revoked; revoked and expired tokens get `401`. The list shows when each was last used.
 
 ## Workspaces
 

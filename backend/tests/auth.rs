@@ -535,21 +535,51 @@ async fn login_failures_are_generic_and_lock_out() {
 }
 
 #[tokio::test]
-async fn tokens_cannot_mint_tokens() {
+async fn tokens_cannot_change_credentials_or_access() {
     let db = test_db!();
     let app = app(db.pool.clone());
     let owner = setup_owner(&app, "o@example.com").await;
-    let t = token(&app, &owner, None).await;
-    let r = send(
-        &app,
-        &Who::token(&t),
-        "POST",
-        "/api/v1/tokens",
-        Some(json!({ "name": "child" })),
-    )
-    .await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
-    assert_eq!(r.json["error"]["code"], "session_required");
+    let t = Who::token(&token(&app, &owner, None).await);
+    let me = send(&app, &owner, "GET", "/api/v1/me", None).await;
+    let owner_id = me.json["user"]["id"].as_str().unwrap().to_owned();
+    for (method, uri, body) in [
+        (
+            "POST",
+            "/api/v1/tokens".to_owned(),
+            json!({ "name": "child" }),
+        ),
+        (
+            "POST",
+            "/api/v1/me/password".to_owned(),
+            json!({ "current_password": &*PASSWORD, "new_password": other_password() }),
+        ),
+        (
+            "POST",
+            "/api/v1/workspaces".to_owned(),
+            json!({ "name": "W" }),
+        ),
+        (
+            "POST",
+            "/api/v1/members".to_owned(),
+            json!({ "email": "x@example.com", "role": "owner", "password": other_password() }),
+        ),
+        (
+            "PATCH",
+            format!("/api/v1/members/{owner_id}"),
+            json!({ "role": "owner" }),
+        ),
+        ("DELETE", format!("/api/v1/members/{owner_id}"), json!({})),
+    ] {
+        let r = send(&app, &t, method, &uri, Some(body)).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{method} {uri}");
+        assert_eq!(
+            r.json["error"]["code"], "session_required",
+            "{method} {uri}"
+        );
+    }
+    // Reads and its own revocation still work with the token.
+    let r = send(&app, &t, "GET", "/api/v1/members", None).await;
+    assert_eq!(r.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -563,9 +593,8 @@ async fn wrong_current_passwords_count_towards_lockout() {
         },
     );
     let owner = setup_owner(&app, "o@example.com").await;
-    let t = Who::token(&token(&app, &owner, None).await);
-    let guess =
-        json!({ "current_password": "a wrong guess!", "new_password": "a new long password" });
+    let t = owner.clone();
+    let guess = json!({ "current_password": other_password(), "new_password": other_password() });
     for _ in 0..2 {
         let r = send(&app, &t, "POST", "/api/v1/me/password", Some(guess.clone())).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST);
