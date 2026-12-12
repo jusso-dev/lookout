@@ -206,13 +206,21 @@ pub async fn list(
     limit: i64,
     offset: i64,
 ) -> sqlx::Result<(Vec<Watch>, i64)> {
+    // One statement, so the page and the total come from the same snapshot.
+    #[derive(FromRow)]
+    struct Row {
+        #[sqlx(flatten)]
+        watch: Watch,
+        total: i64,
+    }
     const WHERE: &str = " WHERE ($1::uuid IS NULL OR EXISTS \
         (SELECT 1 FROM watch_tags wt WHERE wt.watch_id = w.id AND wt.tag_id = $1))";
-    let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         concat!(
             "SELECT ",
             columns!(),
-            " FROM watches w{} ORDER BY w.created_at DESC, w.id DESC LIMIT $2 OFFSET $3"
+            ", count(*) OVER () AS total FROM watches w{} \
+             ORDER BY w.created_at DESC, w.id DESC LIMIT $2 OFFSET $3"
         ),
         WHERE
     )))
@@ -221,13 +229,19 @@ pub async fn list(
     .bind(offset)
     .fetch_all(pool)
     .await?;
-    let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT count(*) FROM watches w{WHERE}"
-    )))
-    .bind(filter.tag_id)
-    .fetch_one(pool)
-    .await?;
-    Ok((items, total))
+    let total = match rows.first() {
+        Some(row) => row.total,
+        // Past the end of the list: count on its own.
+        None => {
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM watches w{WHERE}"
+            )))
+            .bind(filter.tag_id)
+            .fetch_one(pool)
+            .await?
+        }
+    };
+    Ok((rows.into_iter().map(|r| r.watch).collect(), total))
 }
 
 /// The stored configuration plus scheduling state, locked for an update.
@@ -446,6 +460,8 @@ pub struct Claimed {
     /// "not modified".
     pub updated_at: DateTime<Utc>,
     pub last_checked_at: Option<DateTime<Utc>>,
+    /// `updated_at` of the configuration the last finished comparison used.
+    pub compared_version: Option<DateTime<Utc>>,
     /// Database time when the claim was made; the check's start time.
     pub claimed_at: DateTime<Utc>,
     /// Seconds between becoming due and being claimed.
@@ -474,7 +490,7 @@ pub async fn claim_due(pool: &PgPool, batch: i64, lease_secs: i64) -> sqlx::Resu
          SELECT w.id, ",
         config_columns!(),
         ", w.baseline_snapshot_id, w.consecutive_failures, w.include_empty_checks, \
-             w.updated_at, w.last_checked_at, now() AS claimed_at, \
+             w.updated_at, w.last_checked_at, w.compared_version, now() AS claimed_at, \
              GREATEST(EXTRACT(EPOCH FROM now() - w.next_check_at), 0)::float8 AS lag_secs \
          FROM claimed w ORDER BY w.next_check_at"
     ))
@@ -519,6 +535,11 @@ pub async fn finish(
 
 /// [`finish`] with the next check time given by a schedule (`None` means
 /// `started_at + interval_secs`).
+///
+/// `version` is the watch's `updated_at` when it was claimed. If the watch
+/// was edited during the check, the edit already rescheduled it, so the
+/// appointment computed from the old configuration is ignored and the
+/// edit's `next_check_at` stays. The lease is released either way.
 pub async fn finish_at(
     db: impl PgExecutor<'_>,
     id: Uuid,
@@ -526,6 +547,20 @@ pub async fn finish_at(
     checked_at: DateTime<Utc>,
     outcome: Finish<'_>,
     next_check_at: Option<DateTime<Utc>>,
+) -> sqlx::Result<()> {
+    finish_versioned(db, id, started_at, checked_at, outcome, next_check_at, None).await
+}
+
+/// [`finish_at`] for a check of the configuration saved at `version`.
+#[allow(clippy::too_many_arguments)]
+pub async fn finish_versioned(
+    db: impl PgExecutor<'_>,
+    id: Uuid,
+    started_at: DateTime<Utc>,
+    checked_at: DateTime<Utc>,
+    outcome: Finish<'_>,
+    next_check_at: Option<DateTime<Utc>>,
+    version: Option<DateTime<Utc>>,
 ) -> sqlx::Result<()> {
     let (failed, error, changed) = match outcome {
         Finish::Failed(e) => (true, Some(e), false),
@@ -535,11 +570,15 @@ pub async fn finish_at(
     sqlx::query(
         "UPDATE watches SET \
              last_checked_at = $2, \
-             next_check_at = COALESCE($7, $6 + make_interval(secs => interval_secs)), \
+             next_check_at = CASE WHEN $8::timestamptz IS NOT NULL AND updated_at <> $8 \
+                 THEN next_check_at \
+                 ELSE COALESCE($7, $6 + make_interval(secs => interval_secs)) END, \
              lease_until = NULL, \
              consecutive_failures = CASE WHEN $3 THEN consecutive_failures + 1 ELSE 0 END, \
              last_error = $4, \
-             last_changed_at = CASE WHEN $5 THEN $2 ELSE last_changed_at END \
+             last_changed_at = CASE WHEN $5 THEN $2 ELSE last_changed_at END, \
+             compared_version = CASE WHEN NOT $3 AND $8::timestamptz IS NOT NULL \
+                 AND updated_at = $8 THEN $8 ELSE compared_version END \
          WHERE id = $1",
     )
     .bind(id)
@@ -549,6 +588,7 @@ pub async fn finish_at(
     .bind(changed)
     .bind(started_at)
     .bind(next_check_at)
+    .bind(version)
     .execute(db)
     .await?;
     Ok(())
@@ -556,18 +596,22 @@ pub async fn finish_at(
 
 /// Count checks in a row where the include selectors matched nothing.
 /// Returns the new count.
+/// Returns the new count, or `None` when the watch was edited since
+/// `version` (the result describes selectors that no longer apply).
 pub async fn record_include_health(
     db: impl PgExecutor<'_>,
     id: Uuid,
     matched_nothing: bool,
-) -> sqlx::Result<i32> {
+    version: DateTime<Utc>,
+) -> sqlx::Result<Option<i32>> {
     sqlx::query_scalar(
         "UPDATE watches SET include_empty_checks = \
              CASE WHEN $2 THEN include_empty_checks + 1 ELSE 0 END \
-         WHERE id = $1 RETURNING include_empty_checks",
+         WHERE id = $1 AND updated_at = $3 RETURNING include_empty_checks",
     )
     .bind(id)
     .bind(matched_nothing)
-    .fetch_one(db)
+    .bind(version)
+    .fetch_optional(db)
     .await
 }

@@ -89,8 +89,18 @@ impl Worker {
             tokio::select! {
                 () = &mut shutdown => break,
                 _ = ticker.tick() => {
-                    if let Err(e) = crate::retention::prune(&pool, data.retention, data.prune_batch, false).await {
-                        tracing::error!(error = %e, "prune failed");
+                    // Shutdown also interrupts a prune in progress. Each batch
+                    // is its own statement, so finished batches stay done and
+                    // the rest wait for the next run.
+                    let prune = crate::retention::prune(&pool, data.retention, data.prune_batch, false);
+                    tokio::select! {
+                        () = &mut shutdown => {
+                            tracing::info!("prune interrupted by shutdown");
+                            break;
+                        }
+                        result = prune => if let Err(e) = result {
+                            tracing::error!(error = %e, "prune failed");
+                        },
                     }
                 }
             }

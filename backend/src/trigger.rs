@@ -110,13 +110,13 @@ impl TriggerRules {
             return Ok(());
         }
         if !self.regex.is_empty() {
+            // Skip only the two file header lines at the top; a changed
+            // line may itself start with `++` or `--`.
             let changed: Vec<&str> = change
                 .diff
                 .lines()
-                .filter(|l| {
-                    (l.starts_with('+') && !l.starts_with("+++"))
-                        || (l.starts_with('-') && !l.starts_with("---"))
-                })
+                .skip_while(|l| l.starts_with("--- ") || l.starts_with("+++ "))
+                .filter(|l| l.starts_with('+') || l.starts_with('-'))
                 .map(|l| &l[1..])
                 .collect();
             for p in &self.regex {
@@ -197,7 +197,9 @@ mod tests {
         let r = json!({"regex": [r"(?i)hacked\s+by"]});
         assert!(check(r.clone(), "Home\nNews\n", "Hacked  by x\nNews\n"));
         // Unchanged context lines do not count.
-        assert!(!check(r, "hacked by\nNews\n", "hacked by\nSport\n"));
+        assert!(!check(r.clone(), "hacked by\nNews\n", "hacked by\nSport\n"));
+        // A changed line that itself starts with `++` still counts.
+        assert!(check(r, "safe\n", "++hacked by x\n"));
     }
 
     #[test]

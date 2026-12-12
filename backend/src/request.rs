@@ -29,12 +29,18 @@ pub const MAX_TIMEOUT_SECS: u32 = 120;
 pub const METHODS: &[&str] = &["GET", "HEAD", "POST"];
 
 /// Headers the HTTP client manages itself, or that would change how the
-/// request is routed or framed.
+/// request is routed or framed. Conditional headers belong to the fetcher's
+/// cache logic, and the user agent has its own field.
 const FORBIDDEN_HEADERS: &[&str] = &[
     "connection",
     "content-length",
     "expect",
     "host",
+    "if-match",
+    "if-modified-since",
+    "if-none-match",
+    "if-range",
+    "if-unmodified-since",
     "keep-alive",
     "proxy-authorization",
     "proxy-connection",
@@ -42,6 +48,7 @@ const FORBIDDEN_HEADERS: &[&str] = &[
     "trailer",
     "transfer-encoding",
     "upgrade",
+    "user-agent",
 ];
 
 /// The non-secret part, stored in `watches.request` and shown by the API.
@@ -154,14 +161,10 @@ pub fn validate(
             if !METHODS.contains(&m.as_str()) {
                 return Err("method must be GET, HEAD or POST".into());
             }
-            if !allowed_methods.contains(&m) {
-                return Err(format!(
-                    "method {m} is not allowed on this instance (LOOKOUT_ALLOWED_METHODS)"
-                ));
-            }
             m
         }
     };
+    check_method(&method, allowed_methods)?;
     let user_agent = match map.get("user_agent") {
         None | Some(Value::Null) => None,
         Some(v) => {
@@ -213,6 +216,17 @@ pub fn validate(
         },
         secret: RequestSecret { headers, body },
     })
+}
+
+/// The method (explicit or the GET default) must be allowed here.
+pub fn check_method(method: &str, allowed_methods: &[String]) -> Result<(), String> {
+    if allowed_methods.iter().any(|m| m == method) {
+        Ok(())
+    } else {
+        Err(format!(
+            "method {method} is not allowed on this instance (LOOKOUT_ALLOWED_METHODS)"
+        ))
+    }
 }
 
 fn validate_headers(
@@ -327,6 +341,8 @@ mod tests {
         for (bad, msg) in [
             (json!({"method": "DELETE"}), "GET, HEAD or POST"),
             (json!({"headers": {"Host": "x"}}), "cannot be set"),
+            (json!({"headers": {"If-None-Match": "x"}}), "cannot be set"),
+            (json!({"headers": {"User-Agent": "x"}}), "cannot be set"),
             (
                 json!({"headers": {"bad name": "x"}}),
                 "not a valid header name",
@@ -346,6 +362,14 @@ mod tests {
         }
         let err = validate(&json!({"method": "POST"}), &none, &["GET".into()]).unwrap_err();
         assert!(err.contains("not allowed"), "{err}");
+        // The implicit GET is checked too; explicit HEAD stays valid.
+        let head = ["HEAD".to_owned()];
+        assert!(
+            validate(&json!({}), &none, &head)
+                .unwrap_err()
+                .contains("GET")
+        );
+        assert!(validate(&json!({"method": "HEAD"}), &none, &head).is_ok());
     }
 
     #[test]

@@ -23,6 +23,10 @@ use crate::pattern;
 pub const EXTRACT_MODES: &[&str] = &["html", "text", "json"];
 pub const MAX_JSON_PATH_LEN: usize = 500;
 pub const MAX_IGNORE_TEXT_LEN: usize = 500;
+/// Most values a JSONPath may select.
+pub const MAX_JSON_MATCHES: usize = 10_000;
+/// Most bytes of selected JSON (duplicates included).
+pub const MAX_JSON_SELECTED_BYTES: usize = 8 * 1024 * 1024;
 
 /// A watch's comparison options.
 #[derive(Debug, Clone, Copy, Default)]
@@ -112,7 +116,24 @@ fn extract_json(body: &str, path: Option<&str>) -> Result<String, PipelineError>
         None => value,
         Some(path) => {
             let path = parse_json_path(path).map_err(PipelineError::JsonPath)?;
-            let nodes: Vec<Value> = path.query(&value).all().into_iter().cloned().collect();
+            let found = path.query(&value).all();
+            if found.len() > MAX_JSON_MATCHES {
+                return Err(PipelineError::JsonPath(format!(
+                    "selects more than {MAX_JSON_MATCHES} values"
+                )));
+            }
+            // Measured before cloning: a path can select one big value many
+            // times.
+            let mut bytes = 0usize;
+            for node in &found {
+                bytes = bytes.saturating_add(json_size(node));
+                if bytes > MAX_JSON_SELECTED_BYTES {
+                    return Err(PipelineError::JsonPath(format!(
+                        "selects more than {MAX_JSON_SELECTED_BYTES} bytes"
+                    )));
+                }
+            }
+            let nodes: Vec<Value> = found.into_iter().cloned().collect();
             match nodes.len() {
                 1 => nodes.into_iter().next().unwrap_or_default(),
                 _ => Value::Array(nodes),
@@ -123,19 +144,66 @@ fn extract_json(body: &str, path: Option<&str>) -> Result<String, PipelineError>
     Ok(serde_json::to_string_pretty(&selected).expect("serialisable"))
 }
 
+/// Approximate serialised size of a JSON value, without allocating.
+fn json_size(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 8,
+        Value::String(s) => s.len() + 2,
+        Value::Array(a) => a.iter().map(json_size).fold(2, usize::saturating_add),
+        Value::Object(o) => o
+            .iter()
+            .map(|(k, v)| k.len() + 3 + json_size(v))
+            .fold(2, usize::saturating_add),
+    }
+}
+
+/// Time all ignore patterns of one check may spend removing matches. Each
+/// search is linear, but removing every match can rescan the rest of a
+/// line per match (`.*x|y` on a long line), so the total is bounded too.
+pub const REGEX_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Remove every match of `re`, one line at a time (`.` never crosses a
+/// line, and short lines keep each search short), stopping at `deadline`.
+fn remove_matches(
+    text: &str,
+    re: &regex::Regex,
+    deadline: std::time::Instant,
+) -> Result<String, PipelineError> {
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let mut last = 0;
+        for m in re.find_iter(line) {
+            if std::time::Instant::now() > deadline {
+                return Err(PipelineError::Regex(format!(
+                    "took longer than {} ms on this page; simplify the pattern",
+                    REGEX_BUDGET.as_millis()
+                )));
+            }
+            out.push_str(&line[last..m.start()]);
+            last = m.end();
+        }
+        out.push_str(&line[last..]);
+    }
+    Ok(out)
+}
+
 fn ignore(mut text: String, options: &Options<'_>) -> Result<String, PipelineError> {
+    let deadline = std::time::Instant::now() + REGEX_BUDGET;
     for needle in options.ignore_text {
         text = if options.ignore_case {
             let re = Regex::new(&format!("(?i){}", regex::escape(needle)))
                 .map_err(|e| PipelineError::Regex(e.to_string()))?;
-            re.replace_all(&text, "").into_owned()
+            remove_matches(&text, &re, deadline)?
         } else {
             text.replace(needle.as_str(), "")
         };
     }
     for p in options.ignore_regex {
         let re = pattern::compile(p).map_err(PipelineError::Regex)?;
-        text = re.replace_all(&text, "").into_owned();
+        text = remove_matches(&text, &re, deadline)?;
     }
     if options.ignore_whitespace {
         text = text
@@ -329,6 +397,51 @@ mod tests {
             },
         );
         assert_eq!(exact, "Price: 10\n");
+    }
+
+    #[test]
+    fn json_path_selections_are_bounded() {
+        let big = format!(r#"{{"a":["{}"]}}"#, "x".repeat(200_000));
+        let path = format!("$.a[{}]", vec!["0"; 60].join(","));
+        let err = run(
+            &big,
+            None,
+            &Options {
+                extract_mode: "json",
+                json_path: Some(&path),
+                ..Default::default()
+            },
+            &HtmlLimits::default(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("more than"), "{err}");
+    }
+
+    #[test]
+    fn regex_removal_stays_fast_on_long_lines_of_matches() {
+        // A pattern documented as quadratic for replace_all on one line.
+        let ignore_regex = strings(&[".*[^A-Z]|[A-Z]"]);
+        let body: String = (0..2000).map(|_| "A".repeat(500) + "\n").collect();
+        let started = std::time::Instant::now();
+        let out = run(
+            &body,
+            Some("text/plain"),
+            &Options {
+                ignore_regex: &ignore_regex,
+                ..Default::default()
+            },
+            &HtmlLimits::default(),
+        );
+        // Either it finishes or it stops at the budget; it never runs on.
+        match out {
+            Ok(out) => assert_eq!(out.text, ""),
+            Err(e) => assert!(e.to_string().contains("took longer"), "{e}"),
+        }
+        assert!(
+            started.elapsed() < REGEX_BUDGET * 3,
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

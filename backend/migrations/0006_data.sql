@@ -2,6 +2,17 @@
 -- import/export (Epic 15). New tables hang off watches by foreign key where
 -- they belong to one, so workspace scoping can be added through joins.
 
+-- Storage accounting (#169): sizes are computed once on insert, and the
+-- covering indexes let per-watch sums run as index-only scans. These come
+-- first so the migration locks snapshots, changes and then watches, the same
+-- order a previous-version worker's check uses, so the two never deadlock.
+-- Adding the stored columns rewrites both tables.
+ALTER TABLE snapshots
+    ADD COLUMN size_bytes integer GENERATED ALWAYS AS
+        (COALESCE(octet_length(body), 0) + COALESCE(octet_length(error), 0)) STORED;
+ALTER TABLE changes
+    ADD COLUMN size_bytes integer GENERATED ALWAYS AS (octet_length(diff)) STORED;
+
 -- Extraction, ignore options, triggers, request options, schedules,
 -- selector health and per-watch retention. The API validates every value;
 -- the checks here only keep the shapes sane.
@@ -27,7 +38,11 @@ ALTER TABLE watches
                                     CHECK (jsonb_typeof(schedule) = 'object'),
     -- Checks in a row where the include selectors matched nothing.
     ADD COLUMN include_empty_checks integer NOT NULL DEFAULT 0 CHECK (include_empty_checks >= 0),
-    -- Overrides of the global retention policy; NULL inherits, 0 keeps forever.
+    -- The `updated_at` of the configuration the last completed comparison
+    -- used. Cached validators are only sent while it still matches, so an
+    -- edit made during a check is never answered with "not modified".
+    ADD COLUMN compared_version     timestamptz NULL,
+    -- Overrides of the global retention policy; NULL inherits, 0 disables that limit.
     ADD COLUMN retention_days       integer NULL CHECK (retention_days >= 0),
     ADD COLUMN retention_snapshots  integer NULL CHECK (retention_snapshots >= 0);
 
@@ -47,14 +62,6 @@ CREATE TABLE watch_tags (
 );
 
 CREATE INDEX watch_tags_tag_idx ON watch_tags (tag_id);
-
--- Storage accounting (#169): sizes are computed once on insert, and the
--- covering indexes let per-watch sums run as index-only scans.
-ALTER TABLE snapshots
-    ADD COLUMN size_bytes integer GENERATED ALWAYS AS
-        (COALESCE(octet_length(body), 0) + COALESCE(octet_length(error), 0)) STORED;
-ALTER TABLE changes
-    ADD COLUMN size_bytes integer GENERATED ALWAYS AS (octet_length(diff)) STORED;
 
 CREATE INDEX snapshots_watch_size_idx ON snapshots (watch_id) INCLUDE (size_bytes);
 CREATE INDEX changes_watch_size_idx ON changes (watch_id) INCLUDE (size_bytes);

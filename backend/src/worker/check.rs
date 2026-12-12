@@ -119,9 +119,10 @@ pub async fn run_with(
         .unwrap_or_default()
         .to_owned();
     let previous = snapshots::latest_good(pool, watch.id).await?;
-    // Validators are only sent once a check has finished since the last
-    // edit, so a filter change is never answered with "not modified".
-    let checked_since_edit = watch.last_checked_at.is_some_and(|t| t >= watch.updated_at);
+    // Validators are only sent when the last finished comparison used the
+    // current configuration, so an edit (even one made while a check was
+    // running) is never answered with "not modified".
+    let checked_since_edit = watch.compared_version == Some(watch.updated_at);
     let validators = previous
         .as_ref()
         .filter(|_| checked_since_edit)
@@ -354,7 +355,15 @@ async fn robots_allow(
         path.push('?');
         path.push_str(query);
     }
-    Ok(text.is_none_or(|t| robots::allows(&t, fetcher.robots_agent(), &path)))
+    // Rules are matched against the user agent this watch actually sends.
+    let agent = watch
+        .config
+        .request
+        .user_agent
+        .as_deref()
+        .map(robots::product_token);
+    let agent = agent.as_deref().unwrap_or(fetcher.robots_agent());
+    Ok(text.is_none_or(|t| robots::allows(&t, agent, &path)))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -379,9 +388,14 @@ async fn record_page(
     let hash = content_hash(&body);
     let mut tx = pool.begin().await?;
     if !page.not_modified() {
-        let empty_checks =
-            watches::record_include_health(&mut *tx, watch.id, include_matched_nothing).await?;
-        if empty_checks == SELECTOR_WARN_THRESHOLD {
+        let empty_checks = watches::record_include_health(
+            &mut *tx,
+            watch.id,
+            include_matched_nothing,
+            watch.updated_at,
+        )
+        .await?;
+        if empty_checks == Some(SELECTOR_WARN_THRESHOLD) {
             tracing::warn!(
                 watch_id = %watch.id,
                 checks = empty_checks,
@@ -404,13 +418,14 @@ async fn record_page(
             )
             .await?;
         }
-        watches::finish_at(
+        watches::finish_versioned(
             &mut *tx,
             watch.id,
             watch.claimed_at,
             at.checked_at,
             Finish::Unchanged,
             at.next,
+            Some(watch.updated_at),
         )
         .await?;
         tx.commit().await?;
@@ -499,13 +514,14 @@ async fn record_page(
     } else {
         Finish::Baseline
     };
-    watches::finish_at(
+    watches::finish_versioned(
         &mut *tx,
         watch.id,
         watch.claimed_at,
         at.checked_at,
         finish,
         at.next,
+        Some(watch.updated_at),
     )
     .await?;
     tx.commit().await?;
@@ -665,13 +681,14 @@ async fn record_error(
             .await?;
         }
     }
-    watches::finish_at(
+    watches::finish_versioned(
         &mut *tx,
         watch.id,
         watch.claimed_at,
         at.checked_at,
         Finish::Failed(&message),
         at.next,
+        Some(watch.updated_at),
     )
     .await?;
     tx.commit().await?;

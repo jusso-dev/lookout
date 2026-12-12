@@ -204,10 +204,14 @@ impl Fetcher {
     /// any fetch. A request with custom headers or a body only follows
     /// redirects within its origin, so credentials never reach another site.
     /// A per-watch timeout can shorten `LOOKOUT_FETCH_TIMEOUT_SECS`, never
-    /// lengthen it, so checks stay inside the worker's lease.
+    /// lengthen it. It bounds one attempt; retries add to the total.
+    ///
+    /// POST is never sent twice: it gets one attempt and no 304 recovery,
+    /// since the server may have acted on the first request.
     ///
     /// A 304 with an `ETag` that differs from the one sent means the server's
-    /// validators cannot be trusted, so the page is fetched again in full.
+    /// validators cannot be trusted, so the page is fetched again in full. A
+    /// 304 to that unconditional request is unusable.
     pub async fn fetch_request<F: Future<Output = ()>>(
         &self,
         url: &Url,
@@ -216,7 +220,17 @@ impl Fetcher {
         pace: impl Fn() -> F,
     ) -> FetchResult {
         let result = self.fetch_retrying(url, request, validators, &pace).await;
+        let is_post = request.method.eq_ignore_ascii_case("POST");
         let inconsistent = match &result.outcome {
+            Ok(page) if page.not_modified() && is_post => {
+                return FetchResult {
+                    outcome: Err(FetchError::unusable(
+                        page,
+                        "304 Not Modified in answer to a POST".into(),
+                    )),
+                    ..result
+                };
+            }
             Ok(page) if page.not_modified() => {
                 validators.is_empty()
                     || page
@@ -234,6 +248,14 @@ impl Fetcher {
         let mut full = self
             .fetch_retrying(url, request, &Validators::default(), &pace)
             .await;
+        if let Ok(page) = &full.outcome
+            && page.not_modified()
+        {
+            full.outcome = Err(FetchError::unusable(
+                page,
+                "304 Not Modified to an unconditional request".into(),
+            ));
+        }
         full.attempts += result.attempts;
         full.duration += result.duration;
         full
@@ -253,6 +275,8 @@ impl Fetcher {
             pace().await;
             let outcome = self.fetch_once(url, request, validators).await;
             let delay = match &outcome {
+                // A POST may have been acted on before it failed.
+                Err(_) if request.method.eq_ignore_ascii_case("POST") => None,
                 Err(e) if e.is_retryable() => self.retry.next_delay(attempt, e.retry_after, waited),
                 _ => None,
             };

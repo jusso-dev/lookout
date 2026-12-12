@@ -13,7 +13,10 @@
 //!   compares against) and its trusted baseline are never pruned;
 //! - a snapshot referenced by a remaining change is never pruned;
 //! - a change is only pruned once it is reviewed and its newer snapshot is
-//!   outside the policy, so unreviewed changes keep their evidence.
+//!   outside the policy, so unreviewed changes keep their evidence, and
+//!   not while one of its alert deliveries is unfinished or inside the
+//!   delivery window;
+//! - an error snapshot is kept while a change refers to it.
 //!
 //! Failed fetches, finished alert deliveries and audit entries have their
 //! own age limits.
@@ -23,7 +26,7 @@ use std::time::Instant;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 
 use crate::db::{audit, settings};
 
@@ -199,11 +202,16 @@ const EXPIRED: &str = "\
           AND ((p.keep > 0 AND r.rn > p.keep) \
                OR (p.days > 0 AND r.fetched_at < now() - make_interval(days => p.days))))";
 
-/// Reviewed changes into an expired snapshot.
+/// Reviewed changes into an expired snapshot, unless an alert delivery
+/// still has to be kept: one not yet finished, or one younger than the
+/// delivery window (`$4` days, 0 keeps them forever).
 const PRUNABLE_CHANGES: &str = "\
     prunable_changes AS ( \
         SELECT c.id FROM changes c \
-        WHERE c.reviewed_at IS NOT NULL AND c.to_snapshot_id IN (SELECT id FROM expired))";
+        WHERE c.reviewed_at IS NOT NULL AND c.to_snapshot_id IN (SELECT id FROM expired) \
+          AND NOT EXISTS (SELECT 1 FROM alert_deliveries d WHERE d.change_id = c.id \
+              AND (d.status NOT IN ('sent', 'dead') OR $4 = 0 \
+                   OR d.created_at >= now() - make_interval(days => $4))))";
 
 /// Expired snapshots no change still needs. In a dry run, changes that
 /// would be pruned do not protect their snapshots.
@@ -226,6 +234,7 @@ pub async fn prune(
     let (policy, _) = global(pool, defaults).await?;
     let days = policy.days as i32;
     let keep = policy.snapshots as i32;
+    let deliveries_days = policy.deliveries_days as i32;
     let batch = i64::from(batch.max(1));
     let mut report = Report {
         dry_run,
@@ -235,11 +244,13 @@ pub async fn prune(
 
     let ctes = format!("WITH {EXPIRED}, {PRUNABLE_CHANGES}, {PRUNABLE_SNAPSHOTS}");
     if dry_run {
-        let (changes, snapshots, bytes): (i64, i64, i64) =
+        let (changes, snapshots, cascaded, bytes): (i64, i64, i64, i64) =
             sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "{ctes} SELECT \
                      (SELECT count(*) FROM prunable_changes), \
                      (SELECT count(*) FROM prunable_snapshots), \
+                     (SELECT count(*) FROM alert_deliveries \
+                        WHERE change_id IN (SELECT id FROM prunable_changes)), \
                      (SELECT COALESCE(sum(size_bytes), 0) FROM changes \
                         WHERE id IN (SELECT id FROM prunable_changes))::bigint \
                    + (SELECT COALESCE(sum(size_bytes), 0) FROM snapshots \
@@ -248,10 +259,12 @@ pub async fn prune(
             .bind(days)
             .bind(keep)
             .bind(true)
+            .bind(deliveries_days)
             .fetch_one(pool)
             .await?;
         report.changes = changes;
         report.snapshots = snapshots;
+        report.deliveries = cascaded;
         report.bytes = bytes;
     } else {
         let (n, b) = drain(
@@ -259,15 +272,20 @@ pub async fn prune(
             batch,
             |limit| {
                 format!(
-                    "{ctes}, d AS (DELETE FROM changes WHERE id IN \
-                    (SELECT id FROM prunable_changes LIMIT {limit}) RETURNING size_bytes) \
-                 SELECT count(*), COALESCE(sum(size_bytes), 0)::bigint FROM d"
+                    "{ctes}, gone AS (SELECT id FROM prunable_changes LIMIT {limit}), \
+                     cascaded AS (SELECT count(*) AS n FROM alert_deliveries \
+                        WHERE change_id IN (SELECT id FROM gone)), \
+                     d AS (DELETE FROM changes WHERE reviewed_at IS NOT NULL \
+                        AND id IN (SELECT id FROM gone) RETURNING size_bytes) \
+                 SELECT count(*), COALESCE(sum(size_bytes), 0)::bigint, \
+                     (SELECT n FROM cascaded) FROM d"
                 )
             },
-            (days, keep),
+            (days, keep, deliveries_days),
         )
         .await?;
-        report.changes = n;
+        report.changes = n.0;
+        report.deliveries = n.1;
         report.bytes += b;
         let (n, b) = drain(
             pool,
@@ -279,27 +297,30 @@ pub async fn prune(
                  SELECT count(*), COALESCE(sum(size_bytes), 0)::bigint FROM d"
                 )
             },
-            (days, keep),
+            (days, keep, deliveries_days),
         )
         .await?;
-        report.snapshots = n;
+        report.snapshots = n.0;
         report.bytes += b;
     }
 
-    // Failed fetches are never a baseline and never referenced by a change.
+    // Failed fetches are never a baseline. A status change (2xx to an error)
+    // points at its error snapshot; that snapshot is kept while the change is.
     let (n, b) = by_age(
         pool,
         dry_run,
         batch,
         policy.errors_days,
         "snapshots",
-        "error IS NOT NULL AND fetched_at",
+        "error IS NOT NULL AND NOT EXISTS (SELECT 1 FROM changes c \
+             WHERE c.to_snapshot_id = snapshots.id OR c.from_snapshot_id = snapshots.id) \
+         AND fetched_at",
         "size_bytes",
     )
     .await?;
     report.error_snapshots = n;
     report.bytes += b;
-    report.deliveries = by_age(
+    report.deliveries += by_age(
         pool,
         dry_run,
         batch,
@@ -358,25 +379,31 @@ pub async fn last_run(pool: &PgPool) -> sqlx::Result<Option<Report>> {
         .and_then(|v| serde_json::from_value(v).ok()))
 }
 
-/// Run a batched delete until a batch comes back short.
+/// Run a batched delete until a batch comes back short. Each statement
+/// returns `(rows, bytes)` and optionally a third count (cascaded rows).
 async fn drain(
     pool: &PgPool,
     batch: i64,
     sql: impl Fn(i64) -> String,
-    (days, keep): (i32, i32),
-) -> sqlx::Result<(i64, i64)> {
-    let (mut rows, mut bytes) = (0, 0);
+    (days, keep, deliveries_days): (i32, i32, i32),
+) -> sqlx::Result<((i64, i64), i64)> {
+    let (mut rows, mut extra, mut bytes) = (0, 0, 0);
     loop {
-        let (n, b): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(sql(batch)))
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql(batch)))
             .bind(days)
             .bind(keep)
             .bind(false)
+            .bind(deliveries_days)
             .fetch_one(pool)
             .await?;
+        let n: i64 = row.try_get(0)?;
         rows += n;
-        bytes += b;
+        bytes += row.try_get::<i64, _>(1)?;
+        if row.len() > 2 {
+            extra += row.try_get::<Option<i64>, _>(2)?.unwrap_or(0);
+        }
         if n < batch {
-            return Ok((rows, bytes));
+            return Ok(((rows, extra), bytes));
         }
     }
 }

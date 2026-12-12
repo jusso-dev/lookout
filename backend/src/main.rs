@@ -240,8 +240,8 @@ async fn reencrypt_after_rotation(config: &Config, pool: &sqlx::PgPool) -> Resul
     };
     let n = db::channels::reencrypt_secrets(pool, keys).await?;
     tracing::info!(
-        channels = n,
-        "channel secrets re-encrypted with LOOKOUT_SECRET_KEY; LOOKOUT_SECRET_KEY_PREVIOUS can now be removed"
+        secrets = n,
+        "channel secrets and watch request headers re-encrypted with LOOKOUT_SECRET_KEY; LOOKOUT_SECRET_KEY_PREVIOUS can now be removed"
     );
     Ok(())
 }

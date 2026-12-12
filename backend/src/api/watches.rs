@@ -36,7 +36,7 @@ pub const MAX_ALLOWLIST: usize = 100;
 /// POST and PATCH body. Fields are raw JSON so a wrong type gets a per-field
 /// message instead of a generic parse error. An absent field is `None`; an
 /// explicit `null` is `Some(Value::Null)`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WatchBody {
     #[serde(default, deserialize_with = "present")]
@@ -123,8 +123,14 @@ pub fn validate_new(
         errors.add("interval_secs", "is required");
     }
     let mut config = WatchConfig::default();
+    // On create, `name: null` means "derive it from the URL", like omitting it.
+    let derive_name = matches!(body.name, None | Some(Value::Null));
+    let body = &WatchBody {
+        name: if derive_name { None } else { body.name.clone() },
+        ..body.clone()
+    };
     apply(body, &mut config, id, rules, &mut errors);
-    if matches!(body.name, None | Some(Value::Null)) {
+    if derive_name {
         config.name = default_name(&config.url);
     }
     if errors.is_empty() {
@@ -143,6 +149,7 @@ pub fn apply(
     rules: Rules<'_>,
     errors: &mut FieldErrors,
 ) {
+    let stored_url = config.url.clone();
     macro_rules! set {
         ($field:ident, $validate:expr) => {
             if let Some(v) = optional(errors, stringify!($field), &body.$field, $validate) {
@@ -207,6 +214,8 @@ pub fn apply(
             }
         }
     }
+    // Saved credentials do not follow the watch to another origin.
+    let moved = !stored_url.is_empty() && !same_origin(&stored_url, &config.url);
     match &body.request {
         None => {}
         Some(Value::Null) => {
@@ -215,7 +224,7 @@ pub fn apply(
         }
         Some(v) => {
             if let Some((options, sealed)) =
-                errors.check("request", validate_request(v, config, id, rules))
+                errors.check("request", validate_request(v, config, id, rules, !moved))
             {
                 config.request = sqlx::types::Json(options);
                 config.request_secret = sealed;
@@ -224,6 +233,35 @@ pub fn apply(
     }
     if config.json_path.is_some() && config.extract_mode != "json" {
         errors.add("json_path", "is only used when extract_mode is json");
+    }
+    if config.extract_mode == "json" && config.request.method == "HEAD" {
+        errors.add(
+            "request",
+            "HEAD returns no body, so it cannot be used with extract_mode json",
+        );
+    }
+    // The effective method, including the GET default, must be allowed.
+    if (body.request.is_some() || stored_url.is_empty())
+        && let Err(e) = request::check_method(&config.request.method, &rules.data.allowed_methods)
+    {
+        errors.add("request", e);
+    }
+    // Stored header values and bodies were entered for one site; never send
+    // them to another. Moving a watch to a new origin needs them re-entered
+    // (or the request cleared) in the same update.
+    if moved && body.request.is_none() && config.request_secret.is_some() {
+        errors.add(
+            "request",
+            "the URL moves to another site: send the request again with its header \
+             values and body (or null to clear it), so stored credentials are not sent there",
+        );
+    }
+}
+
+fn same_origin(a: &str, b: &str) -> bool {
+    match (url::Url::parse(a), url::Url::parse(b)) {
+        (Ok(a), Ok(b)) => a.origin() == b.origin(),
+        _ => false,
     }
 }
 
@@ -465,11 +503,12 @@ pub async fn schedule_preview(
     errors.into_result()?;
     let (spec, interval) = (schedule.unwrap_or_default(), interval.unwrap_or(3600));
     let compiled = Schedule::compile(&spec, tz).map_err(|_| ApiError::internal())?;
-    let next_runs = compiled.upcoming(
-        chrono::Utc::now(),
-        chrono::Duration::seconds(interval.into()),
-        5,
-    );
+    // The first run of a new watch may be now (an interval schedule inside
+    // its window); the rest follow from it.
+    let interval = chrono::Duration::seconds(interval.into());
+    let first = compiled.first_run(chrono::Utc::now(), interval);
+    let mut next_runs = vec![first];
+    next_runs.extend(compiled.upcoming(first, interval, 4));
     Ok(Json(SchedulePreview {
         description: compiled.describe(),
         schedule: spec,
@@ -785,11 +824,14 @@ fn validate_request(
     config: &WatchConfig,
     id: Uuid,
     rules: Rules<'_>,
+    inherit: bool,
 ) -> Result<(RequestOptions, Option<Vec<u8>>), String> {
     const NO_KEY: &str =
         "header values and bodies are stored encrypted; set LOOKOUT_SECRET_KEY first";
     let stored = match (&config.request_secret, rules.keys) {
         (None, _) => RequestSecret::default(),
+        // Not carried to another origin: values must be sent again.
+        (Some(_), _) if !inherit => RequestSecret::default(),
         (Some(_), None) => return Err(NO_KEY.into()),
         (Some(sealed), Some(keys)) => {
             RequestSecret::open(keys, sealed, id).map_err(|e| e.to_string())?

@@ -20,13 +20,24 @@ use sxd_xpath::{Context, Factory, Value, XPath};
 /// Longest expression accepted, in characters.
 pub const MAX_LEN: usize = 500;
 
-/// Axes that scan most of the document from every node.
-const SLOW_AXES: &[&str] = &["following::", "preceding::"];
+/// Axes that scan many nodes from every candidate: a predicate using one
+/// makes evaluation quadratic (`//div[following-sibling::div]`).
+const SLOW_AXES: &[&str] = &[
+    "following",
+    "following-sibling",
+    "preceding",
+    "preceding-sibling",
+    "ancestor",
+    "ancestor-or-self",
+    "descendant",
+    "descendant-or-self",
+];
 
 /// Compile an XPath expression, refusing the constructs that make
 /// evaluation slow on large pages: paths inside predicates (`//a[.//b]`,
 /// `//a[count(//b) > 1]`), which run once per candidate node, and the
-/// `following`/`preceding` axes.
+/// `following`, `preceding` and other scanning axes. Anything inside string
+/// literals is ignored by these checks.
 pub fn parse(expression: &str) -> Result<XPath, String> {
     let expr = expression.trim();
     if expr.is_empty() {
@@ -35,8 +46,10 @@ pub fn parse(expression: &str) -> Result<XPath, String> {
     if expr.chars().count() > MAX_LEN {
         return Err(format!("is longer than {MAX_LEN} characters"));
     }
-    if SLOW_AXES.iter().any(|axis| expr.contains(axis)) {
-        return Err("uses the following:: or preceding:: axis, which is not supported".into());
+    if let Some(axis) = slow_axis(expr) {
+        return Err(format!(
+            "uses the {axis}:: axis, which is not supported (use // paths instead)"
+        ));
     }
     if has_nested_path(expr) {
         return Err("uses a path inside a predicate, which is not supported".into());
@@ -45,6 +58,46 @@ pub fn parse(expression: &str) -> Result<XPath, String> {
         .build(expr)
         .map_err(|e| format!("is not a valid XPath expression ({e})"))?
         .ok_or_else(|| "is an empty XPath expression".into())
+}
+
+/// `expr` with string literals blanked out.
+fn unquoted(expr: &str) -> String {
+    let mut quote = None;
+    expr.chars()
+        .map(|c| match (quote, c) {
+            (Some(q), c) if c == q => {
+                quote = None;
+                ' '
+            }
+            (Some(_), _) => ' ',
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                ' '
+            }
+            (None, c) => c,
+        })
+        .collect()
+}
+
+/// The first scanning axis used outside string literals.
+fn slow_axis(expr: &str) -> Option<&'static str> {
+    let code = unquoted(expr);
+    let mut found = None;
+    for (i, _) in code.match_indices("::") {
+        let name: String = code[..i]
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if let Some(axis) = SLOW_AXES.iter().find(|a| **a == name) {
+            found = Some(*axis);
+            break;
+        }
+    }
+    found
 }
 
 /// A `/` inside `[...]`, outside string literals.
@@ -86,6 +139,7 @@ pub fn select(html: &Html, xpaths: &[&XPath]) -> Result<Vec<Vec<NodeId>>, String
                 return Err("must select nodes, not a number, string or boolean".into());
             };
             let mut out: Vec<NodeId> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
             for node in nodes.document_order() {
                 let element = match node {
                     XNode::Element(e) => Some(e),
@@ -94,7 +148,7 @@ pub fn select(html: &Html, xpaths: &[&XPath]) -> Result<Vec<Vec<NodeId>>, String
                     _ => None,
                 };
                 if let Some(id) = element.and_then(|e| ids.get(&e))
-                    && out.last() != Some(id)
+                    && seen.insert(*id)
                 {
                     out.push(*id);
                 }
@@ -182,6 +236,8 @@ mod tests {
         assert_eq!(run(page, "//h1/@id"), ["<h1 id=\"t\">News</h1>"]);
         assert_eq!(run(page, "(//p)[1]"), ["<p class=\"a\">One</p>"]);
         assert_eq!(run(page, "//p[contains(., 'Tw')] | //footer").len(), 2);
+        // An element selected through its text and directly counts once.
+        assert_eq!(run("<p>a<b>x</b>c</p>", "//p/text() | //b").len(), 2);
         assert!(run(page, "//nav").is_empty());
     }
 
@@ -202,14 +258,18 @@ mod tests {
             ("//a[//b]", "inside a predicate"),
             ("//a[count(//b) > 1]", "inside a predicate"),
             ("//a/following::b", "following"),
+            ("//div[following-sibling::div]", "following-sibling"),
+            ("//p/ancestor::div", "ancestor"),
             ("//a[", "not a valid"),
             ("", "empty"),
         ] {
             let err = parse(bad).unwrap_err();
             assert!(err.contains(msg), "{bad}: {err}");
         }
-        // Slashes inside string literals are fine.
+        // Slashes and axis names inside string literals are fine.
         assert!(parse("//a[@href='/x/y']").is_ok());
+        assert!(parse("//a[@title='preceding::']").is_ok());
+        assert!(parse("//p/parent::div | //b/child::i").is_ok());
         assert!(parse("//div[@class='x']/p[2]").is_ok());
     }
 

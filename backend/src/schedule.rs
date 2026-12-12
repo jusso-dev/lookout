@@ -258,6 +258,12 @@ impl ActiveHours {
                     resolve(tz, day, self.start)?,
                     resolve(tz, end_day, self.end)?,
                 );
+                // A window that a daylight saving gap swallows resolves to a
+                // start at or after its end; it never opens that day.
+                if start >= end {
+                    day = day.tomorrow().ok()?;
+                    continue;
+                }
                 if start <= at && at < end {
                     return Some(at);
                 }
@@ -374,6 +380,20 @@ mod tests {
         assert_eq!(
             s.first_run(utc("2026-02-28T01:00:00Z"), HOUR),
             utc("2026-03-01T22:00:00Z")
+        );
+    }
+
+    #[test]
+    fn window_inside_a_dst_gap_is_skipped() {
+        // New York has no 02:00-03:00 on 2026-03-08, so that day's window
+        // never opens; the next opening is 9 March 02:30 EDT (06:30Z).
+        let s = compile(serde_json::json!({
+            "timezone": "America/New_York",
+            "active_hours": {"start": "02:30", "end": "03:00"}
+        }));
+        assert_eq!(
+            s.first_run(utc("2026-03-08T06:00:00Z"), HOUR),
+            utc("2026-03-09T06:30:00Z")
         );
     }
 
