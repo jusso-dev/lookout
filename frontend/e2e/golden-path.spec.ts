@@ -12,6 +12,7 @@ test("add a watch, review a change, pause and delete", async ({ page }) => {
   await page.getByRole("textbox", { name: /Name/ }).fill("Shop");
 
   // Filter preview before saving.
+  await page.getByRole("tab", { name: /^Filters/ }).click();
   await page.getByRole("button", { name: "Add ignore selector" }).click();
   await page.getByRole("textbox", { name: "Ignore selector 1" }).fill(".clock");
   const preview = page.getByRole("region", { name: "Filter preview" });

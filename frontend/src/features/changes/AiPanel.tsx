@@ -9,7 +9,7 @@ import { useConfig } from "../../config";
 import { aiState, formatConfidence, verdictInfo } from "../../lib/ai";
 import { useAnalyseChange } from "./hooks";
 
-export const AI_DOCS_URL = "https://github.com/jusso-dev/lookout/tree/main/docs";
+export const AI_DOCS_URL = "https://github.com/jusso-dev/lookout/blob/main/docs/ai.md";
 
 /**
  * AI summary, verdict, confidence and reasons for a change. Every value is

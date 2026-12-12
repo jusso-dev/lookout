@@ -1,6 +1,8 @@
 import type { ApiClient } from "./client";
 import type {
+  AiStatusInfo,
   ApiToken,
+  BulkImportInput,
   ChangeDetail,
   Channel,
   ChannelInput,
@@ -9,13 +11,25 @@ import type {
   Delivery,
   FilterPreview,
   FilterPreviewInput,
+  ImportJobSummary,
+  ImportReport,
   Items,
   Me,
   Member,
+  PruneReport,
+  RetentionOverrides,
+  RetentionSettings,
   Role,
-  Rule,
+  RuleList,
+  SchedulePreview,
+  SchedulePreviewInput,
   SessionInfo,
   SessionState,
+  StorageSummary,
+  Tag,
+  TagList,
+  WatchRetention,
+  WatchStorageUsage,
   Workspace,
   ChangeSummary,
   CursorPage,
@@ -34,21 +48,31 @@ const enc = encodeURIComponent;
 export function createEndpoints(client: ApiClient) {
   const r = client.request.bind(client);
   return {
-    listWatches: (p: { limit: number; offset: number }, signal?: Signal) =>
+    baseUrl: client.baseUrl,
+    listWatches: (p: { limit: number; offset: number; tag?: string | null }, signal?: Signal) =>
       r<OffsetPage<Watch>>("GET", "/watches", { query: p, signal }),
     getWatch: (id: string, signal?: Signal) => r<Watch>("GET", `/watches/${enc(id)}`, { signal }),
     createWatch: (body: WatchInput) => r<Watch>("POST", "/watches", { body }),
     updateWatch: (id: string, body: WatchPatch) =>
       r<Watch>("PATCH", `/watches/${enc(id)}`, { body }),
     deleteWatch: (id: string) => r<undefined>("DELETE", `/watches/${enc(id)}`),
-    /** Not in the wave-1 contract yet; Epic 1 lists it as "run now". */
+    /** Queue a check now. */
     checkWatch: (id: string) => r<unknown>("POST", `/watches/${enc(id)}/check`),
+    setWatchBaseline: (id: string, snapshotId: string) =>
+      r<Watch>("PUT", `/watches/${enc(id)}/baseline`, { body: { snapshot_id: snapshotId } }),
+    clearWatchBaseline: (id: string) => r<Watch>("DELETE", `/watches/${enc(id)}/baseline`),
+    setWatchTags: (id: string, tagIds: string[]) =>
+      r<Watch>("PUT", `/watches/${enc(id)}/tags`, { body: { tag_ids: tagIds } }),
+    getWatchRetention: (id: string, signal?: Signal) =>
+      r<WatchRetention>("GET", `/watches/${enc(id)}/retention`, { signal }),
+    getWatchStorage: (id: string, signal?: Signal) =>
+      r<WatchStorageUsage>("GET", `/watches/${enc(id)}/storage`, { signal }),
 
     listWatchChanges: (id: string, p: { cursor?: string | null; limit: number }, signal?: Signal) =>
       r<CursorPage<ChangeSummary>>("GET", `/watches/${enc(id)}/changes`, { query: p, signal }),
     listWatchSnapshots: (
       id: string,
-      p: { cursor?: string | null; limit: number },
+      p: { cursor?: string | null; limit: number; errors?: boolean },
       signal?: Signal,
     ) => r<CursorPage<Snapshot>>("GET", `/watches/${enc(id)}/snapshots`, { query: p, signal }),
 
@@ -62,6 +86,7 @@ export function createEndpoints(client: ApiClient) {
     unreviewChange: (id: string) => r<unknown>("DELETE", `/changes/${enc(id)}/review`),
     /** Epic 5: re-run AI analysis. Ships with the AI backend. */
     analyseChange: (id: string) => r<unknown>("POST", `/changes/${enc(id)}/analyse`),
+    getAiStatus: (signal?: Signal) => r<AiStatusInfo>("GET", "/ai/status", { signal }),
     listChangeDeliveries: (id: string, signal?: Signal) =>
       r<{ items: Delivery[] }>("GET", `/changes/${enc(id)}/deliveries`, { signal }),
 
@@ -85,9 +110,35 @@ export function createEndpoints(client: ApiClient) {
         body: { channel_ids: channelIds },
       }),
 
-    listRules: (signal?: Signal) => r<{ items: Rule[] }>("GET", "/rules", { signal }),
+    listRules: (signal?: Signal) => r<RuleList>("GET", "/rules", { signal }),
     previewFilters: (body: FilterPreviewInput, signal?: Signal) =>
       r<FilterPreview>("POST", "/filters/preview", { body, signal }),
+    previewSchedule: (body: SchedulePreviewInput, signal?: Signal) =>
+      r<SchedulePreview>("POST", "/schedules/preview", { body, signal }),
+
+    listTags: (signal?: Signal) => r<TagList>("GET", "/tags", { signal }),
+    createTag: (body: { name: string; colour?: string }) => r<Tag>("POST", "/tags", { body }),
+    updateTag: (id: string, body: { name?: string; colour?: string }) =>
+      r<Tag>("PATCH", `/tags/${enc(id)}`, { body }),
+    deleteTag: (id: string) => r<undefined>("DELETE", `/tags/${enc(id)}`),
+
+    getRetentionSettings: (signal?: Signal) =>
+      r<RetentionSettings>("GET", "/settings/retention", { signal }),
+    updateRetentionSettings: (body: RetentionOverrides) =>
+      r<RetentionSettings>("PUT", "/settings/retention", { body }),
+    prune: (dryRun: boolean) =>
+      r<PruneReport>("POST", "/admin/prune", { query: dryRun ? { dry_run: true } : undefined }),
+    getStorage: (signal?: Signal) => r<StorageSummary>("GET", "/storage", { signal }),
+
+    bulkImportWatches: (body: BulkImportInput, dryRun: boolean) =>
+      r<ImportReport>("POST", "/watches/bulk", {
+        query: dryRun ? { dry_run: true } : undefined,
+        body,
+      }),
+    listImportJobs: (signal?: Signal) =>
+      r<Items<ImportJobSummary>>("GET", "/import/jobs", { signal }),
+    getImportJob: (id: string, signal?: Signal) =>
+      r<ImportReport>("GET", `/import/jobs/${enc(id)}`, { signal }),
 
     getSession: (signal?: Signal) => r<SessionState>("GET", "/auth/session", { signal }),
     setup: (body: {

@@ -1,4 +1,10 @@
-import { formatInterval, formatRelative, hostOf } from "./format";
+import {
+  formatBytes,
+  formatDateTimeInZone,
+  formatInterval,
+  formatRelative,
+  hostOf,
+} from "./format";
 
 describe("formatInterval", () => {
   it.each([
@@ -30,5 +36,27 @@ describe("hostOf", () => {
   it("extracts host or falls back", () => {
     expect(hostOf("https://a.example:8443/x")).toBe("a.example:8443");
     expect(hostOf("not a url")).toBe("not a url");
+  });
+});
+
+describe("formatBytes", () => {
+  it.each([
+    [0, "0 B"],
+    [-5, "0 B"],
+    [512, "512 B"],
+    [1536, "1.5 KB"],
+    [5 * 1024 * 1024, "5 MB"],
+  ])("%i -> %s", (n, expected) => {
+    expect(formatBytes(n)).toBe(expected);
+  });
+});
+
+describe("formatDateTimeInZone", () => {
+  it("formats in the requested IANA zone and falls back on invalid zones", () => {
+    const out = formatDateTimeInZone("2026-12-13T09:00:00Z", "Australia/Sydney", "en-AU");
+    expect(out).toMatch(/2026/);
+    const fallback = formatDateTimeInZone("2026-12-13T09:00:00Z", "Mars/Base", "en-US");
+    expect(fallback).toMatch(/UTC/);
+    expect(formatDateTimeInZone("not-a-date", "UTC")).toBe("not-a-date");
   });
 });

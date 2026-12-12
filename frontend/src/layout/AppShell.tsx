@@ -12,6 +12,8 @@ const NAV = [
   { to: "/", label: "Review queue", end: true },
   { to: "/watches", label: "Watches", end: false },
   { to: "/channels", label: "Channels", end: false },
+  { to: "/storage", label: "Storage", end: false },
+  { to: "/import-export", label: "Import / Export", end: false },
   { to: "/settings", label: "Settings", end: false },
 ] as const;
 

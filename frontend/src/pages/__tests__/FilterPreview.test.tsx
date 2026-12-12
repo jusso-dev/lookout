@@ -9,6 +9,7 @@ import { renderApp } from "../../test/render";
 async function openNew() {
   const r = renderApp("/watches/new");
   await screen.findByRole("heading", { level: 1, name: "Add watch" });
+  await r.user.click(screen.getByRole("tab", { name: /^Filters/ }));
   const panel = screen.getByRole("region", { name: "Filter preview" });
   return { ...r, panel };
 }
@@ -23,17 +24,21 @@ describe("Filter preview in the watch form", () => {
     const { user, panel } = await openNew();
     await user.click(within(panel).getByRole("button", { name: "Preview filters" }));
     expect(within(panel).getByRole("alert")).toHaveTextContent(/Fix the form first/);
+    await user.click(screen.getByRole("tab", { name: /^General/ }));
     expect(screen.getByRole("textbox", { name: /URL/ })).toHaveAttribute("aria-invalid", "true");
   });
 
   it("shows text, match counts and warnings, and flags a stale preview", async () => {
-    const { user, panel } = await openNew();
-    await user.type(screen.getByRole("textbox", { name: /URL/ }), "https://example.com/");
-    await user.click(screen.getByRole("button", { name: "Add include selector" }));
-    await user.type(screen.getByRole("textbox", { name: "Include selector 1" }), "main");
-    await user.click(screen.getByRole("button", { name: "Add ignore selector" }));
-    await user.type(screen.getByRole("textbox", { name: "Ignore selector 1" }), ".missing");
-    await user.click(within(panel).getByRole("button", { name: "Preview filters" }));
+    const r = renderApp("/watches/new");
+    await screen.findByRole("heading", { level: 1, name: "Add watch" });
+    await r.user.type(screen.getByRole("textbox", { name: /URL/ }), "https://example.com/");
+    await r.user.click(screen.getByRole("tab", { name: /^Filters/ }));
+    const panel = screen.getByRole("region", { name: "Filter preview" });
+    await r.user.click(screen.getByRole("button", { name: "Add include selector" }));
+    await r.user.type(screen.getByRole("textbox", { name: "Include selector 1" }), "main");
+    await r.user.click(screen.getByRole("button", { name: "Add ignore selector" }));
+    await r.user.type(screen.getByRole("textbox", { name: "Ignore selector 1" }), ".missing");
+    await r.user.click(within(panel).getByRole("button", { name: "Preview filters" }));
 
     const text = await within(panel).findByLabelText("Text the watch would compare");
     expect(text).toHaveTextContent("Example Domain");
@@ -45,14 +50,17 @@ describe("Filter preview in the watch form", () => {
     expect(within(panel).getByText('Selector ".missing" matched nothing.')).toBeInTheDocument();
     await expectNoSeriousA11yViolations();
 
-    await user.type(screen.getByRole("textbox", { name: "Include selector 1" }), " article");
+    await r.user.type(screen.getByRole("textbox", { name: "Include selector 1" }), " article");
     expect(within(panel).getByText(/selectors changed since this preview/)).toBeInTheDocument();
   });
 
   it("shows a fetch failure with retry", async () => {
-    const { user, panel } = await openNew();
-    await user.type(screen.getByRole("textbox", { name: /URL/ }), "https://unreachable.example/");
-    await user.click(within(panel).getByRole("button", { name: "Preview filters" }));
+    const r = renderApp("/watches/new");
+    await screen.findByRole("heading", { level: 1, name: "Add watch" });
+    await r.user.type(screen.getByRole("textbox", { name: /URL/ }), "https://unreachable.example/");
+    await r.user.click(screen.getByRole("tab", { name: /^Filters/ }));
+    const panel = screen.getByRole("region", { name: "Filter preview" });
+    await r.user.click(within(panel).getByRole("button", { name: "Preview filters" }));
     expect(await within(panel).findByText("The preview failed")).toBeInTheDocument();
     expect(within(panel).getByText(/connection refused/)).toBeInTheDocument();
     expect(within(panel).getByRole("button", { name: "Try again" })).toBeInTheDocument();
@@ -73,15 +81,18 @@ describe("Filter preview in the watch form", () => {
         ),
       ),
     );
-    const { user, panel } = await openNew();
-    await user.type(screen.getByRole("textbox", { name: /URL/ }), "http://169.254.169.254/");
-    await user.click(within(panel).getByRole("button", { name: "Preview filters" }));
+    const r = renderApp("/watches/new");
+    await screen.findByRole("heading", { level: 1, name: "Add watch" });
+    await r.user.type(screen.getByRole("textbox", { name: /URL/ }), "http://169.254.169.254/");
+    await r.user.click(screen.getByRole("tab", { name: /^Filters/ }));
+    const panel = screen.getByRole("region", { name: "Filter preview" });
+    await r.user.click(within(panel).getByRole("button", { name: "Preview filters" }));
     expect(await within(panel).findByText(/address is in a blocked range/)).toBeInTheDocument();
   });
 
   it("works on the edit form with the watch's selectors", async () => {
     seedDefault();
-    const { user } = renderApp("/watches/11111111-1111-4111-8111-111111111111/edit");
+    const { user } = renderApp("/watches/11111111-1111-4111-8111-111111111111/edit?tab=filters");
     const panel = await screen.findByRole("region", { name: "Filter preview" });
     await user.click(within(panel).getByRole("button", { name: "Preview filters" }));
     expect(await within(panel).findByText(/characters compared/)).toBeInTheDocument();
@@ -96,9 +107,12 @@ describe("Filter preview in the watch form", () => {
         ),
       ),
     );
-    const { user, panel } = await openNew();
-    await user.type(screen.getByRole("textbox", { name: /URL/ }), "https://example.com/");
-    await user.click(within(panel).getByRole("button", { name: "Preview filters" }));
+    const r = renderApp("/watches/new");
+    await screen.findByRole("heading", { level: 1, name: "Add watch" });
+    await r.user.type(screen.getByRole("textbox", { name: /URL/ }), "https://example.com/");
+    await r.user.click(screen.getByRole("tab", { name: /^Filters/ }));
+    const panel = screen.getByRole("region", { name: "Filter preview" });
+    await r.user.click(within(panel).getByRole("button", { name: "Preview filters" }));
     expect(await within(panel).findByText("Too many previews are running")).toBeInTheDocument();
   });
 });

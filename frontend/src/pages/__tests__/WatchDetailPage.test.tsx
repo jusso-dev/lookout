@@ -163,4 +163,57 @@ describe("Watch detail", () => {
       expect(screen.queryByRole("button", { name: /Mark all reviewed/ })).toBeNull();
     });
   });
+
+  it("shows selector warning banner with link to edit filters", async () => {
+    seedDefault();
+    db.watches[0] = { ...db.watches[0]!, selector_warning: true, include_empty_checks: 4 };
+    renderApp(`/watches/${W1}`);
+    expect(
+      await screen.findByText(/Include selectors matched nothing for 4 checks in a row/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Edit filters" })).toHaveAttribute(
+      "href",
+      `/watches/${W1}/edit?tab=filters`,
+    );
+  });
+
+  it("sets and clears a trusted baseline from recent snapshots", async () => {
+    seedDefault();
+    const { user } = renderApp(`/watches/${W1}`);
+    const snapshots = await screen.findByRole("region", { name: "Recent snapshots" });
+    const setBtns = within(snapshots).getAllByRole("button", { name: "Set as trusted baseline" });
+    await user.click(setBtns[0]!);
+    expect(await screen.findByText("Snapshot set as trusted baseline.")).toBeInTheDocument();
+    expect(await screen.findByText(/Trusted baseline active/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Clear baseline" }));
+    expect(await screen.findByText("Trusted baseline cleared.")).toBeInTheDocument();
+    expect(db.watches[0]?.baseline_snapshot_id).toBeNull();
+  });
+
+  it("toggles AI analysis, assigns tags, and displays retention & storage usage", async () => {
+    seedDefault();
+    const { user } = renderApp(`/watches/${W1}`);
+    await screen.findByRole("heading", { level: 1, name: "Example home page" });
+
+    // Retention & storage
+    const ret = screen.getByRole("region", { name: "Retention & storage" });
+    expect(await within(ret).findByText(/Keeps successful snapshots/)).toBeInTheDocument();
+    expect(within(ret).getByText("Total stored")).toBeInTheDocument();
+
+    // AI toggle
+    const aiSwitch = screen.getByRole("switch", { name: /AI analysis for this watch/ });
+    expect(aiSwitch).toHaveAttribute("aria-checked", "false");
+    await user.click(aiSwitch);
+    expect(await screen.findByText("AI analysis enabled for this watch.")).toBeInTheDocument();
+    expect(db.watches[0]?.ai_enabled).toBe(true);
+
+    // Tags picker
+    const tagSec = screen.getByRole("region", { name: "Tags" });
+    await user.click(within(tagSec).getByRole("checkbox", { name: "Staging" }));
+    await user.click(within(tagSec).getByRole("button", { name: "Save tags" }));
+    expect(await screen.findByText("Watch tags saved.")).toBeInTheDocument();
+    expect(db.watchTags[W1]).toHaveLength(2);
+    await expectNoSeriousA11yViolations();
+  });
 });

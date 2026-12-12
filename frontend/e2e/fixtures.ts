@@ -13,6 +13,8 @@ export const ROUTES = [
   { path: `/watches/${W1}/edit`, heading: /Edit/ },
   { path: `/changes/${C1}`, heading: /Change/ },
   { path: "/channels", heading: "Alert channels" },
+  { path: "/storage", heading: "Storage" },
+  { path: "/import-export", heading: "Import & export" },
   { path: "/settings", heading: "Settings" },
   { path: "/catalogue", heading: "Component catalogue" },
   { path: "/no-such-page", heading: "Page not found" },

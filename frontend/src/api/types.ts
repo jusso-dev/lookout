@@ -5,6 +5,84 @@ export type Uuid = string;
 /** RFC 3339 UTC timestamp. */
 export type Timestamp = string;
 
+export interface TagRef {
+  id: Uuid;
+  name: string;
+  colour: string;
+}
+
+export interface Tag extends TagRef {
+  created_at: Timestamp;
+  watch_count: number;
+}
+
+export interface PaletteColour {
+  name: string;
+  hex: string;
+}
+
+export interface TagList {
+  items: Tag[];
+  palette: PaletteColour[];
+}
+
+export const EXTRACT_MODES = ["html", "text", "json"] as const;
+export type ExtractMode = (typeof EXTRACT_MODES)[number];
+
+export const REQUEST_METHODS = ["GET", "HEAD", "POST"] as const;
+export type RequestMethod = (typeof REQUEST_METHODS)[number];
+
+export interface TriggerRules {
+  appears?: string[];
+  disappears?: string[];
+  regex?: string[];
+  min_change_percent?: number | null;
+}
+
+export interface WatchRequestView {
+  /** Usually a `RequestMethod`. */
+  method: string;
+  user_agent: string | null;
+  timeout_secs: number | null;
+  header_names: string[];
+  body_set: boolean;
+}
+
+export interface WatchRequestInput {
+  method?: RequestMethod;
+  user_agent?: string | null;
+  timeout_secs?: number | null;
+  /** `null` keeps the stored value for that header name; string sets/replaces it. */
+  headers?: Record<string, string | null>;
+  /** String sets/replaces body, `null` clears it, omitted keeps stored body. */
+  body?: string | null;
+}
+
+export interface ActiveHoursSpec {
+  start: string;
+  end: string;
+  /** ISO weekdays: 1 (Monday) to 7 (Sunday). */
+  days: number[];
+}
+
+export interface ScheduleSpec {
+  kind?: "interval" | "cron";
+  cron?: string;
+  timezone?: string;
+  active_hours?: ActiveHoursSpec;
+}
+
+export interface SchedulePreviewInput {
+  schedule?: ScheduleSpec | null;
+  interval_secs?: number | null;
+}
+
+export interface SchedulePreview {
+  schedule: ScheduleSpec;
+  description: string | null;
+  next_runs: Timestamp[];
+}
+
 export interface Watch {
   id: Uuid;
   name: string | null;
@@ -14,6 +92,26 @@ export interface Watch {
   ignore_selectors: string[];
   include_selectors: string[];
   exclude_selectors: string[];
+  baseline_snapshot_id?: Uuid | null;
+  severity_overrides?: Record<string, Severity>;
+  script_allowlist?: string[];
+  ignore_robots?: boolean;
+  alert_min_severity?: Severity | null;
+  ai_enabled?: boolean;
+  extract_mode?: ExtractMode;
+  json_path?: string | null;
+  ignore_text?: string[];
+  ignore_regex?: string[];
+  ignore_whitespace?: boolean;
+  ignore_case?: boolean;
+  trigger_rules?: TriggerRules;
+  request?: WatchRequestView;
+  schedule?: ScheduleSpec;
+  retention_days?: number | null;
+  retention_snapshots?: number | null;
+  include_empty_checks?: number;
+  selector_warning?: boolean;
+  tags?: TagRef[];
   last_checked_at: Timestamp | null;
   next_check_at: Timestamp | null;
   last_changed_at: Timestamp | null;
@@ -33,6 +131,22 @@ export interface WatchInput {
   ignore_selectors: string[];
   include_selectors: string[];
   exclude_selectors: string[];
+  severity_overrides?: Record<string, Severity>;
+  script_allowlist?: string[];
+  ignore_robots?: boolean;
+  alert_min_severity?: Severity | null;
+  ai_enabled?: boolean;
+  extract_mode?: ExtractMode;
+  json_path?: string | null;
+  ignore_text?: string[];
+  ignore_regex?: string[];
+  ignore_whitespace?: boolean;
+  ignore_case?: boolean;
+  trigger_rules?: TriggerRules;
+  request?: WatchRequestInput | null;
+  schedule?: ScheduleSpec | null;
+  retention_days?: number | null;
+  retention_snapshots?: number | null;
 }
 
 export type WatchPatch = Partial<WatchInput>;
@@ -50,11 +164,15 @@ export interface CursorPage<T> {
 export const SEVERITIES = ["none", "low", "medium", "high", "critical"] as const;
 export type Severity = (typeof SEVERITIES)[number];
 
+export type SignalComparison = "previous" | "baseline";
+
 export interface Signal {
   rule_id: string;
   severity: Severity;
   message: string;
   details?: Record<string, unknown> | null;
+  /** Which earlier version this signal compared against ("previous" or "baseline"). */
+  compared_to?: SignalComparison;
 }
 
 export interface ChangeSummary {
@@ -173,6 +291,160 @@ export interface Rule {
   id: string;
   description: string;
   default_severity: Severity;
+}
+
+export interface RuleWeight {
+  severity: Severity;
+  points: number;
+}
+
+export interface RuleList {
+  items: Rule[];
+  weights?: RuleWeight[];
+}
+
+export interface AiStatusInfo {
+  enabled: boolean;
+  provider: string;
+  model: string | null;
+  prompt_version: string;
+  daily_call_budget: number;
+  calls_today: number;
+  tokens_today: number;
+  budget_remaining: number;
+  budget_exhausted: boolean;
+  resets_at: Timestamp;
+}
+
+export interface RetentionPolicy {
+  days: number;
+  snapshots: number;
+  errors_days: number;
+  deliveries_days: number;
+  audit_days: number;
+}
+
+export interface RetentionOverrides {
+  days?: number | null;
+  snapshots?: number | null;
+  errors_days?: number | null;
+  deliveries_days?: number | null;
+  audit_days?: number | null;
+}
+
+export interface PruneReport {
+  dry_run: boolean;
+  changes: number;
+  snapshots: number;
+  error_snapshots: number;
+  deliveries: number;
+  audit_entries: number;
+  bytes: number;
+  started_at: Timestamp;
+  duration_ms: number;
+}
+
+export interface RetentionSettings {
+  effective: RetentionPolicy;
+  overrides: RetentionOverrides;
+  defaults: RetentionPolicy;
+  last_prune: PruneReport | null;
+}
+
+export type RetentionSource = "watch" | "settings" | "default";
+
+export interface EffectiveRetentionField {
+  value: number;
+  source: RetentionSource;
+}
+
+export interface WatchRetention {
+  days: EffectiveRetentionField;
+  snapshots: EffectiveRetentionField;
+  errors_days: EffectiveRetentionField;
+  summary: string;
+}
+
+export interface StorageTotals {
+  snapshots: number;
+  snapshot_bytes: number;
+  changes: number;
+  change_bytes: number;
+  deliveries: number;
+  total_bytes: number;
+}
+
+export interface WatchStorageUsage extends StorageTotals {
+  watch_id: Uuid;
+  name: string;
+  url: string;
+}
+
+export interface StorageSummary {
+  total: StorageTotals;
+  database_bytes: number | null;
+  top_watches: WatchStorageUsage[];
+}
+
+export type ExportSection = "watches" | "channels" | "tags" | "settings" | "history";
+export const EXPORT_SECTIONS: readonly ExportSection[] = [
+  "watches",
+  "channels",
+  "tags",
+  "settings",
+  "history",
+];
+
+export type ConflictPolicy = "skip" | "rename" | "overwrite";
+export type BulkFormat = "list" | "csv" | "opml";
+
+export interface BulkImportInput {
+  format: BulkFormat;
+  content: string;
+  interval_secs?: number;
+  tags?: string[];
+}
+
+export type ImportItemKind = "watch" | "channel" | "tag" | "settings";
+export type ImportItemStatus = "mapped" | "mapped_with_changes" | "skipped";
+export type ImportItemAction = "create" | "overwrite" | "none";
+
+export interface ImportReportItem {
+  /** Usually an `ImportItemKind`. */
+  kind: string;
+  index: number;
+  name: string;
+  url?: string | null;
+  status: ImportItemStatus;
+  action: ImportItemAction;
+  reasons: string[];
+  id?: Uuid | null;
+}
+
+export interface ImportSummary {
+  total: number;
+  mapped: number;
+  mapped_with_changes: number;
+  skipped: number;
+  created: number;
+  overwritten: number;
+}
+
+export interface ImportJobSummary {
+  id: Uuid;
+  source: string;
+  dry_run: boolean;
+  /** Usually a `ConflictPolicy`. */
+  conflict_policy: string;
+  created_at: Timestamp;
+  summary: ImportSummary;
+}
+
+export interface ImportReport extends ImportJobSummary {
+  report: {
+    warnings: string[];
+    items: ImportReportItem[];
+  };
 }
 
 export interface FilterPreviewInput {
