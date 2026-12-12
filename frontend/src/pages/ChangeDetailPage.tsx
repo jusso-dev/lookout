@@ -51,7 +51,7 @@ export function ChangeDetailPage() {
 
   const c = change.data;
   const reviewed = Boolean(c.reviewed_at);
-  const watchName = c.watch_name ?? c.watch_url ?? "watch";
+  const watchName = c.watch_name.trim() || c.watch_url || "watch";
   const canEdit = session?.role !== "viewer";
   const isCurrentBaseline = Boolean(
     c.to_snapshot_id && watch.data?.baseline_snapshot_id === c.to_snapshot_id,

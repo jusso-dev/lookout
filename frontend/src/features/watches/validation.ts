@@ -322,7 +322,7 @@ function buildRequestInput(v: WatchFormValues, initial?: Watch): WatchRequestInp
   const nonEmptyHeaders = v.request_headers.filter((h) => h.name.trim() !== "");
   const headersChanged =
     nonEmptyHeaders.some((h) => !h.stored || h.value !== "") ||
-    (initial?.request?.header_names ?? []).length !== nonEmptyHeaders.length;
+    (initial?.request.header_names ?? []).length !== nonEmptyHeaders.length;
   const hasHeaders = nonEmptyHeaders.length > 0;
   const ua = v.request_user_agent.trim() || null;
   const timeout = v.request_timeout_secs.trim() ? Number(v.request_timeout_secs.trim()) : null;
@@ -336,7 +336,7 @@ function buildRequestInput(v: WatchFormValues, initial?: Watch): WatchRequestInp
     !v.request_body_set &&
     !bodyChanged &&
     !headersChanged;
-  if (isAllDefault && !initial?.request?.header_names.length && !initial?.request?.body_set) {
+  if (isAllDefault && !initial?.request.header_names.length && !initial?.request.body_set) {
     return undefined;
   }
 
@@ -352,7 +352,7 @@ function buildRequestInput(v: WatchFormValues, initial?: Watch): WatchRequestInp
       const name = h.name.trim();
       map[name] = h.stored && h.value === "" ? null : h.value;
     }
-    if (Object.keys(map).length > 0 || (initial?.request?.header_names.length ?? 0) > 0) {
+    if (Object.keys(map).length > 0 || (initial?.request.header_names.length ?? 0) > 0) {
       req.headers = map;
     }
   }
@@ -456,7 +456,10 @@ export function initialValues(watch?: Watch): WatchFormValues {
     enabled: watch?.enabled ?? true,
     tag_ids: (watch?.tags ?? []).map((t) => t.id),
 
-    extract_mode: watch?.extract_mode ?? "html",
+    extract_mode:
+      watch?.extract_mode === "text" || watch?.extract_mode === "json"
+        ? watch.extract_mode
+        : "html",
     json_path: watch?.json_path ?? "",
     include_selectors: watch?.include_selectors ?? [],
     exclude_selectors: watch?.exclude_selectors ?? [],

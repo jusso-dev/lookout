@@ -100,7 +100,7 @@ test("change view: side by side, AI analysis, snapshots and alerts", async ({ pa
 test("channels: add, test and map to a watch", async ({ page }) => {
   await visit(page, "/channels", "Alert channels");
   await page.getByRole("button", { name: "Add channel" }).click();
-  const dialog = page.getByRole("dialog", { name: "Add a webhook channel" });
+  const dialog = page.getByRole("dialog", { name: "Add an alert channel" });
   await dialog.getByRole("textbox", { name: /Webhook URL/ }).fill("https://hooks.example.org/x");
   await dialog.getByRole("button", { name: "Generate a secret" }).click();
   await expectAccessible(page);

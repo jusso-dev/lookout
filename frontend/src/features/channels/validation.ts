@@ -1,37 +1,76 @@
-import type { Channel, ChannelInput, Severity } from "../../api/types";
+import {
+  channelConfig,
+  type Channel,
+  type ChannelCreateInput,
+  type ChannelUpdateInput,
+  type Severity,
+} from "../../api/types";
 import { validateUrl } from "../watches/validation";
 
 export const MIN_SECRET = 16;
 export const MAX_SECRET = 512;
 
+export type EditableChannelKind = "webhook" | "email";
+
 export interface ChannelFormValues {
+  kind: EditableChannelKind;
   name: string;
   url: string;
+  /** Comma- or newline-separated recipient addresses for email channels. */
+  to: string;
   /** Empty means "keep the stored secret" when editing. */
   secret: string;
   min_severity: Severity;
   enabled: boolean;
 }
 
-export type ChannelField = "name" | "url" | "secret" | "min_severity";
+export type ChannelField = "kind" | "name" | "url" | "to" | "secret" | "min_severity";
 export type ChannelErrors = Partial<Record<ChannelField, string>>;
 
+export function parseRecipients(raw: string): string[] {
+  return raw
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 export function channelValues(c?: Channel): ChannelFormValues {
+  const cfg = c ? channelConfig(c) : {};
+  const kind: EditableChannelKind = c?.kind === "email" ? "email" : "webhook";
+  const to = Array.isArray(cfg.to) ? cfg.to.filter((x): x is string => typeof x === "string") : [];
   return {
+    kind,
     name: c?.name ?? "",
-    url: typeof c?.config.url === "string" ? c.config.url : "",
+    url: typeof cfg.url === "string" ? cfg.url : "",
+    to: to.join(", "),
     secret: "",
     min_severity: c?.min_severity ?? "none",
     enabled: c?.enabled ?? true,
   };
 }
 
-/** Mirrors the API: URL rules as watches, secret 16-512 chars with no whitespace. */
+function isEmailAddress(value: string): boolean {
+  const parts = value.split("@");
+  if (parts.length !== 2) return false;
+  const [local, domain] = parts;
+  return Boolean(local && domain && !/\s/.test(value) && domain.includes("."));
+}
+
+/** Mirrors the API: URL + secret for webhooks, recipient addresses for email. */
 export function validateChannel(v: ChannelFormValues, needSecret: boolean): ChannelErrors {
   const errors: ChannelErrors = {};
+  if (v.name.trim().length > 200) errors.name = "Name must be 200 characters or fewer";
+  if (v.kind === "email") {
+    const recipients = parseRecipients(v.to);
+    if (recipients.length === 0) {
+      errors.to = "Enter at least one recipient email address";
+    } else if (recipients.some((addr) => !isEmailAddress(addr))) {
+      errors.to = "Enter valid email addresses separated by commas or new lines";
+    }
+    return errors;
+  }
   const url = validateUrl(v.url);
   if (url) errors.url = url;
-  if (v.name.trim().length > 200) errors.name = "Name must be 200 characters or fewer";
   if (v.secret || needSecret) {
     if (!v.secret) errors.secret = "Enter a signing secret";
     else if (v.secret.length < MIN_SECRET || v.secret.length > MAX_SECRET) {
@@ -42,23 +81,42 @@ export function validateChannel(v: ChannelFormValues, needSecret: boolean): Chan
 }
 
 /** Body for create (all fields) or update (only what changed, never an empty secret). */
-export function toChannelInput(v: ChannelFormValues, existing?: Channel): ChannelInput {
+export function toChannelInput(
+  v: ChannelFormValues,
+  existing?: Channel,
+): ChannelCreateInput | ChannelUpdateInput {
   const name = v.name.trim();
-  const url = v.url.trim();
   if (!existing) {
+    if (v.kind === "email") {
+      return {
+        kind: "email",
+        ...(name ? { name } : {}),
+        to: parseRecipients(v.to),
+        min_severity: v.min_severity,
+        enabled: v.enabled,
+      };
+    }
     return {
       kind: "webhook",
       ...(name ? { name } : {}),
-      url,
+      url: v.url.trim(),
       secret: v.secret,
       min_severity: v.min_severity,
       enabled: v.enabled,
     };
   }
-  const out: ChannelInput = {};
+  const cfg = channelConfig(existing);
+  const out: ChannelUpdateInput = {};
   if (name && name !== existing.name) out.name = name;
-  if (url !== existing.config.url) out.url = url;
-  if (v.secret) out.secret = v.secret;
+  if (v.kind === "email") {
+    const nextTo = parseRecipients(v.to);
+    const prevTo = Array.isArray(cfg.to) ? cfg.to : [];
+    if (JSON.stringify(nextTo) !== JSON.stringify(prevTo)) out.to = nextTo;
+  } else {
+    const url = v.url.trim();
+    if (url !== cfg.url) out.url = url;
+    if (v.secret) out.secret = v.secret;
+  }
   if (v.min_severity !== existing.min_severity) out.min_severity = v.min_severity;
   if (v.enabled !== existing.enabled) out.enabled = v.enabled;
   return out;

@@ -59,7 +59,7 @@ describe("Channels page", () => {
   it("adds a webhook with a generated secret that is never shown again", async () => {
     const { user } = await open();
     await user.click(screen.getByRole("button", { name: "Add channel" }));
-    const dialog = await screen.findByRole("dialog", { name: "Add a webhook channel" });
+    const dialog = await screen.findByRole("dialog", { name: "Add an alert channel" });
     await user.click(within(dialog).getByRole("button", { name: "Add channel" }));
     const summary = within(dialog).getByRole("heading", { name: "There is a problem" });
     expect(summary.parentElement).toHaveFocus();
@@ -150,6 +150,29 @@ describe("Channels page", () => {
     await user.click(screen.getByRole("button", { name: "Send test alert to Paused webhook" }));
     expect(await screen.findByText("test failed")).toBeInTheDocument();
     expect(screen.getByText("receiver returned HTTP 500")).toBeInTheDocument();
+  });
+
+  it("adds an email channel with recipients and no secret", async () => {
+    const { user } = await open();
+    await user.click(screen.getByRole("button", { name: "Add channel" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add an alert channel" });
+    await user.selectOptions(
+      within(dialog).getByRole("combobox", { name: /Channel type/ }),
+      "email",
+    );
+    await user.type(
+      within(dialog).getByRole("textbox", { name: /Recipients/ }),
+      "ops@example.test",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Add channel" }));
+    expect(await screen.findByText("Added Email to ops@example.test.")).toBeInTheDocument();
+    expect(db.channels[0]).toMatchObject({
+      kind: "email",
+      config: { to: ["ops@example.test"] },
+      secret_set: false,
+    });
+    expect(screen.queryByText("no secret")).toBeNull();
+    await expectNoSeriousA11yViolations();
   });
 
   it("deletes after confirmation", async () => {

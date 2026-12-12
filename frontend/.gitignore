@@ -4,4 +4,6 @@ coverage
 *.local
 dist-e2e
 test-results
+test-results-compose
 playwright-report
+playwright-report-compose

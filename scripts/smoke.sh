@@ -128,6 +128,11 @@ elif [[ $mode == password ]]; then
     [[ $code == 403 && $(json 'd["code"]') == csrf_failed ]] \
         || fail "a cookie write with a wrong CSRF token returned $code, want 403 csrf_failed"
     pass "CSRF token required on cookie writes"
+    if [[ -n ${SMOKE_PASSWORD_FILE:-} ]]; then
+        (umask 077 && touch "$SMOKE_PASSWORD_FILE" && chmod 600 "$SMOKE_PASSWORD_FILE" \
+            && printf '%s\n' "$password" > "$SMOKE_PASSWORD_FILE")
+        pass "owner password written to $SMOKE_PASSWORD_FILE"
+    fi
     if [[ -n ${SMOKE_TOKEN_FILE:-} ]]; then
         code=$(req POST /api/v1/tokens '{"name":"smoke","expires_in_days":1}')
         [[ $code == 201 ]] || fail "POST /api/v1/tokens returned $code: $(head -c 300 "$tmp/body")"

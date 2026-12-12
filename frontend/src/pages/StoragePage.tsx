@@ -100,7 +100,7 @@ export function StoragePage() {
               </dd>
               <dt>Alert deliveries</dt>
               <dd>{storage.data.total.deliveries.toLocaleString()}</dd>
-              {storage.data.database_bytes !== null ? (
+              {storage.data.database_bytes != null ? (
                 <>
                   <dt>Database size on disk</dt>
                   <dd className="mono">{formatBytes(storage.data.database_bytes)}</dd>

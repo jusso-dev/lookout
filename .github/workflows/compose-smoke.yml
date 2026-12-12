@@ -102,6 +102,7 @@ jobs:
         env:
           SMOKE_SETUP: "1"
           SMOKE_TOKEN_FILE: ${{ runner.temp }}/lookout-token
+          SMOKE_PASSWORD_FILE: ${{ runner.temp }}/lookout-password
         run: scripts/smoke.sh "http://localhost:${LOOKOUT_WEB_PORT}"
 
       # Runtime hardening (#92). Exceptions are documented in
@@ -138,6 +139,55 @@ jobs:
           LOOKOUT_TOKEN=$(cat "$RUNNER_TEMP/lookout-token")
           export LOOKOUT_TOKEN
           scripts/e2e-alerting.sh "http://localhost:${LOOKOUT_WEB_PORT}" http://127.0.0.1:8090
+
+      # #148: full-stack Playwright + axe golden path against the live Compose
+      # stack (clean change, critical defacement, webhook + Mailpit alerts,
+      # offline /api/docs).
+      - name: Set up pnpm
+        if: steps.present.outputs.yes == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: frontend/package.json
+
+      - name: Set up Node
+        if: steps.present.outputs.yes == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies for e2e
+        if: steps.present.outputs.yes == 'true'
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium
+        if: steps.present.outputs.yes == 'true'
+        working-directory: frontend
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Playwright full-stack e2e (compose + axe)
+        if: steps.present.outputs.yes == 'true'
+        working-directory: frontend
+        env:
+          E2E_BASE_URL: "http://localhost:${{ env.LOOKOUT_WEB_PORT }}"
+          E2E_EMAIL: smoke@example.com
+          E2E_PASSWORD_FILE: ${{ runner.temp }}/lookout-password
+          E2E_ECHO_URL: http://127.0.0.1:8090
+          E2E_MAILPIT_URL: http://127.0.0.1:8025
+        run: pnpm test:e2e:compose
+
+      - name: Upload compose Playwright traces and screenshots
+        if: failure() && steps.present.outputs.yes == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compose-playwright-report
+          path: |
+            frontend/playwright-report-compose
+            frontend/test-results-compose
+          retention-days: 14
+          if-no-files-found: ignore
 
       # #80: behind web (and a TLS proxy, simulated by trusting the runner's
       # route into the stack), different clients get different lockouts.

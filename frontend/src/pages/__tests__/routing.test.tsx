@@ -14,7 +14,13 @@ describe("app shell and routing", () => {
     ).toBeInTheDocument();
     expect(screen.getByRole("banner")).toBeInTheDocument();
     expect(screen.getByRole("main")).toHaveAttribute("id", "main");
-    expect(screen.getByRole("contentinfo")).toHaveTextContent(/Lookout UI/);
+    const footer = screen.getByRole("contentinfo");
+    expect(footer).toHaveTextContent(/Lookout UI/);
+    expect(footer).toHaveTextContent(/API v1/);
+    expect(within(footer).getByRole("link", { name: "API docs" })).toHaveAttribute(
+      "href",
+      "/api/docs",
+    );
     const skip = screen.getByRole("link", { name: "Skip to main content" });
     expect(skip).toHaveAttribute("href", "#main");
     const nav = screen.getByRole("navigation", { name: "Main" });

@@ -96,6 +96,7 @@ export function makeWatch(overrides: Partial<Watch> = {}): Watch {
     retention_snapshots: null,
     include_empty_checks: 0,
     selector_warning: false,
+    unreviewed_count: 0,
     tags: [],
     last_checked_at: "2026-12-11T09:55:00Z",
     next_check_at: "2026-12-11T10:00:00Z",
@@ -122,11 +123,15 @@ export function makeChange(overrides: Partial<ChangeDetail> = {}): ChangeDetail 
   return {
     id: "22222222-2222-4222-8222-222222222222",
     watch_id: "11111111-1111-4111-8111-111111111111",
+    watch_name: "Example home page",
+    watch_url: "https://example.com/",
     created_at: "2026-12-10T08:00:00Z",
     from_fetched_at: "2026-12-10T07:55:00Z",
     to_fetched_at: "2026-12-10T08:00:00Z",
     from_snapshot_id: "99999999-9999-4999-8999-999999999991",
     to_snapshot_id: "99999999-9999-4999-8999-999999999992",
+    added_lines: 2,
+    removed_lines: 1,
     reviewed_at: null,
     severity: "high",
     diff: SAMPLE_DIFF,
@@ -160,6 +165,7 @@ export function makeSnapshot(overrides: Partial<Snapshot> = {}): Snapshot {
     final_url: "https://example.com/",
     truncated: false,
     error: null,
+    duration_ms: 120,
     ...overrides,
   };
 }

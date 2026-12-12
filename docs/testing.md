@@ -17,7 +17,7 @@ This page sets one testing approach for Lookout: which kind of test to write, wh
 | Unit | Pure functions: normalise, hash, diff, signal rules, config parsing, SSRF address classification, UI components and hooks | Nothing external | Rust: `#[cfg(test)] mod tests` beside the code. Frontend: `*.test.ts(x)` beside the code | Every PR |
 | Integration | Code against real Postgres and real HTTP: migrations, claim queries, repositories, API handlers, fetcher against scripted responses | Postgres 17, fixture HTTP server | `backend/tests/*.rs` | Every PR |
 | Contract | The HTTP API matches the published OpenAPI spec and the frontend's MSW handlers | Running api (in-process) | `backend/tests/contract_*.rs`; frontend MSW handlers typed from the spec | Every PR, once the spec lands (Epic 10) |
-| End to end | The whole stack through the browser: create a watch, detect a change, see it in the UI, alert delivered | Docker Compose stack, Playwright | `e2e/` | Compose smoke on every PR; full Playwright suite on `main` and nightly |
+| End to end | The whole stack through the browser: create a watch, detect a change, see it in the UI, alert delivered | Docker Compose stack, Playwright + axe | `frontend/e2e/` (MSW mock API) and `frontend/e2e-compose/` (live Docker Compose) | Every PR (`frontend.yml` and `compose-smoke.yml`) |
 
 When to use which:
 
@@ -49,7 +49,7 @@ When to use which:
 
 - **Compose smoke** (`.github/workflows/compose-smoke.yml`, `make smoke`): builds both images, starts the stack with `docker compose up --wait`, and runs `scripts/smoke.sh`, which checks the UI shell, SPA fallback, security headers, `/config.json`, `/healthz` through the proxy, that the API refuses unauthenticated calls and checks CSRF, and a watch create, read and delete round trip. CI sets `SMOKE_SETUP=1` so the script creates a throwaway owner and an API token, which the alerting check then uses. It also checks the web container runs read-only as uid 10001, and that only `web` publishes a port.
 - **Playwright** (`frontend/e2e/`, the `e2e` job in `frontend.yml`): the UI golden path, axe on every route in both themes, 360/768/1280 px and 200 percent zoom reflow, reduced motion, forced colours and a 5,000-line diff, against the production bundle with an in-browser MSW mock API. Traces and screenshots are uploaded on failure. See [frontend.md](frontend.md#end-to-end-tests).
-- **Full-stack e2e** (still to come): the same golden path against `docker-compose.test.yml` (db, fixture server, Mailpit, webhook echo), with an alert reaching the webhook echo and Mailpit.
+- **Full-stack e2e** (`frontend/e2e-compose/`, `pnpm test:e2e:compose`, run on every PR in `compose-smoke.yml`): the golden path against `docker-compose.test.yml` (db, fixture server in `webhook-echo`, Mailpit, webhook echo) — creating webhook and email channels, detecting a routine clean change and a critical defacement, verifying real alerts arrive at both `webhook-echo` and Mailpit, checking axe accessibility, and verifying offline `/api/docs`. Traces and screenshots are uploaded on failure.
 
 ## Fixtures and test data
 
@@ -64,7 +64,7 @@ When to use which:
 | fmt, clippy `-D warnings`, `cargo test --locked` | `backend.yml` | Required |
 | eslint, prettier, tsc, Vitest with axe, build | `frontend.yml` | Required |
 | Playwright with axe (mock API) | `frontend.yml` `e2e` job | Required once branch protection lists it |
-| Compose smoke | `compose-smoke.yml` | Required |
+| Compose smoke + full-stack Playwright with axe | `compose-smoke.yml` | Required |
 | actionlint, SHA-pinned actions, shellcheck | `ci-lint.yml` | Required |
 | cargo-deny, cargo-audit, pnpm audit, dependency review | `security.yml` | Required |
 | CodeQL | `codeql.yml` | Required |
@@ -136,7 +136,7 @@ none is overdue.
 
 | Service | Address inside the stack | From the host | Use |
 | --- | --- | --- | --- |
-| `webhook-echo` | `http://webhook-echo:8080/` | `http://127.0.0.1:8090/` | Records every request; `GET /requests` reads them back, `DELETE /requests` clears them. Also serves scripted pages (`PUT` then `GET /page/<name>`). Source: `scripts/webhook-echo.py`. |
+| `webhook-echo` | `http://webhook-echo:8080/` | `http://127.0.0.1:8090/` | Records every request; `GET /requests` reads them back, `DELETE /requests` clears them. Also serves scripted pages (`PUT`/`GET /page/<name>`) and fixtures (`PUT`/`GET`/`DELETE /fixture/<name>`, `DELETE /fixtures`). Source: `scripts/webhook-echo.py`. |
 | `mailpit` | SMTP `mailpit:1025` | UI and API on `http://127.0.0.1:8025/` | Catches email (SMTP notifier, #48). |
 | `db` | `db:5432` | `127.0.0.1:55432` | Postgres for `cargo test` |
 

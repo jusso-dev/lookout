@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { isApiError } from "../api/client";
-import type { Channel, ChannelTestResult } from "../api/types";
+import { channelConfig, type Channel, type ChannelTestResult } from "../api/types";
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -80,12 +80,23 @@ export function ChannelsPage() {
       label: "Channel",
       header: "Channel",
       rowHeader: true,
-      cell: (c) => (
-        <span className="watch-cell">
-          <span className="watch-link">{c.name}</span>
-          <span className="truncate-url muted">{c.config.url ?? ""}</span>
-        </span>
-      ),
+      cell: (c) => {
+        const cfg = channelConfig(c);
+        const target =
+          typeof cfg.url === "string"
+            ? cfg.url
+            : Array.isArray(cfg.to)
+              ? cfg.to.join(", ")
+              : typeof cfg.host === "string"
+                ? cfg.host
+                : "";
+        return (
+          <span className="watch-cell">
+            <span className="watch-link">{c.name}</span>
+            <span className="truncate-url muted">{target}</span>
+          </span>
+        );
+      },
     },
     { key: "kind", label: "Kind", header: "Kind", cell: (c) => c.kind },
     {
@@ -106,7 +117,7 @@ export function ChannelsPage() {
       cell: (c) => (
         <span className="row">
           {c.enabled ? <Badge tone="success">enabled</Badge> : <Badge>disabled</Badge>}
-          {c.secret_set ? null : <Badge tone="warning">no secret</Badge>}
+          {c.kind === "email" || c.secret_set ? null : <Badge tone="warning">no secret</Badge>}
         </span>
       ),
     },
@@ -183,8 +194,8 @@ export function ChannelsPage() {
             </Button>
           }
         >
-          Add a webhook to get alerts. Slack incoming webhooks work as a plain webhook. Email
-          channels arrive in a later release.
+          Add a webhook or email channel to get alerts. Slack incoming webhooks work as a plain
+          webhook.
         </EmptyState>
       ) : (
         <Table
@@ -201,7 +212,7 @@ export function ChannelsPage() {
         onClose={() => {
           setEditing(null);
         }}
-        title={editing?.mode === "edit" ? `Edit ${editing.channel.name}` : "Add a webhook channel"}
+        title={editing?.mode === "edit" ? `Edit ${editing.channel.name}` : "Add an alert channel"}
       >
         {editing ? (
           <ChannelForm

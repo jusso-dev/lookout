@@ -3,7 +3,9 @@ node_modules/
 dist/
 coverage/
 playwright-report/
+playwright-report-compose/
 test-results/
+test-results-compose/
 .vite/
 .git
 .env

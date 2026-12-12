@@ -166,7 +166,7 @@ export function seedDefault() {
   });
   const w2 = makeWatch({
     id: "44444444-4444-4444-8444-444444444444",
-    name: null,
+    name: "",
     url: "https://status.example.org/very/long/path/that/should/wrap/on/narrow/screens?x=1",
     consecutive_failures: 3,
     last_error: "connection refused",

@@ -1,173 +1,244 @@
-import type { ApiClient } from "./client";
+import type { ApiClient, Query } from "./client";
+import type { paths } from "./generated";
 import type {
-  AiStatusInfo,
-  ApiToken,
+  AddMemberInput,
   BulkImportInput,
-  ChangeDetail,
-  Channel,
-  ChannelInput,
-  ChannelTestResult,
-  CreatedToken,
-  Delivery,
-  FilterPreview,
+  ChannelCreateInput,
+  ChannelUpdateInput,
+  CreateTokenInput,
   FilterPreviewInput,
-  ImportJobSummary,
-  ImportReport,
-  Items,
-  Me,
-  Member,
-  PruneReport,
+  LoginInput,
+  PasswordInput,
   RetentionOverrides,
-  RetentionSettings,
   Role,
-  RuleList,
-  SchedulePreview,
   SchedulePreviewInput,
-  SessionInfo,
-  SessionState,
-  StorageSummary,
-  Tag,
-  TagList,
-  WatchRetention,
-  WatchStorageUsage,
-  Workspace,
-  ChangeSummary,
-  CursorPage,
-  OffsetPage,
-  Snapshot,
-  Watch,
+  SetupInput,
   WatchInput,
   WatchPatch,
 } from "./types";
 
 type Signal = AbortSignal | undefined;
 
-const enc = encodeURIComponent;
+type StripV1<P extends string> = P extends `/api/v1${infer Rest}` ? Rest : never;
+/** Relative API paths derived from the generated OpenAPI specification. */
+export type ApiPath = StripV1<keyof paths>;
+type FullPath<P extends ApiPath> = `/api/v1${P}`;
 
-/** Typed endpoint functions. One per route in the shared API contract. */
+type HttpMethod = "get" | "post" | "put" | "patch" | "delete";
+
+/** HTTP methods documented in the OpenAPI spec for a given path. */
+export type MethodsFor<P extends ApiPath> = {
+  [M in HttpMethod]: paths[FullPath<P>][M] extends Record<string, unknown> ? M : never;
+}[HttpMethod];
+
+type Operation<P extends ApiPath, M extends MethodsFor<P>> = NonNullable<paths[FullPath<P>][M]>;
+
+type PathParams<Op> = Op extends { parameters: { path: infer PP } }
+  ? PP extends Record<string, string>
+    ? PP
+    : never
+  : never;
+
+type QueryParams<Op> = Op extends { parameters: { query?: infer QP } }
+  ? QP extends Record<string, unknown>
+    ? { [K in keyof QP]?: QP[K] | null }
+    : never
+  : never;
+
+type JsonRequestBody<Op> = Op extends { requestBody?: infer RB }
+  ? [NonNullable<RB>] extends [never]
+    ? never
+    : NonNullable<RB> extends { content: { "application/json": infer B } }
+      ? B
+      : never
+  : never;
+
+type SuccessCode = 200 | 201 | 202 | 204;
+
+type SuccessResponse<Op> = Op extends { responses: infer R }
+  ? {
+      [S in SuccessCode & keyof R]: R[S] extends { content: { "application/json": infer J } }
+        ? J
+        : R[S] extends { content: { "text/plain": infer T } }
+          ? T
+          : undefined;
+    }[SuccessCode & keyof R]
+  : never;
+
+type CallOptions<Op> = ([PathParams<Op>] extends [never]
+  ? { params?: undefined }
+  : { params: PathParams<Op> }) &
+  ([QueryParams<Op>] extends [never] ? { query?: undefined } : { query?: QueryParams<Op> }) &
+  ([JsonRequestBody<Op>] extends [never] ? { body?: undefined } : { body: JsonRequestBody<Op> }) & {
+    signal?: Signal;
+    responseType?: "json" | "text";
+  };
+
+function interpolatePath(template: string, params?: Record<string, string>): string {
+  if (!params) return template;
+  return template.replace(/\{([^}]+)\}/g, (_, key: string) =>
+    encodeURIComponent(params[key] ?? ""),
+  );
+}
+
+/**
+ * Typed OpenAPI wrapper over `ApiClient`. Path, HTTP method, path parameters,
+ * query parameters, request body and response type are all checked against the
+ * generated `paths` definition from `docs/openapi.json`.
+ */
+export function createOpenApiCaller(client: ApiClient) {
+  return function call<P extends ApiPath, M extends MethodsFor<P>>(
+    method: M,
+    path: P,
+    ...rest: [PathParams<Operation<P, M>>] extends [never]
+      ? [JsonRequestBody<Operation<P, M>>] extends [never]
+        ? [opts?: CallOptions<Operation<P, M>>]
+        : [opts: CallOptions<Operation<P, M>>]
+      : [opts: CallOptions<Operation<P, M>>]
+  ): Promise<SuccessResponse<Operation<P, M>>> {
+    const opts = (rest[0] ?? {}) as {
+      params?: Record<string, string>;
+      query?: Query;
+      body?: unknown;
+      signal?: Signal;
+      responseType?: "json" | "text";
+    };
+    return client.request<SuccessResponse<Operation<P, M>>>(
+      method.toUpperCase(),
+      interpolatePath(path, opts.params),
+      {
+        query: opts.query,
+        body: opts.body,
+        signal: opts.signal,
+        responseType: opts.responseType,
+      },
+    );
+  };
+}
+
+/** Typed endpoint functions. One per route in the OpenAPI contract. */
 export function createEndpoints(client: ApiClient) {
-  const r = client.request.bind(client);
+  const call = createOpenApiCaller(client);
   return {
     baseUrl: client.baseUrl,
     listWatches: (p: { limit: number; offset: number; tag?: string | null }, signal?: Signal) =>
-      r<OffsetPage<Watch>>("GET", "/watches", { query: p, signal }),
-    getWatch: (id: string, signal?: Signal) => r<Watch>("GET", `/watches/${enc(id)}`, { signal }),
-    createWatch: (body: WatchInput) => r<Watch>("POST", "/watches", { body }),
+      call("get", "/watches", { query: p, signal }),
+    getWatch: (id: string, signal?: Signal) =>
+      call("get", "/watches/{id}", { params: { id }, signal }),
+    createWatch: (body: WatchInput) => call("post", "/watches", { body }),
     updateWatch: (id: string, body: WatchPatch) =>
-      r<Watch>("PATCH", `/watches/${enc(id)}`, { body }),
-    deleteWatch: (id: string) => r<undefined>("DELETE", `/watches/${enc(id)}`),
+      call("patch", "/watches/{id}", { params: { id }, body }),
+    deleteWatch: (id: string) => call("delete", "/watches/{id}", { params: { id } }),
     /** Queue a check now. */
-    checkWatch: (id: string) => r<unknown>("POST", `/watches/${enc(id)}/check`),
+    checkWatch: (id: string) => call("post", "/watches/{id}/check", { params: { id } }),
     setWatchBaseline: (id: string, snapshotId: string) =>
-      r<Watch>("PUT", `/watches/${enc(id)}/baseline`, { body: { snapshot_id: snapshotId } }),
-    clearWatchBaseline: (id: string) => r<Watch>("DELETE", `/watches/${enc(id)}/baseline`),
+      call("put", "/watches/{id}/baseline", {
+        params: { id },
+        body: { snapshot_id: snapshotId },
+      }),
+    clearWatchBaseline: (id: string) =>
+      call("delete", "/watches/{id}/baseline", { params: { id } }),
     setWatchTags: (id: string, tagIds: string[]) =>
-      r<Watch>("PUT", `/watches/${enc(id)}/tags`, { body: { tag_ids: tagIds } }),
+      call("put", "/watches/{id}/tags", { params: { id }, body: { tag_ids: tagIds } }),
     getWatchRetention: (id: string, signal?: Signal) =>
-      r<WatchRetention>("GET", `/watches/${enc(id)}/retention`, { signal }),
+      call("get", "/watches/{id}/retention", { params: { id }, signal }),
     getWatchStorage: (id: string, signal?: Signal) =>
-      r<WatchStorageUsage>("GET", `/watches/${enc(id)}/storage`, { signal }),
+      call("get", "/watches/{id}/storage", { params: { id }, signal }),
 
     listWatchChanges: (id: string, p: { cursor?: string | null; limit: number }, signal?: Signal) =>
-      r<CursorPage<ChangeSummary>>("GET", `/watches/${enc(id)}/changes`, { query: p, signal }),
+      call("get", "/watches/{id}/changes", { params: { id }, query: p, signal }),
     listWatchSnapshots: (
       id: string,
       p: { cursor?: string | null; limit: number; errors?: boolean },
       signal?: Signal,
-    ) => r<CursorPage<Snapshot>>("GET", `/watches/${enc(id)}/snapshots`, { query: p, signal }),
+    ) => call("get", "/watches/{id}/snapshots", { params: { id }, query: p, signal }),
 
     listChanges: (
       p: { cursor?: string | null; limit: number; reviewed?: boolean },
       signal?: Signal,
-    ) => r<CursorPage<ChangeSummary>>("GET", "/changes", { query: p, signal }),
+    ) => call("get", "/changes", { query: p, signal }),
     getChange: (id: string, signal?: Signal) =>
-      r<ChangeDetail>("GET", `/changes/${enc(id)}`, { signal }),
-    reviewChange: (id: string) => r<unknown>("POST", `/changes/${enc(id)}/review`),
-    unreviewChange: (id: string) => r<unknown>("DELETE", `/changes/${enc(id)}/review`),
-    /** Epic 5: re-run AI analysis. Ships with the AI backend. */
-    analyseChange: (id: string) => r<unknown>("POST", `/changes/${enc(id)}/analyse`),
-    getAiStatus: (signal?: Signal) => r<AiStatusInfo>("GET", "/ai/status", { signal }),
+      call("get", "/changes/{id}", { params: { id }, signal }),
+    reviewChange: (id: string) => call("post", "/changes/{id}/review", { params: { id } }),
+    unreviewChange: (id: string) => call("delete", "/changes/{id}/review", { params: { id } }),
+    /** Epic 5: re-run AI analysis. */
+    analyseChange: (id: string) => call("post", "/changes/{id}/analyse", { params: { id } }),
+    getAiStatus: (signal?: Signal) => call("get", "/ai/status", { signal }),
     listChangeDeliveries: (id: string, signal?: Signal) =>
-      r<{ items: Delivery[] }>("GET", `/changes/${enc(id)}/deliveries`, { signal }),
+      call("get", "/changes/{id}/deliveries", { params: { id }, signal }),
 
     /** Snapshot text, served as text/plain. Never parsed or rendered as HTML. */
     getSnapshotBody: (id: string, signal?: Signal) =>
-      r<string>("GET", `/snapshots/${enc(id)}/body`, { signal, responseType: "text" }),
+      call("get", "/snapshots/{id}/body", {
+        params: { id },
+        signal,
+        responseType: "text",
+      }),
 
     listChannels: (p: { limit: number; offset: number }, signal?: Signal) =>
-      r<OffsetPage<Channel>>("GET", "/channels", { query: p, signal }),
+      call("get", "/channels", { query: p, signal }),
     getChannel: (id: string, signal?: Signal) =>
-      r<Channel>("GET", `/channels/${enc(id)}`, { signal }),
-    createChannel: (body: ChannelInput) => r<Channel>("POST", "/channels", { body }),
-    updateChannel: (id: string, body: ChannelInput) =>
-      r<Channel>("PATCH", `/channels/${enc(id)}`, { body }),
-    deleteChannel: (id: string) => r<undefined>("DELETE", `/channels/${enc(id)}`),
-    testChannel: (id: string) => r<ChannelTestResult>("POST", `/channels/${enc(id)}/test`),
+      call("get", "/channels/{id}", { params: { id }, signal }),
+    createChannel: (body: ChannelCreateInput) => call("post", "/channels", { body }),
+    updateChannel: (id: string, body: ChannelUpdateInput) =>
+      call("patch", "/channels/{id}", { params: { id }, body }),
+    deleteChannel: (id: string) => call("delete", "/channels/{id}", { params: { id } }),
+    testChannel: (id: string) => call("post", "/channels/{id}/test", { params: { id } }),
     getWatchChannels: (id: string, signal?: Signal) =>
-      r<{ channel_ids: string[] }>("GET", `/watches/${enc(id)}/channels`, { signal }),
+      call("get", "/watches/{id}/channels", { params: { id }, signal }),
     setWatchChannels: (id: string, channelIds: string[]) =>
-      r<{ channel_ids: string[] }>("PUT", `/watches/${enc(id)}/channels`, {
+      call("put", "/watches/{id}/channels", {
+        params: { id },
         body: { channel_ids: channelIds },
       }),
 
-    listRules: (signal?: Signal) => r<RuleList>("GET", "/rules", { signal }),
+    listRules: (signal?: Signal) => call("get", "/rules", { signal }),
     previewFilters: (body: FilterPreviewInput, signal?: Signal) =>
-      r<FilterPreview>("POST", "/filters/preview", { body, signal }),
+      call("post", "/filters/preview", { body, signal }),
     previewSchedule: (body: SchedulePreviewInput, signal?: Signal) =>
-      r<SchedulePreview>("POST", "/schedules/preview", { body, signal }),
+      call("post", "/schedules/preview", { body, signal }),
 
-    listTags: (signal?: Signal) => r<TagList>("GET", "/tags", { signal }),
-    createTag: (body: { name: string; colour?: string }) => r<Tag>("POST", "/tags", { body }),
+    listTags: (signal?: Signal) => call("get", "/tags", { signal }),
+    createTag: (body: { name: string; colour?: string }) => call("post", "/tags", { body }),
     updateTag: (id: string, body: { name?: string; colour?: string }) =>
-      r<Tag>("PATCH", `/tags/${enc(id)}`, { body }),
-    deleteTag: (id: string) => r<undefined>("DELETE", `/tags/${enc(id)}`),
+      call("patch", "/tags/{id}", { params: { id }, body }),
+    deleteTag: (id: string) => call("delete", "/tags/{id}", { params: { id } }),
 
-    getRetentionSettings: (signal?: Signal) =>
-      r<RetentionSettings>("GET", "/settings/retention", { signal }),
+    getRetentionSettings: (signal?: Signal) => call("get", "/settings/retention", { signal }),
     updateRetentionSettings: (body: RetentionOverrides) =>
-      r<RetentionSettings>("PUT", "/settings/retention", { body }),
+      call("put", "/settings/retention", { body }),
     prune: (dryRun: boolean) =>
-      r<PruneReport>("POST", "/admin/prune", { query: dryRun ? { dry_run: true } : undefined }),
-    getStorage: (signal?: Signal) => r<StorageSummary>("GET", "/storage", { signal }),
+      call("post", "/admin/prune", { query: dryRun ? { dry_run: true } : undefined }),
+    getStorage: (signal?: Signal) => call("get", "/storage", { signal }),
 
     bulkImportWatches: (body: BulkImportInput, dryRun: boolean) =>
-      r<ImportReport>("POST", "/watches/bulk", {
+      call("post", "/watches/bulk", {
         query: dryRun ? { dry_run: true } : undefined,
         body,
       }),
-    listImportJobs: (signal?: Signal) =>
-      r<Items<ImportJobSummary>>("GET", "/import/jobs", { signal }),
+    listImportJobs: (signal?: Signal) => call("get", "/import/jobs", { signal }),
     getImportJob: (id: string, signal?: Signal) =>
-      r<ImportReport>("GET", `/import/jobs/${enc(id)}`, { signal }),
+      call("get", "/import/jobs/{id}", { params: { id }, signal }),
 
-    getSession: (signal?: Signal) => r<SessionState>("GET", "/auth/session", { signal }),
-    setup: (body: {
-      email: string;
-      password: string;
-      display_name?: string;
-      workspace_name?: string;
-    }) => r<SessionState>("POST", "/auth/setup", { body }),
-    login: (body: { email: string; password: string }) =>
-      r<SessionState>("POST", "/auth/login", { body }),
-    logout: () => r<undefined>("POST", "/auth/logout"),
-    getMe: (signal?: Signal) => r<Me>("GET", "/me", { signal }),
-    changePassword: (body: { current_password: string; new_password: string }) =>
-      r<undefined>("POST", "/me/password", { body }),
-    listSessions: (signal?: Signal) => r<Items<SessionInfo>>("GET", "/me/sessions", { signal }),
-    endSession: (id: string) => r<undefined>("DELETE", `/me/sessions/${enc(id)}`),
+    getSession: (signal?: Signal) => call("get", "/auth/session", { signal }),
+    setup: (body: SetupInput) => call("post", "/auth/setup", { body }),
+    login: (body: LoginInput) => call("post", "/auth/login", { body }),
+    logout: () => call("post", "/auth/logout"),
+    getMe: (signal?: Signal) => call("get", "/me", { signal }),
+    changePassword: (body: PasswordInput) => call("post", "/me/password", { body }),
+    listSessions: (signal?: Signal) => call("get", "/me/sessions", { signal }),
+    endSession: (id: string) => call("delete", "/me/sessions/{id}", { params: { id } }),
     switchWorkspace: (workspace_id: string) =>
-      r<SessionState>("POST", "/me/workspace", { body: { workspace_id } }),
-    createWorkspace: (name: string) => r<Workspace>("POST", "/workspaces", { body: { name } }),
-    listTokens: (signal?: Signal) => r<Items<ApiToken>>("GET", "/tokens", { signal }),
-    createToken: (body: { name: string; role: Role; expires_in_days?: number }) =>
-      r<CreatedToken>("POST", "/tokens", { body }),
-    revokeToken: (id: string) => r<undefined>("DELETE", `/tokens/${enc(id)}`),
-    listMembers: (signal?: Signal) => r<Items<Member>>("GET", "/members", { signal }),
-    addMember: (body: { email: string; role: Role; display_name?: string; password?: string }) =>
-      r<Member>("POST", "/members", { body }),
+      call("post", "/me/workspace", { body: { workspace_id } }),
+    createWorkspace: (name: string) => call("post", "/workspaces", { body: { name } }),
+    listTokens: (signal?: Signal) => call("get", "/tokens", { signal }),
+    createToken: (body: CreateTokenInput) => call("post", "/tokens", { body }),
+    revokeToken: (id: string) => call("delete", "/tokens/{id}", { params: { id } }),
+    listMembers: (signal?: Signal) => call("get", "/members", { signal }),
+    addMember: (body: AddMemberInput) => call("post", "/members", { body }),
     updateMember: (userId: string, role: Role) =>
-      r<Member>("PATCH", `/members/${enc(userId)}`, { body: { role } }),
-    removeMember: (userId: string) => r<undefined>("DELETE", `/members/${enc(userId)}`),
+      call("patch", "/members/{id}", { params: { id: userId }, body: { role } }),
+    removeMember: (userId: string) => call("delete", "/members/{id}", { params: { id: userId } }),
   };
 }
 

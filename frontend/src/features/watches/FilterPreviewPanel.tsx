@@ -153,11 +153,11 @@ function PreviewResult({
   const text = data.text;
   const cut = !showAll && text.length > PREVIEW_TEXT_CHARS;
   const counts = KINDS.flatMap(({ key, label }) =>
-    input[key].map((selector, i) => ({
+    (input[key] ?? []).map((selector, i) => ({
       key: `${key}-${i}`,
       label,
       selector,
-      count: data.matches?.[key][i],
+      count: data.matches[key][i],
     })),
   );
   return (
