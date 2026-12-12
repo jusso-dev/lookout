@@ -11,11 +11,14 @@ use super::AppState;
 use super::access::Access;
 use super::changes::ChangeList;
 use super::error::{ApiError, FieldErrors};
-use super::extract::{Json, Path, Query, page_size, parse_cursor};
+use super::extract::{
+    Json, Path, Query, optional_bool, optional_uuid, page_size, parse_cursor, parse_watch_cursor,
+};
 use crate::config::DataConfig;
 use crate::crypto::Keyring;
 use crate::db::WorkspaceId;
 use crate::db::changes::ListFilter;
+use crate::db::cursor::{SortOrder, WatchSort};
 use crate::db::snapshots::{self, Snapshot};
 use crate::db::tags::{self, SetTagsError};
 use crate::db::watches::{self, Watch, WatchConfig};
@@ -269,16 +272,26 @@ fn same_origin(a: &str, b: &str) -> bool {
 
 #[derive(Serialize)]
 pub struct WatchList {
-    items: Vec<Watch>,
-    total: i64,
+    pub items: Vec<Watch>,
+    pub total: i64,
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub struct ListParams {
-    limit: Option<u32>,
-    offset: Option<u32>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
     /// Only watches carrying this tag.
-    tag: Option<Uuid>,
+    pub tag: Option<String>,
+    pub enabled: Option<String>,
+    /// Case-insensitive search on watch name or URL.
+    pub q: Option<String>,
+    pub selector_warning: Option<String>,
+    /// `created_at` (default), `name`, `last_checked_at`, or `next_check_at`.
+    pub sort: Option<String>,
+    /// `desc` (default) or `asc`.
+    pub order: Option<String>,
 }
 
 pub async fn list(
@@ -287,11 +300,34 @@ pub async fn list(
     Query(params): Query<ListParams>,
 ) -> Result<Json<WatchList>, ApiError> {
     let limit = page_size(params.limit, state.max_page_size)?;
-    let offset = params.offset.unwrap_or(0);
-    let filter = watches::ListFilter { tag_id: params.tag };
-    let (items, total) =
-        watches::list(&state.pool, ws, filter, limit.into(), offset.into()).await?;
-    Ok(Json(WatchList { items, total }))
+    let sort = WatchSort::parse(params.sort.as_deref())
+        .map_err(|m| ApiError::bad_request("invalid_query", m))?;
+    let order = SortOrder::parse(params.order.as_deref())
+        .map_err(|m| ApiError::bad_request("invalid_query", m))?;
+    let has_cursor = params.cursor.as_deref().is_some_and(|c| !c.is_empty());
+    if has_cursor && params.offset.is_some() {
+        return Err(ApiError::bad_request(
+            "invalid_query",
+            "cursor and offset cannot be used together",
+        ));
+    }
+    let page = if let Some(offset) = params.offset {
+        watches::ListPage::Offset(i64::from(offset))
+    } else {
+        watches::ListPage::Cursor(parse_watch_cursor(params.cursor.as_deref(), sort, order)?)
+    };
+    let filter = watches::ListFilter {
+        tag_id: optional_uuid("tag", params.tag.as_deref())?,
+        enabled: optional_bool("enabled", params.enabled.as_deref())?,
+        query: params.q.filter(|q| !q.trim().is_empty()),
+        selector_warning: optional_bool("selector_warning", params.selector_warning.as_deref())?,
+    };
+    let result = watches::list(&state.pool, ws, filter, sort, order, page, limit).await?;
+    Ok(Json(WatchList {
+        items: result.items,
+        total: result.total,
+        next_cursor: result.next_cursor.map(|c| c.encode()),
+    }))
 }
 
 pub async fn create(
@@ -346,10 +382,11 @@ pub async fn get(
 
 pub async fn update(
     State(state): State<AppState>,
-    ws: WorkspaceId,
+    access: Access,
     Path(id): Path<Uuid>,
     Json(body): Json<WatchBody>,
 ) -> Result<Json<Watch>, ApiError> {
+    let ws = access.workspace;
     let mut tx = state.pool.begin().await?;
     let stored = watches::lock_config(&mut tx, ws, id)
         .await?
@@ -365,9 +402,23 @@ pub async fn update(
     let next =
         rescheduled.then(|| first_run(&config, &state.data.default_tz, stored.last_checked_at));
     watches::write_config(&mut *tx, ws, id, &config, next).await?;
+    let allowlist_changed = config.script_allowlist != stored.config.script_allowlist;
+    if allowlist_changed {
+        crate::db::audit::record(
+            &mut *tx,
+            access.actor(),
+            "watch.script_allowlist_updated",
+            "watch",
+            Some(id),
+            &serde_json::json!({
+                "previous": stored.config.script_allowlist,
+                "current": config.script_allowlist,
+            }),
+        )
+        .await?;
+    }
     tx.commit().await?;
-    if config.script_allowlist != stored.config.script_allowlist {
-        // Until the audit log API lands (#85), allowlist edits go to the log.
+    if allowlist_changed {
         tracing::info!(watch_id = %id, hosts = ?config.script_allowlist, "script allowlist changed");
     }
     watches::get(&state.pool, ws, id)
@@ -573,7 +624,7 @@ pub async fn changes(
         params,
         ListFilter {
             watch_id: Some(id),
-            reviewed: None,
+            ..ListFilter::default()
         },
     )
     .await

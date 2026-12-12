@@ -1,4 +1,4 @@
-import type { ApiErrorBody } from "./types";
+import type { ApiErrorBody, ProblemDetails } from "./types";
 
 export const REQUEST_ID_HEADER = "X-Request-Id";
 export const CSRF_HEADER = "X-CSRF-Token";
@@ -8,6 +8,8 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly type: string | undefined;
+  readonly title: string | undefined;
   readonly details: Record<string, unknown> | undefined;
   readonly requestId: string | null;
 
@@ -15,6 +17,8 @@ export class ApiError extends Error {
     status: number;
     code: string;
     message: string;
+    type?: string | undefined;
+    title?: string | undefined;
     details?: Record<string, unknown> | undefined;
     requestId: string | null;
   }) {
@@ -22,6 +26,8 @@ export class ApiError extends Error {
     this.name = "ApiError";
     this.status = opts.status;
     this.code = opts.code;
+    this.type = opts.type;
+    this.title = opts.title;
     this.details = opts.details;
     this.requestId = opts.requestId;
   }
@@ -60,6 +66,24 @@ export function isAbortError(e: unknown): boolean {
 
 function newRequestId(): string {
   return globalThis.crypto.randomUUID();
+}
+
+function isProblemDetails(v: unknown): v is ProblemDetails {
+  if (typeof v !== "object" || v === null) return false;
+  const p = v as Record<string, unknown>;
+  return (
+    typeof p.status === "number" &&
+    (typeof p.title === "string" || typeof p.detail === "string" || typeof p.code === "string")
+  );
+}
+
+function problemCode(p: ProblemDetails, fallbackStatus: number): string {
+  if (typeof p.code === "string" && p.code.length > 0) return p.code;
+  if (typeof p.type === "string" && p.type.length > 0 && p.type !== "about:blank") {
+    const slug = p.type.split("/").pop();
+    if (slug) return slug;
+  }
+  return `http_${fallbackStatus}`;
 }
 
 function isErrorBody(v: unknown): v is ApiErrorBody {
@@ -201,6 +225,36 @@ export function createApiClient(
     }
 
     if (!res.ok) {
+      if (isProblemDetails(data)) {
+        const code = problemCode(data, res.status);
+        const message =
+          typeof data.detail === "string" && data.detail.length > 0
+            ? data.detail
+            : typeof data.title === "string" && data.title.length > 0
+              ? data.title
+              : `The API returned an unexpected ${res.status} response.`;
+        const rawDetails: unknown = data.details;
+        const details =
+          typeof rawDetails === "object" && rawDetails !== null && !Array.isArray(rawDetails)
+            ? (rawDetails as Record<string, unknown>)
+            : undefined;
+        const problemRequestId =
+          typeof data.request_id === "string" && data.request_id.length > 0
+            ? data.request_id
+            : serverRequestId;
+        if (res.status === 401 && code === "unauthenticated") {
+          options.onUnauthenticated?.();
+        }
+        throw new ApiError({
+          status: res.status,
+          code,
+          message,
+          type: typeof data.type === "string" ? data.type : undefined,
+          title: typeof data.title === "string" ? data.title : undefined,
+          details,
+          requestId: problemRequestId,
+        });
+      }
       if (isErrorBody(data)) {
         if (res.status === 401 && data.error.code === "unauthenticated") {
           options.onUnauthenticated?.();

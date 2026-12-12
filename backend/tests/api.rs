@@ -190,10 +190,10 @@ async fn unknown_routes_use_error_body() {
     let app = app(dead_pool());
     let r = send(&app, "GET", "/api/v1/nothing-here", None).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
-    assert_eq!(r.json["error"]["code"], "not_found");
+    assert_eq!(r.json["code"], "not_found");
     let r = send(&app, "PUT", "/api/v1/watches", None).await;
     assert_eq!(r.status, StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(r.json["error"]["code"], "method_not_allowed");
+    assert_eq!(r.json["code"], "method_not_allowed");
 }
 
 #[tokio::test]
@@ -251,7 +251,7 @@ async fn watch_crud_round_trip() {
     assert_eq!(del.status, StatusCode::NO_CONTENT);
     let gone = send(&app, "GET", &format!("/api/v1/watches/{id}"), None).await;
     assert_eq!(gone.status, StatusCode::NOT_FOUND);
-    assert_eq!(gone.json["error"]["code"], "not_found");
+    assert_eq!(gone.json["code"], "not_found");
     let again = send(&app, "DELETE", &format!("/api/v1/watches/{id}"), None).await;
     assert_eq!(again.status, StatusCode::NOT_FOUND);
 }
@@ -340,8 +340,8 @@ async fn create_validation_errors_are_per_field() {
     for (body, field, message) in cases {
         let r = send(&app, "POST", "/api/v1/watches", Some(body.clone())).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{body}");
-        assert_eq!(r.json["error"]["code"], "validation_failed");
-        let got = r.json["error"]["details"]["fields"][field]
+        assert_eq!(r.json["code"], "validation_failed");
+        let got = r.json["details"]["fields"][field]
             .as_str()
             .unwrap_or_default();
         assert!(got.contains(message), "{body}: {field} -> {}", r.json);
@@ -355,7 +355,7 @@ async fn create_validation_errors_are_per_field() {
         Some(json!({ "url": "nope", "interval_secs": 1 })),
     )
     .await;
-    let fields = r.json["error"]["details"]["fields"].as_object().unwrap();
+    let fields = r.json["details"]["fields"].as_object().unwrap();
     assert!(fields.contains_key("url") && fields.contains_key("interval_secs"));
 
     // Unknown fields and malformed JSON are rejected too.
@@ -367,13 +367,8 @@ async fn create_validation_errors_are_per_field() {
     )
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert_eq!(r.json["error"]["code"], "invalid_json");
-    assert!(
-        r.json["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("bogus")
-    );
+    assert_eq!(r.json["code"], "invalid_json");
+    assert!(r.json["detail"].as_str().unwrap().contains("bogus"));
 
     let req = Request::post("/api/v1/watches")
         .header(header::CONTENT_TYPE, "application/json")
@@ -407,8 +402,8 @@ async fn patch_validation_and_not_found() {
     )
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert!(r.json["error"]["details"]["fields"]["interval_secs"].is_string());
-    assert!(r.json["error"]["details"]["fields"]["enabled"].is_string());
+    assert!(r.json["details"]["fields"]["interval_secs"].is_string());
+    assert!(r.json["details"]["fields"]["enabled"].is_string());
 
     let missing = Uuid::new_v4();
     let r = send(
@@ -422,7 +417,7 @@ async fn patch_validation_and_not_found() {
 
     let r = send(&app, "GET", "/api/v1/watches/not-a-uuid", None).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert_eq!(r.json["error"]["code"], "invalid_id");
+    assert_eq!(r.json["code"], "invalid_id");
 }
 
 #[tokio::test]
@@ -613,7 +608,7 @@ async fn changes_pagination_edges() {
     // Tampered cursor.
     let r = send(&app, "GET", "/api/v1/changes?cursor=garbage", None).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert_eq!(r.json["error"]["code"], "invalid_cursor");
+    assert_eq!(r.json["code"], "invalid_cursor");
 
     // Unknown watch.
     let r = send(
@@ -848,7 +843,7 @@ async fn snapshot_body_is_plain_text_and_never_rendered() {
     )
     .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
-    assert_eq!(r.json["error"]["code"], "not_found");
+    assert_eq!(r.json["code"], "not_found");
     let r = send(
         &app,
         "GET",
@@ -906,7 +901,7 @@ async fn invalid_selectors_and_overrides_are_rejected_on_save() {
     )
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.json);
-    let fields = &r.json["error"]["details"]["fields"];
+    let fields = &r.json["details"]["fields"];
     assert!(
         fields["include_selectors"]
             .as_str()
@@ -962,7 +957,7 @@ async fn invalid_selectors_and_overrides_are_rejected_on_save() {
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert!(
-        r.json["error"]["details"]["fields"]["ignore_selectors"].is_string(),
+        r.json["details"]["fields"]["ignore_selectors"].is_string(),
         "{}",
         r.json
     );
@@ -1044,8 +1039,8 @@ async fn filter_preview_validates_and_uses_the_ssrf_guard() {
     )
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert_eq!(r.json["error"]["details"]["fields"]["url"], "is required");
-    assert!(r.json["error"]["details"]["fields"]["include_selectors"].is_string());
+    assert_eq!(r.json["details"]["fields"]["url"], "is required");
+    assert!(r.json["details"]["fields"]["include_selectors"].is_string());
 
     // Metadata and private addresses are refused before any request.
     for url in [
@@ -1061,7 +1056,7 @@ async fn filter_preview_validates_and_uses_the_ssrf_guard() {
         .await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{url}: {}", r.json);
         assert!(
-            r.json["error"]["details"]["fields"]["url"]
+            r.json["details"]["fields"]["url"]
                 .as_str()
                 .unwrap()
                 .starts_with("blocked:"),
@@ -1081,9 +1076,6 @@ async fn filter_preview_validates_and_uses_the_ssrf_guard() {
     )
     .await;
     assert_eq!(r.status, StatusCode::BAD_GATEWAY, "{}", r.json);
-    assert_eq!(r.json["error"]["code"], "fetch_failed");
-    assert_eq!(
-        r.json["error"]["message"],
-        "could not fetch the page: HTTP 404"
-    );
+    assert_eq!(r.json["code"], "fetch_failed");
+    assert_eq!(r.json["detail"], "could not fetch the page: HTTP 404");
 }

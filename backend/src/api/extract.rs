@@ -3,9 +3,15 @@
 use axum::extract::FromRequest;
 use axum::extract::FromRequestParts;
 use axum::response::IntoResponse;
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use uuid::Uuid;
 
 use super::error::ApiError;
-use crate::db::cursor::Cursor;
+use crate::db::cursor::{
+    ChangeCursor, ChangeSort, Cursor, SortOrder, TextCursor, TimestampTextCursor, WatchCursor,
+    WatchSort,
+};
 
 #[derive(FromRequest)]
 #[from_request(via(axum::Json), rejection(ApiError))]
@@ -41,11 +47,64 @@ pub struct Path<T>(pub T);
 
 pub const DEFAULT_PAGE_SIZE: u32 = 50;
 
+/// Standard cursor pagination query parameters (`?limit=&cursor=`).
+#[derive(Debug, Default, Deserialize)]
+pub struct CursorParams {
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
 /// Decode an optional `?cursor=`; empty means the first page.
 pub fn parse_cursor(raw: Option<&str>) -> Result<Option<Cursor>, ApiError> {
     match raw {
         None | Some("") => Ok(None),
         Some(raw) => Cursor::decode(raw)
+            .map(Some)
+            .map_err(|e| ApiError::bad_request("invalid_cursor", e.to_string())),
+    }
+}
+
+pub fn parse_text_cursor(raw: Option<&str>) -> Result<Option<TextCursor>, ApiError> {
+    match raw {
+        None | Some("") => Ok(None),
+        Some(raw) => TextCursor::decode(raw)
+            .map(Some)
+            .map_err(|e| ApiError::bad_request("invalid_cursor", e.to_string())),
+    }
+}
+
+pub fn parse_timestamp_text_cursor(
+    raw: Option<&str>,
+) -> Result<Option<TimestampTextCursor>, ApiError> {
+    match raw {
+        None | Some("") => Ok(None),
+        Some(raw) => TimestampTextCursor::decode(raw)
+            .map(Some)
+            .map_err(|e| ApiError::bad_request("invalid_cursor", e.to_string())),
+    }
+}
+
+pub fn parse_watch_cursor(
+    raw: Option<&str>,
+    sort: WatchSort,
+    order: SortOrder,
+) -> Result<Option<WatchCursor>, ApiError> {
+    match raw {
+        None | Some("") => Ok(None),
+        Some(raw) => WatchCursor::decode(raw, sort, order)
+            .map(Some)
+            .map_err(|e| ApiError::bad_request("invalid_cursor", e.to_string())),
+    }
+}
+
+pub fn parse_change_cursor(
+    raw: Option<&str>,
+    sort: ChangeSort,
+    order: SortOrder,
+) -> Result<Option<ChangeCursor>, ApiError> {
+    match raw {
+        None | Some("") => Ok(None),
+        Some(raw) => ChangeCursor::decode(raw, sort, order)
             .map(Some)
             .map_err(|e| ApiError::bad_request("invalid_cursor", e.to_string())),
     }
@@ -77,5 +136,33 @@ pub fn optional_bool(name: &str, value: Option<&str>) -> Result<Option<bool>, Ap
             "invalid_query",
             format!("{name} must be true or false"),
         )),
+    }
+}
+
+/// Parse an optional UUID query value where an empty string means "any".
+pub fn optional_uuid(name: &str, value: Option<&str>) -> Result<Option<Uuid>, ApiError> {
+    match value {
+        None | Some("") => Ok(None),
+        Some(raw) => Uuid::parse_str(raw)
+            .map(Some)
+            .map_err(|_| ApiError::bad_request("invalid_query", format!("{name} must be a UUID"))),
+    }
+}
+
+/// Parse an optional RFC 3339 timestamp query value where empty means "none".
+pub fn optional_datetime(
+    name: &str,
+    value: Option<&str>,
+) -> Result<Option<DateTime<Utc>>, ApiError> {
+    match value {
+        None | Some("") => Ok(None),
+        Some(raw) => DateTime::parse_from_rfc3339(raw)
+            .map(|dt| Some(dt.with_timezone(&Utc)))
+            .map_err(|_| {
+                ApiError::bad_request(
+                    "invalid_query",
+                    format!("{name} must be an RFC 3339 timestamp"),
+                )
+            }),
     }
 }

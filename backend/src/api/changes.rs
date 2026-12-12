@@ -8,23 +8,35 @@ use uuid::Uuid;
 use super::AppState;
 use super::access::Access;
 use super::error::ApiError;
-use super::extract::{Json, Path, Query, optional_bool, page_size, parse_cursor};
+use super::extract::{
+    Json, Path, Query, optional_bool, optional_datetime, optional_uuid, page_size,
+    parse_change_cursor,
+};
 use crate::db::WorkspaceId;
 use crate::db::changes::{self, ChangeDetail, ChangeSummary, ListFilter};
+use crate::db::cursor::{ChangeSort, SortOrder};
+use crate::signals::Severity;
 
 #[derive(Serialize)]
 pub struct ChangeList {
-    items: Vec<ChangeSummary>,
-    next_cursor: Option<String>,
+    pub items: Vec<ChangeSummary>,
+    pub next_cursor: Option<String>,
 }
 
 // No `#[serde(flatten)]` here: it breaks numeric fields in query strings.
 #[derive(Deserialize)]
 pub struct ListParams {
-    cursor: Option<String>,
-    limit: Option<u32>,
-    reviewed: Option<String>,
-    watch_id: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+    pub reviewed: Option<String>,
+    pub watch_id: Option<String>,
+    pub severity: Option<String>,
+    pub since: Option<String>,
+    pub until: Option<String>,
+    /// `created_at` (default) or `severity`.
+    pub sort: Option<String>,
+    /// `desc` (default) or `asc`.
+    pub order: Option<String>,
 }
 
 pub async fn list(
@@ -32,20 +44,14 @@ pub async fn list(
     ws: WorkspaceId,
     Query(params): Query<ListParams>,
 ) -> Result<Json<ChangeList>, ApiError> {
-    let watch_id = match params.watch_id.as_deref() {
-        None | Some("") => None,
-        Some(raw) => Some(
-            Uuid::parse_str(raw)
-                .map_err(|_| ApiError::bad_request("invalid_query", "watch_id must be a UUID"))?,
-        ),
-    };
+    let watch_id = optional_uuid("watch_id", params.watch_id.as_deref())?;
     list_filtered(
         &state,
         ws,
         params,
         ListFilter {
             watch_id,
-            reviewed: None,
+            ..ListFilter::default()
         },
     )
     .await
@@ -60,9 +66,28 @@ pub async fn list_filtered(
     mut filter: ListFilter,
 ) -> Result<ChangeList, ApiError> {
     let limit = page_size(params.limit, state.max_page_size)?;
-    let cursor = parse_cursor(params.cursor.as_deref())?;
+    let sort = ChangeSort::parse(params.sort.as_deref())
+        .map_err(|m| ApiError::bad_request("invalid_query", m))?;
+    let order = SortOrder::parse(params.order.as_deref())
+        .map_err(|m| ApiError::bad_request("invalid_query", m))?;
+    let cursor = parse_change_cursor(params.cursor.as_deref(), sort, order)?;
     filter.reviewed = optional_bool("reviewed", params.reviewed.as_deref())?;
-    let page = changes::list(&state.pool, ws, filter, cursor, limit).await?;
+    filter.severity = match params.severity.as_deref() {
+        None | Some("") => None,
+        Some(raw) => Some(
+            Severity::parse(raw)
+                .map(|s| s.as_str().to_owned())
+                .ok_or_else(|| {
+                    ApiError::bad_request(
+                        "invalid_query",
+                        "severity must be one of none, low, medium, high, critical",
+                    )
+                })?,
+        ),
+    };
+    filter.since = optional_datetime("since", params.since.as_deref())?;
+    filter.until = optional_datetime("until", params.until.as_deref())?;
+    let page = changes::list(&state.pool, ws, filter, sort, order, cursor, limit).await?;
     Ok(ChangeList {
         items: page.items,
         next_cursor: page.next_cursor.map(|c| c.encode()),

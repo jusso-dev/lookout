@@ -7,7 +7,7 @@ use sqlx::{FromRow, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use super::WorkspaceId;
-use super::cursor::{Cursor, Page};
+use super::cursor::{ChangeCursor, ChangeSort, Page, SortOrder};
 use crate::signals::Signal;
 
 /// List item. Never includes the diff or snapshot bodies.
@@ -107,43 +107,155 @@ pub async fn insert(db: impl PgExecutor<'_>, c: &NewChange<'_>) -> sqlx::Result<
     Ok(id)
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ListFilter {
     pub watch_id: Option<Uuid>,
     pub reviewed: Option<bool>,
+    pub severity: Option<String>,
+    pub since: Option<DateTime<Utc>>,
+    pub until: Option<DateTime<Utc>>,
 }
 
-/// Newest first, keyset paginated on `(created_at, id)`.
+fn severity_rank(s: &str) -> i32 {
+    match s {
+        "none" => 1,
+        "low" => 2,
+        "medium" => 3,
+        "high" => 4,
+        "critical" => 5,
+        _ => 1,
+    }
+}
+
+/// List changes with filtering, sorting and keyset pagination.
 pub async fn list(
     pool: &PgPool,
     ws: WorkspaceId,
     filter: ListFilter,
-    cursor: Option<Cursor>,
+    sort: ChangeSort,
+    order: SortOrder,
+    cursor: Option<ChangeCursor>,
     limit: u32,
-) -> sqlx::Result<Page<ChangeSummary>> {
-    let rows: Vec<ChangeSummary> = sqlx::query_as(
-        "SELECT c.id, c.watch_id, w.name AS watch_name, w.url AS watch_url, c.created_at, \
-             c.severity, jsonb_array_length(c.signals) AS signal_count, \
-             c.added_lines, c.removed_lines, c.reviewed_at, c.ai_status, c.ai_verdict \
-         FROM changes c JOIN watches w ON w.id = c.watch_id \
-         WHERE w.workspace_id = $6 \
-           AND ($1::uuid IS NULL OR c.watch_id = $1) \
-           AND ($2::bool IS NULL OR (c.reviewed_at IS NOT NULL) = $2) \
-           AND ($3::timestamptz IS NULL OR (c.created_at, c.id) < ($3, $4)) \
-         ORDER BY c.created_at DESC, c.id DESC \
-         LIMIT $5",
-    )
-    .bind(filter.watch_id)
-    .bind(filter.reviewed)
-    .bind(cursor.map(|c| c.at))
-    .bind(cursor.map(|c| c.id))
-    .bind(i64::from(limit) + 1)
-    .bind(ws)
-    .fetch_all(pool)
-    .await?;
-    Ok(Page::from_rows(rows, limit, |c| Cursor {
-        at: c.created_at,
-        id: c.id,
+) -> sqlx::Result<Page<ChangeSummary, ChangeCursor>> {
+    const SELECT: &str = "SELECT c.id, c.watch_id, w.name AS watch_name, w.url AS watch_url, \
+        c.created_at, c.severity, jsonb_array_length(c.signals) AS signal_count, \
+        c.added_lines, c.removed_lines, c.reviewed_at, c.ai_status, c.ai_verdict \
+        FROM changes c JOIN watches w ON w.id = c.watch_id \
+        WHERE w.workspace_id = $1 \
+          AND ($2::uuid IS NULL OR c.watch_id = $2) \
+          AND ($3::bool IS NULL OR (c.reviewed_at IS NOT NULL) = $3) \
+          AND ($4::text IS NULL OR c.severity = $4) \
+          AND ($5::timestamptz IS NULL OR c.created_at >= $5) \
+          AND ($6::timestamptz IS NULL OR c.created_at <= $6)";
+
+    const RANK: &str = "array_position(ARRAY['none','low','medium','high','critical'], c.severity)";
+    let fetch_limit = i64::from(limit) + 1;
+
+    let rows: Vec<ChangeSummary> = match (sort, order) {
+        (ChangeSort::CreatedAt, SortOrder::Desc) => {
+            let (at, id) = match cursor {
+                Some(ChangeCursor::CreatedAt { at, id, .. }) => (Some(at), Some(id)),
+                _ => (None, None),
+            };
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "{SELECT} AND ($7::timestamptz IS NULL OR (c.created_at, c.id) < ($7, $8)) \
+                 ORDER BY c.created_at DESC, c.id DESC LIMIT $9"
+            )))
+            .bind(ws)
+            .bind(filter.watch_id)
+            .bind(filter.reviewed)
+            .bind(&filter.severity)
+            .bind(filter.since)
+            .bind(filter.until)
+            .bind(at)
+            .bind(id)
+            .bind(fetch_limit)
+            .fetch_all(pool)
+            .await?
+        }
+        (ChangeSort::CreatedAt, SortOrder::Asc) => {
+            let (at, id) = match cursor {
+                Some(ChangeCursor::CreatedAt { at, id, .. }) => (Some(at), Some(id)),
+                _ => (None, None),
+            };
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "{SELECT} AND ($7::timestamptz IS NULL OR (c.created_at, c.id) > ($7, $8)) \
+                 ORDER BY c.created_at ASC, c.id ASC LIMIT $9"
+            )))
+            .bind(ws)
+            .bind(filter.watch_id)
+            .bind(filter.reviewed)
+            .bind(&filter.severity)
+            .bind(filter.since)
+            .bind(filter.until)
+            .bind(at)
+            .bind(id)
+            .bind(fetch_limit)
+            .fetch_all(pool)
+            .await?
+        }
+        (ChangeSort::Severity, SortOrder::Desc) => {
+            let (rank, at, id) = match cursor {
+                Some(ChangeCursor::Severity { rank, at, id, .. }) => {
+                    (Some(rank), Some(at), Some(id))
+                }
+                _ => (None, None, None),
+            };
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "{SELECT} AND ($7::int4 IS NULL OR ({RANK}, c.created_at, c.id) < ($7, $8, $9)) \
+                 ORDER BY {RANK} DESC, c.created_at DESC, c.id DESC LIMIT $10"
+            )))
+            .bind(ws)
+            .bind(filter.watch_id)
+            .bind(filter.reviewed)
+            .bind(&filter.severity)
+            .bind(filter.since)
+            .bind(filter.until)
+            .bind(rank)
+            .bind(at)
+            .bind(id)
+            .bind(fetch_limit)
+            .fetch_all(pool)
+            .await?
+        }
+        (ChangeSort::Severity, SortOrder::Asc) => {
+            let (rank, at, id) = match cursor {
+                Some(ChangeCursor::Severity { rank, at, id, .. }) => {
+                    (Some(rank), Some(at), Some(id))
+                }
+                _ => (None, None, None),
+            };
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "{SELECT} AND ($7::int4 IS NULL OR ({RANK}, c.created_at, c.id) > ($7, $8, $9)) \
+                 ORDER BY {RANK} ASC, c.created_at ASC, c.id ASC LIMIT $10"
+            )))
+            .bind(ws)
+            .bind(filter.watch_id)
+            .bind(filter.reviewed)
+            .bind(&filter.severity)
+            .bind(filter.since)
+            .bind(filter.until)
+            .bind(rank)
+            .bind(at)
+            .bind(id)
+            .bind(fetch_limit)
+            .fetch_all(pool)
+            .await?
+        }
+    };
+
+    Ok(Page::from_rows(rows, limit, |c| match sort {
+        ChangeSort::CreatedAt => ChangeCursor::CreatedAt {
+            order,
+            at: c.created_at,
+            id: c.id,
+        },
+        ChangeSort::Severity => ChangeCursor::Severity {
+            order,
+            rank: severity_rank(&c.severity),
+            at: c.created_at,
+            id: c.id,
+        },
     }))
 }
 

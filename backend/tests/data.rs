@@ -239,7 +239,7 @@ async fn watch_options_round_trip_and_validate() {
         )
         .await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{body}");
-        let got = r.json["error"]["details"]["fields"][field]
+        let got = r.json["details"]["fields"][field]
             .as_str()
             .unwrap_or_default();
         assert!(got.contains(msg), "{body}: {}", r.json);
@@ -273,7 +273,7 @@ async fn watch_options_round_trip_and_validate() {
     )
     .await;
     assert!(
-        res.json["error"]["details"]["fields"]["request"]
+        res.json["details"]["fields"]["request"]
             .as_str()
             .unwrap()
             .contains("LOOKOUT_SECRET_KEY")
@@ -303,7 +303,7 @@ async fn review_fixes_for_watch_validation() {
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert!(
-        r.json["error"]["details"]["fields"]["request"]
+        r.json["details"]["fields"]["request"]
             .as_str()
             .unwrap()
             .contains("HEAD")
@@ -327,7 +327,7 @@ async fn review_fixes_for_watch_validation() {
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert!(
-        r.json["error"]["details"]["fields"]["request"]
+        r.json["details"]["fields"]["request"]
             .as_str()
             .unwrap()
             .contains("another site")
@@ -1661,7 +1661,7 @@ async fn import_rejects_bad_files_and_blocked_urls() {
     )
     .await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(r.json["error"]["code"], "invalid_import");
+    assert_eq!(r.json["code"], "invalid_import");
     let newer = json!({"format": "lookout-export", "schema_version": 2, "watches": []});
     let r = raw(
         &app,
@@ -1671,12 +1671,7 @@ async fn import_rejects_bad_files_and_blocked_urls() {
         newer.to_string().into_bytes(),
     )
     .await;
-    assert!(
-        r.json["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("newer")
-    );
+    assert!(r.json["detail"].as_str().unwrap().contains("newer"));
 
     let doc = json!({"format": "lookout-export", "schema_version": 1, "watches": [
         {"url": "http://169.254.169.254/latest/meta-data", "interval_secs": 60},
@@ -1729,7 +1724,7 @@ async fn import_rejects_bad_files_and_blocked_urls() {
     .await;
     assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
     // Well past the route limit too, the error is the documented JSON body.
-    assert_eq!(r.json["error"]["code"], "payload_too_large", "{}", r.text);
+    assert_eq!(r.json["code"], "payload_too_large", "{}", r.text);
 }
 
 #[tokio::test]
@@ -1813,12 +1808,7 @@ async fn changedetection_import_from_json_and_zip() {
     )
     .await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(
-        r.json["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("unsafe path")
-    );
+    assert!(r.json["detail"].as_str().unwrap().contains("unsafe path"));
 }
 
 #[tokio::test]

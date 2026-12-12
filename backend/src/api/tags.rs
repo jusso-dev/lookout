@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::error::{ApiError, FieldErrors};
-use super::extract::{Json, Path};
+use super::extract::{CursorParams, Json, Path, Query, page_size, parse_text_cursor};
 use crate::db::WorkspaceId;
 use crate::db::tags::{self, PALETTE, Tag};
 
@@ -25,23 +25,29 @@ pub struct TagBody {
 
 #[derive(Serialize)]
 pub struct TagList {
-    items: Vec<Tag>,
+    pub items: Vec<Tag>,
+    pub next_cursor: Option<String>,
     /// Colours a tag may use: `{name, hex}`, all readable with white text.
-    palette: Vec<PaletteColour>,
+    pub palette: Vec<PaletteColour>,
 }
 
 #[derive(Serialize)]
 pub struct PaletteColour {
-    name: &'static str,
-    hex: &'static str,
+    pub name: &'static str,
+    pub hex: &'static str,
 }
 
 pub async fn list(
     State(state): State<AppState>,
     ws: WorkspaceId,
+    Query(params): Query<CursorParams>,
 ) -> Result<Json<TagList>, ApiError> {
+    let limit = page_size(params.limit, state.max_page_size)?;
+    let cursor = parse_text_cursor(params.cursor.as_deref())?;
+    let page = tags::list(&state.pool, ws, cursor, limit).await?;
     Ok(Json(TagList {
-        items: tags::list(&state.pool, ws).await?,
+        items: page.items,
+        next_cursor: page.next_cursor.map(|c| c.encode()),
         palette: PALETTE
             .iter()
             .map(|&(name, hex)| PaletteColour { name, hex })

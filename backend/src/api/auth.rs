@@ -15,7 +15,9 @@ use uuid::Uuid;
 use super::AppState;
 use super::access::{self, Access, ClientIp, Via};
 use super::error::{ApiError, FieldErrors};
-use super::extract::{Json, Path};
+use super::extract::{
+    CursorParams, Json, Path, Query, page_size, parse_cursor, parse_timestamp_text_cursor,
+};
 use crate::auth::{self, AuthMode, Role};
 use crate::db::WorkspaceId;
 use crate::db::auth::{self as store, ApiToken, Member, MemberError, NewSession, User, Workspace};
@@ -471,22 +473,30 @@ pub struct SessionItem {
 
 #[derive(Serialize)]
 pub struct SessionList {
-    items: Vec<SessionItem>,
+    pub items: Vec<SessionItem>,
+    pub next_cursor: Option<String>,
 }
 
 pub async fn sessions(
     State(state): State<AppState>,
     access: Access,
+    Query(params): Query<CursorParams>,
 ) -> Result<Json<SessionList>, ApiError> {
-    let items = store::list_sessions(&state.pool, access.user()?)
-        .await?
+    let limit = page_size(params.limit, state.max_page_size)?;
+    let cursor = parse_cursor(params.cursor.as_deref())?;
+    let page = store::list_sessions(&state.pool, access.user()?, cursor, limit).await?;
+    let items = page
+        .items
         .into_iter()
         .map(|session| SessionItem {
             current: access.via == Via::Session(session.id),
             session,
         })
         .collect();
-    Ok(Json(SessionList { items }))
+    Ok(Json(SessionList {
+        items,
+        next_cursor: page.next_cursor.map(|c| c.encode()),
+    }))
 }
 
 pub async fn end_session(
@@ -553,16 +563,24 @@ pub async fn create_workspace(
 
 #[derive(Serialize)]
 pub struct TokenList {
-    items: Vec<ApiToken>,
+    pub items: Vec<ApiToken>,
+    pub next_cursor: Option<String>,
 }
 
 /// Your tokens in the current workspace.
 pub async fn list_tokens(
     State(state): State<AppState>,
     access: Access,
+    Query(params): Query<CursorParams>,
 ) -> Result<Json<TokenList>, ApiError> {
-    let items = store::list_tokens(&state.pool, access.workspace, access.user()?).await?;
-    Ok(Json(TokenList { items }))
+    let limit = page_size(params.limit, state.max_page_size)?;
+    let cursor = parse_cursor(params.cursor.as_deref())?;
+    let page =
+        store::list_tokens(&state.pool, access.workspace, access.user()?, cursor, limit).await?;
+    Ok(Json(TokenList {
+        items: page.items,
+        next_cursor: page.next_cursor.map(|c| c.encode()),
+    }))
 }
 
 #[derive(Deserialize)]
@@ -663,15 +681,22 @@ pub async fn revoke_token(
 
 #[derive(Serialize)]
 pub struct MemberList {
-    items: Vec<Member>,
+    pub items: Vec<Member>,
+    pub next_cursor: Option<String>,
 }
 
 pub async fn list_members(
     State(state): State<AppState>,
     ws: WorkspaceId,
+    Query(params): Query<CursorParams>,
 ) -> Result<Json<MemberList>, ApiError> {
-    let items = store::list_members(&state.pool, ws).await?;
-    Ok(Json(MemberList { items }))
+    let limit = page_size(params.limit, state.max_page_size)?;
+    let cursor = parse_timestamp_text_cursor(params.cursor.as_deref())?;
+    let page = store::list_members(&state.pool, ws, cursor, limit).await?;
+    Ok(Json(MemberList {
+        items: page.items,
+        next_cursor: page.next_cursor.map(|c| c.encode()),
+    }))
 }
 
 #[derive(Deserialize)]

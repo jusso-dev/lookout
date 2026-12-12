@@ -8,6 +8,7 @@ use sqlx::{FromRow, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use super::WorkspaceId;
+use super::cursor::{Page, TimestampTextCursor};
 use crate::signals::Signal;
 
 /// SQL expression ranking a severity column, for `min_severity` filtering.
@@ -272,13 +273,15 @@ pub struct Delivery {
     pub sent_at: Option<DateTime<Utc>>,
 }
 
-/// Deliveries for a change, oldest first.
+/// Deliveries for a change, oldest first, keyset paginated on `(created_at, channel_name, id)`.
 pub async fn for_change(
     pool: &PgPool,
     ws: WorkspaceId,
     change_id: Uuid,
-) -> sqlx::Result<Vec<Delivery>> {
-    sqlx::query_as(
+    cursor: Option<TimestampTextCursor>,
+    limit: u32,
+) -> sqlx::Result<Page<Delivery, TimestampTextCursor>> {
+    let rows: Vec<Delivery> = sqlx::query_as(
         "SELECT d.id, d.change_id, d.channel_id, ch.name AS channel_name, \
              ch.kind AS channel_kind, d.status, d.attempts, \
              CASE WHEN d.status IN ('pending', 'failed', 'suppressed') THEN d.next_attempt_at END \
@@ -286,10 +289,21 @@ pub async fn for_change(
              d.last_status_code, d.last_error, d.created_at, d.sent_at \
          FROM alert_deliveries d JOIN alert_channels ch ON ch.id = d.channel_id \
          WHERE d.change_id = $1 AND ch.workspace_id = $2 \
-         ORDER BY d.created_at, ch.name, d.id",
+           AND ($3::timestamptz IS NULL OR (d.created_at, ch.name, d.id) > ($3, $4, $5)) \
+         ORDER BY d.created_at, ch.name, d.id \
+         LIMIT $6",
     )
     .bind(change_id)
     .bind(ws)
+    .bind(cursor.as_ref().map(|c| c.at))
+    .bind(cursor.as_ref().map(|c| c.text.as_str()))
+    .bind(cursor.as_ref().map(|c| c.id))
+    .bind(i64::from(limit) + 1)
     .fetch_all(pool)
-    .await
+    .await?;
+    Ok(Page::from_rows(rows, limit, |d| TimestampTextCursor {
+        at: d.created_at,
+        text: d.channel_name.clone(),
+        id: d.id,
+    }))
 }

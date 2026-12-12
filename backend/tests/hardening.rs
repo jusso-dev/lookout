@@ -96,7 +96,13 @@ async fn rate_limit_answers_429_with_retry_after() {
     }
     let r = raw(&app, get()).await;
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(r.json()["error"]["code"], "rate_limited");
+    assert_eq!(r.headers[header::CONTENT_TYPE], "application/problem+json");
+    assert_eq!(r.json()["code"], "rate_limited");
+    assert_eq!(r.json()["status"], 429);
+    assert_eq!(
+        r.json()["request_id"].as_str(),
+        r.headers["x-request-id"].to_str().ok()
+    );
     let retry: u64 = r.headers[header::RETRY_AFTER]
         .to_str()
         .unwrap()
@@ -119,7 +125,8 @@ async fn oversized_bodies_get_413() {
     let big = json!({ "name": "x".repeat(4096) }).to_string();
     let r = raw(&app, json_req("POST", "/api/v1/watches", big)).await;
     assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", r.text);
-    assert_eq!(r.json()["error"]["code"], "payload_too_large");
+    assert_eq!(r.headers[header::CONTENT_TYPE], "application/problem+json");
+    assert_eq!(r.json()["code"], "payload_too_large");
 }
 
 /// Malformed and hostile JSON never produces a 5xx, a stack trace, SQL or a
@@ -177,7 +184,17 @@ async fn malformed_json_is_a_clean_4xx() {
                     r.text
                 );
             }
-            assert!(r.json()["error"]["code"].is_string(), "{}", r.text);
+            assert_eq!(
+                r.headers[header::CONTENT_TYPE],
+                "application/problem+json",
+                "{}",
+                r.text
+            );
+            assert!(r.json()["code"].is_string(), "{}", r.text);
+            assert_eq!(
+                r.json()["request_id"].as_str(),
+                r.headers["x-request-id"].to_str().ok()
+            );
         }
     }
     // Wrong content type.
@@ -228,7 +245,14 @@ async fn panics_become_a_generic_500_with_a_request_id() {
         })
     });
     assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(r.json()["error"]["code"], "internal_error");
+    assert_eq!(r.headers[header::CONTENT_TYPE], "application/problem+json");
+    assert_eq!(r.json()["code"], "internal_error");
+    assert_eq!(
+        r.json()["type"],
+        "https://lookout.dev/problems/internal_error"
+    );
+    assert_eq!(r.json()["status"], 500);
+    assert_eq!(r.json()["request_id"], "panic-1");
     assert!(!r.text.contains("secret detail"), "{}", r.text);
     assert_eq!(r.headers["x-request-id"], "panic-1");
     let line = logs
@@ -287,7 +311,7 @@ async fn watch_fields_and_baseline_endpoints() {
         ),
     )
     .await;
-    let fields = &r.json()["error"]["details"]["fields"];
+    let fields = &r.json()["details"]["fields"];
     assert!(fields["script_allowlist"].is_string() && fields["alert_min_severity"].is_string());
 
     // Baseline: only a successful snapshot of this watch.
@@ -309,7 +333,7 @@ async fn watch_fields_and_baseline_endpoints() {
     };
     let r = raw(&app, put(json!({ "snapshot_id": uuid::Uuid::new_v4() }))).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert!(r.json()["error"]["details"]["fields"]["snapshot_id"].is_string());
+    assert!(r.json()["details"]["fields"]["snapshot_id"].is_string());
     let r = raw(&app, put(json!({ "snapshot_id": snapshot }))).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!(r.json()["baseline_snapshot_id"], snapshot.to_string());
