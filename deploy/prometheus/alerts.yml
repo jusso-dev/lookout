@@ -31,3 +31,24 @@ groups:
         labels: { severity: critical }
         annotations:
           summary: No checks have run for 30 minutes; is the worker up?
+      - alert: LookoutPruneStale
+        # Requires worker targets to be scraped with job="lookout-worker" (see docs/metrics.md).
+        expr: >-
+          (
+            lookout_prune_last_success_timestamp_seconds{job="lookout-worker"} > 0
+            and (time() - lookout_prune_last_success_timestamp_seconds{job="lookout-worker"}) > 86400
+          )
+          or (
+            lookout_prune_last_success_timestamp_seconds{job="lookout-worker"} == 0
+            and lookout_worker_start_timestamp_seconds{job="lookout-worker"} > 0
+            and (time() - lookout_worker_start_timestamp_seconds{job="lookout-worker"}) > 86400
+          )
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: Retention pruning has not succeeded in over 24 hours.
+      - alert: LookoutPruneFailing
+        expr: increase(lookout_prune_failures_total[1h]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: Scheduled retention pruning failed; check worker logs.

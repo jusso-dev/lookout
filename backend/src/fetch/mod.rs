@@ -182,6 +182,22 @@ impl Fetcher {
         self
     }
 
+    /// Maximum number of HTTP requests one check may make (initial attempts,
+    /// inconsistent-304 recovery attempts, plus one `/robots.txt` fetch).
+    pub fn max_requests_per_check(&self) -> u32 {
+        self.retry.attempts.saturating_mul(2).saturating_add(1)
+    }
+
+    /// Upper bound on how long one check's active work (HTTP attempts, retries,
+    /// backoff, inconsistent-304 recovery, robots.txt and write-back) may run,
+    /// excluding queued host-concurrency and per-origin pacing waits.
+    pub fn max_check_duration(&self) -> Duration {
+        self.timeout
+            .saturating_mul(self.max_requests_per_check())
+            .saturating_add(self.retry.budget.saturating_mul(2))
+            .saturating_add(Duration::from_secs(30))
+    }
+
     /// GET with retries for timeouts, connection errors, 5xx, 408 and 429.
     pub async fn fetch(&self, url: &Url) -> FetchResult {
         self.fetch_with(url, &Validators::default(), || std::future::ready(()))

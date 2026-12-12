@@ -29,12 +29,30 @@ use crate::db::cursor::{Cursor, Page};
 use crate::transfer::archive::Limits;
 use crate::transfer::bulk::{self, Defaults, Format};
 use crate::transfer::changedetection;
-use crate::transfer::export::{self, Include};
+use crate::transfer::export::{self, Include, WatchSlice};
 use crate::transfer::import::{self, ConflictPolicy, JobSummary, Parsed, Report};
 
 #[derive(Deserialize)]
 pub struct ExportParams {
     include: Option<String>,
+    offset: Option<String>,
+    limit: Option<String>,
+}
+
+fn parse_export_slice(params: &ExportParams) -> Result<WatchSlice, ApiError> {
+    let offset = match params.offset.as_deref().filter(|s| !s.is_empty()) {
+        None => 0,
+        Some(raw) => raw.parse::<i64>().ok().filter(|&n| n >= 0).ok_or_else(|| {
+            ApiError::bad_request("invalid_query", "offset must be a non-negative integer")
+        })?,
+    };
+    let limit = match params.limit.as_deref().filter(|s| !s.is_empty()) {
+        None => None,
+        Some(raw) => Some(raw.parse::<i64>().ok().filter(|&n| n >= 1).ok_or_else(|| {
+            ApiError::bad_request("invalid_query", "limit must be a positive integer")
+        })?),
+    };
+    Ok(WatchSlice { offset, limit })
 }
 
 /// Stream an export document as a download.
@@ -47,15 +65,17 @@ pub async fn export(
 ) -> Result<Response, ApiError> {
     let include = Include::parse(params.include.as_deref(), state.data.export_history_default)
         .map_err(|e| ApiError::bad_request("invalid_query", e))?;
+    let slice = parse_export_slice(&params)?;
     let filename = format!(
         "lookout-export-{}.json",
         chrono::Utc::now().format("%Y%m%dT%H%M%SZ")
     );
-    let body = Body::from_stream(export::stream(
+    let body = Body::from_stream(export::stream_slice(
         state.pool.clone(),
         access.workspace,
         include,
         access.is_instance_admin(),
+        slice,
     ));
     Ok((
         [

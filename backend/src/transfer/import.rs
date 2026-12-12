@@ -158,6 +158,11 @@ pub async fn run(
 ) -> sqlx::Result<Report> {
     let ws = actor.workspace.ok_or(sqlx::Error::RowNotFound)?;
     let mut tx = pool.begin().await?;
+    // Acquire all sorted URL-bucket advisory locks before any tag or watch
+    // writes so concurrent imports with disjoint URLs in the same bucket and
+    // overlapping tags cannot deadlock.
+    let candidate_urls = collect_candidate_urls(&parsed.watches);
+    lock_url_buckets(&mut tx, &candidate_urls).await?;
     let mut items = Vec::new();
     let channel_ids = import_channels(&mut tx, ws, rules, &parsed.channels, &mut items).await?;
     import_tags(&mut tx, ws, &parsed.tags, &mut items).await?;
@@ -167,6 +172,7 @@ pub async fn run(
         ws,
         rules,
         &parsed.watches,
+        &candidate_urls,
         &channel_ids,
         policy,
         &mut items,
@@ -264,15 +270,21 @@ async fn insert_report(
 /// Text from an uploaded file made safe to store: Postgres text and jsonb
 /// cannot hold NUL, and other control characters are shown escaped.
 pub fn storable(text: &str) -> String {
-    text.chars()
-        .flat_map(|c| {
-            if c.is_control() && !matches!(c, '\n' | '\t') {
-                c.escape_unicode().collect::<Vec<_>>()
-            } else {
-                vec![c]
-            }
-        })
-        .collect()
+    if !text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() && !matches!(c, '\n' | '\t') {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn item(kind: &str, index: usize, name: &str) -> Item {
@@ -294,19 +306,19 @@ fn skipped(mut item: Item, reasons: Vec<String>) -> Item {
     item
 }
 
-async fn import_watches(
-    tx: &mut PgConnection,
-    ws: WorkspaceId,
-    rules: Rules<'_>,
-    candidates: &[Candidate],
-    channel_ids: &HashMap<String, Uuid>,
-    policy: ConflictPolicy,
-    items: &mut Vec<Item>,
-) -> sqlx::Result<()> {
-    // Take every per-URL lock up front in sorted order, so two imports that
-    // share URLs in a different order cannot deadlock. Concurrent imports
-    // of the same URL take turns, so each sees the other's watch and
-    // applies its own conflict policy.
+/// Map a URL to one of 512 deterministic advisory-lock buckets so even a
+/// 25,000-watch import stays well under PostgreSQL's `max_locks_per_transaction`
+/// while concurrent imports of the same URL still serialise without deadlocks.
+fn url_lock_bucket(url: &str) -> i32 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in url.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    (hash & 511) as i32
+}
+
+fn collect_candidate_urls(candidates: &[Candidate]) -> Vec<String> {
     let mut urls: Vec<String> = candidates
         .iter()
         .filter(|c| c.skip.is_none())
@@ -314,13 +326,63 @@ async fn import_watches(
         .collect();
     urls.sort();
     urls.dedup();
-    for url in &urls {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 7))")
-            .bind(url)
-            .execute(&mut *tx)
-            .await?;
+    urls
+}
+
+async fn lock_url_buckets(tx: &mut PgConnection, urls: &[String]) -> sqlx::Result<()> {
+    if urls.is_empty() {
+        return Ok(());
     }
-    let mut seen = HashSet::new();
+    let mut buckets: Vec<i32> = urls.iter().map(|u| url_lock_bucket(u)).collect();
+    buckets.sort_unstable();
+    buckets.dedup();
+    // `unnest` scans the sorted array in order and `pg_advisory_xact_lock`
+    // is parallel-unsafe, so locks are always acquired in ascending order.
+    sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM ( \
+             SELECT pg_advisory_xact_lock(7, b) FROM unnest($1::int4[]) AS b \
+         ) s",
+    )
+    .bind(&buckets)
+    .fetch_one(&mut *tx)
+    .await?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn import_watches(
+    tx: &mut PgConnection,
+    ws: WorkspaceId,
+    rules: Rules<'_>,
+    candidates: &[Candidate],
+    urls: &[String],
+    channel_ids: &HashMap<String, Uuid>,
+    policy: ConflictPolicy,
+    items: &mut Vec<Item>,
+) -> sqlx::Result<()> {
+    // Look up existing watches for all candidate URLs in one query rather than
+    // scanning per watch.
+    let existing_by_url: HashMap<String, Uuid> = if urls.is_empty() {
+        HashMap::new()
+    } else {
+        let rows: Vec<(String, Uuid)> = sqlx::query_as(
+            "SELECT DISTINCT ON (url) url, id \
+             FROM watches \
+             WHERE workspace_id = $1 AND url = ANY($2) \
+             ORDER BY url, created_at",
+        )
+        .bind(ws)
+        .bind(urls)
+        .fetch_all(&mut *tx)
+        .await?;
+        rows.into_iter().collect()
+    };
+
+    let mut seen = HashSet::with_capacity(urls.len());
+    let mut new_watches: Vec<(Uuid, watches::WatchConfig, DateTime<Utc>)> = Vec::new();
+    let mut new_watch_tags: Vec<(Uuid, String)> = Vec::new();
+    let mut new_watch_channels: Vec<(Uuid, Uuid)> = Vec::new();
+
     for (index, candidate) in candidates.iter().enumerate() {
         let url = candidate
             .fields
@@ -339,22 +401,28 @@ async fn import_watches(
             items.push(skipped(it, vec![reason.clone()]));
             continue;
         }
-        let existing: Option<Uuid> = match &url {
-            Some(url) => {
-                sqlx::query_scalar(
-                    "SELECT id FROM watches WHERE url = $1 AND workspace_id = $2 \
-                     ORDER BY created_at LIMIT 1",
-                )
-                .bind(url)
-                .bind(ws)
-                .fetch_optional(&mut *tx)
-                .await?
-            }
-            None => None,
-        };
+        let cached_existing = url.as_ref().and_then(|u| existing_by_url.get(u).copied());
         // Only entries that import count, so an invalid first entry does
         // not block a valid one for the same URL.
         let duplicate_in_file = url.as_ref().is_some_and(|u| seen.contains(u));
+        // Under READ COMMITTED a concurrent DELETE (or URL change) may have
+        // removed the cached watch after the bulk lookup; recheck before
+        // skipping or renaming so a deleted row falls through to create.
+        let existing = match (cached_existing, duplicate_in_file, policy) {
+            (Some(_), false, ConflictPolicy::Skip | ConflictPolicy::Rename) => {
+                let u = url.as_deref().expect("existing requires url");
+                sqlx::query_scalar(
+                    "SELECT id FROM watches \
+                     WHERE workspace_id = $1 AND url = $2 \
+                     ORDER BY created_at LIMIT 1 FOR SHARE",
+                )
+                .bind(ws)
+                .bind(u)
+                .fetch_optional(&mut *tx)
+                .await?
+            }
+            (existing, _, _) => existing,
+        };
         let mut fields = candidate.fields.clone();
         let mut notes = candidate.notes.clone();
         let target = match (existing, duplicate_in_file, policy) {
@@ -408,6 +476,21 @@ async fn import_watches(
                 continue;
             }
         };
+        let cap = candidate.channels.len().min(channel_ids.len());
+        let mut resolved_channels: Vec<Uuid> = Vec::with_capacity(cap);
+        let mut seen_channels: HashSet<Uuid> = HashSet::with_capacity(cap);
+        for name in &candidate.channels {
+            match channel_ids.get(name.trim()) {
+                Some(channel) => {
+                    if seen_channels.insert(*channel) {
+                        resolved_channels.push(*channel);
+                    }
+                }
+                None => notes.push(format!(
+                    "alert channel \"{name}\" was not found or is ambiguous"
+                )),
+            }
+        }
         match target {
             Some(id) => {
                 let Some(stored) = watches::lock_config(tx, ws, id).await? else {
@@ -458,46 +541,58 @@ async fn import_watches(
                     "replaced the existing watch's configuration; its history is kept".into(),
                 );
                 it.action = Action::Overwrite;
-            }
-            None => {
-                let next = first_run(&config, &rules.data.default_tz, None);
-                watches::create(&mut *tx, ws, id, &config, next).await?;
-                it.action = Action::Create;
-            }
-        }
-        let tag_ids = tags::ensure(tx, ws, &tag_names).await?;
-        sqlx::query("DELETE FROM watch_tags WHERE watch_id = $1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            "INSERT INTO watch_tags (watch_id, tag_id) SELECT $1, unnest($2::uuid[]) \
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(id)
-        .bind(&tag_ids)
-        .execute(&mut *tx)
-        .await?;
-        // The imported list replaces the watch's channels (also on overwrite).
-        sqlx::query("DELETE FROM watch_channels WHERE watch_id = $1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        for name in &candidate.channels {
-            match channel_ids.get(name.trim()) {
-                Some(channel) => {
+
+                let resolved_tags =
+                    resolve_and_lock_tags(tx, ws, tag_names.iter().map(String::as_str)).await?;
+                let mut tag_ids = Vec::with_capacity(tag_names.len());
+                let mut seen_tag_ids = HashSet::with_capacity(tag_names.len());
+                for name in &tag_names {
+                    if let Some(tid) = resolved_tags.get(name)
+                        && seen_tag_ids.insert(*tid)
+                    {
+                        tag_ids.push(*tid);
+                    }
+                }
+                sqlx::query("DELETE FROM watch_tags WHERE watch_id = $1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                if !tag_ids.is_empty() {
                     sqlx::query(
-                        "INSERT INTO watch_channels (watch_id, channel_id) VALUES ($1, $2) \
+                        "INSERT INTO watch_tags (watch_id, tag_id) SELECT $1, unnest($2::uuid[]) \
                          ON CONFLICT DO NOTHING",
                     )
                     .bind(id)
-                    .bind(channel)
+                    .bind(&tag_ids)
                     .execute(&mut *tx)
                     .await?;
                 }
-                None => notes.push(format!(
-                    "alert channel \"{name}\" was not found or is ambiguous"
-                )),
+                // The imported list replaces the watch's channels (also on overwrite).
+                sqlx::query("DELETE FROM watch_channels WHERE watch_id = $1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                if !resolved_channels.is_empty() {
+                    sqlx::query(
+                        "INSERT INTO watch_channels (watch_id, channel_id) \
+                         SELECT $1, unnest($2::uuid[]) ON CONFLICT DO NOTHING",
+                    )
+                    .bind(id)
+                    .bind(&resolved_channels)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+            None => {
+                let next = first_run(&config, &rules.data.default_tz, None);
+                new_watches.push((id, config, next));
+                for name in tag_names {
+                    new_watch_tags.push((id, name));
+                }
+                for channel in resolved_channels {
+                    new_watch_channels.push((id, channel));
+                }
+                it.action = Action::Create;
             }
         }
         seen.extend(url);
@@ -510,7 +605,118 @@ async fn import_watches(
         it.id = Some(id);
         items.push(it);
     }
+
+    // Flush newly created watches and their tag/channel mappings in bulk.
+    if !new_watches.is_empty() {
+        watches::create_batch(tx, ws, &new_watches).await?;
+    }
+    if !new_watch_tags.is_empty() {
+        let resolved_tags =
+            resolve_and_lock_tags(tx, ws, new_watch_tags.iter().map(|(_, n)| n.as_str())).await?;
+        const PAIR_CHUNK: usize = 5000;
+        for chunk in new_watch_tags.chunks(PAIR_CHUNK) {
+            let mut w_ids = Vec::with_capacity(chunk.len());
+            let mut t_ids = Vec::with_capacity(chunk.len());
+            for (wid, name) in chunk {
+                if let Some(tid) = resolved_tags.get(name) {
+                    w_ids.push(*wid);
+                    t_ids.push(*tid);
+                }
+            }
+            if !w_ids.is_empty() {
+                sqlx::query(
+                    "INSERT INTO watch_tags (watch_id, tag_id) \
+                     SELECT * FROM unnest($1::uuid[], $2::uuid[]) \
+                     ON CONFLICT DO NOTHING",
+                )
+                .bind(&w_ids)
+                .bind(&t_ids)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+    }
+    if !new_watch_channels.is_empty() {
+        const PAIR_CHUNK: usize = 5000;
+        for chunk in new_watch_channels.chunks(PAIR_CHUNK) {
+            let w_ids: Vec<Uuid> = chunk.iter().map(|(w, _)| *w).collect();
+            let c_ids: Vec<Uuid> = chunk.iter().map(|(_, c)| *c).collect();
+            sqlx::query(
+                "INSERT INTO watch_channels (watch_id, channel_id) \
+                 SELECT * FROM unnest($1::uuid[], $2::uuid[]) \
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(&w_ids)
+            .bind(&c_ids)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
     Ok(())
+}
+
+/// Bulk-resolve requested tag names in `ws`, creating any missing ones and
+/// locking all resolved `tags` rows `FOR SHARE` until commit so concurrent
+/// renames or deletions cannot mis-map or trigger FK violations. Uses
+/// PostgreSQL's `lower()` exclusively so matching is always consistent with
+/// `tags_workspace_name_idx` under any database collation (including `C`).
+async fn resolve_and_lock_tags<'a>(
+    tx: &mut PgConnection,
+    ws: WorkspaceId,
+    names: impl IntoIterator<Item = &'a str>,
+) -> sqlx::Result<HashMap<String, Uuid>> {
+    let mut unique: Vec<&str> = names.into_iter().collect();
+    unique.sort_unstable();
+    unique.dedup();
+    if unique.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let mut resolved: HashMap<String, Uuid> = HashMap::with_capacity(unique.len());
+    for _ in 0..8 {
+        let remaining: Vec<&str> = unique
+            .iter()
+            .copied()
+            .filter(|n| !resolved.contains_key(*n))
+            .collect();
+        if remaining.is_empty() {
+            break;
+        }
+        let rows: Vec<(String, Uuid)> = sqlx::query_as(
+            "SELECT req.name, t.id \
+             FROM unnest($2::text[]) AS req(name) \
+             JOIN tags t ON t.workspace_id = $1 AND lower(t.name) = lower(req.name) \
+             ORDER BY t.id \
+             FOR SHARE OF t",
+        )
+        .bind(ws)
+        .bind(&remaining)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (name, id) in rows {
+            resolved.insert(name, id);
+        }
+        let missing: Vec<&str> = remaining
+            .into_iter()
+            .filter(|n| !resolved.contains_key(*n))
+            .collect();
+        if missing.is_empty() {
+            break;
+        }
+        let ids: Vec<Uuid> = (0..missing.len()).map(|_| Uuid::new_v4()).collect();
+        sqlx::query(
+            "INSERT INTO tags (id, name, colour, workspace_id) \
+             SELECT id, name, $3, $4 FROM unnest($1::uuid[], $2::text[]) AS t(id, name) \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&ids)
+        .bind(&missing)
+        .bind(tags::PALETTE[0].1)
+        .bind(ws)
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(resolved)
 }
 
 /// Trimmed, de-duplicated tag names, or why they cannot be used.
@@ -879,10 +1085,10 @@ pub fn parse_lookout(doc: Value) -> Result<Parsed, FormatError> {
         }
     };
     let watches = list(&mut doc, "watches")?;
-    if watches.len() > super::MAX_ITEMS {
+    if watches.len() > super::MAX_IMPORT_WATCHES {
         return Err(FormatError::Invalid(format!(
-            "at most {} watches can be imported at once",
-            super::MAX_ITEMS
+            "at most {} watches can be imported at once; export in chunks with ?offset=&limit=",
+            super::MAX_IMPORT_WATCHES
         )));
     }
     for (i, w) in watches.into_iter().enumerate() {

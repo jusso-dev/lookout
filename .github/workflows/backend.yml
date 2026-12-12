@@ -75,3 +75,91 @@ jobs:
       - name: Defacement corpus report
         if: ${{ !cancelled() }}
         run: cat tests/fixtures/defacement/REPORT.md >> "$GITHUB_STEP_SUMMARY"
+
+  coverage:
+    name: coverage (advisory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: lookout
+          POSTGRES_PASSWORD: ci-only-not-a-secret
+          POSTGRES_DB: lookout
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U lookout"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      mailpit:
+        image: docker.io/axllent/mailpit:v1.35.0@sha256:e8e223dffcee725fc0e54371980e4c640a8994bcc38426a381f71988ef0749ec
+        ports:
+          - 1025:1025
+          - 8025:8025
+    env:
+      DATABASE_URL: postgres://lookout:ci-only-not-a-secret@localhost:5432/lookout
+      MAILPIT_SMTP: smtp://127.0.0.1:1025
+      MAILPIT_API: http://127.0.0.1:8025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain and llvm-tools
+        run: |
+          rustup toolchain install
+          rustup component add llvm-tools-preview
+          rustup show active-toolchain
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        with:
+          tool: cargo-llvm-cov
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: backend
+          shared-key: backend-coverage
+
+      # Advisory for v0.2 and v0.3 (#149): reports totals and uploads lcov.info
+      # without enforcing a minimum floor until two releases establish a baseline.
+      - name: Run tests with coverage
+        run: |
+          set -euo pipefail
+          mkdir -p coverage
+          cargo llvm-cov --locked --no-report
+          cargo llvm-cov report --lcov --output-path coverage/lcov.info
+          cargo llvm-cov report --json --summary-only --output-path coverage/coverage-summary.json
+
+      - name: Coverage summary
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -f coverage/coverage-summary.json ]; then
+            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          with open("coverage/coverage-summary.json", encoding="utf-8") as f:
+              totals = json.load(f)["data"][0]["totals"]
+          print("### Backend coverage (advisory)\n")
+          print("| Metric | % | Covered |")
+          print("| --- | --- | --- |")
+          for key in ("lines", "functions", "regions"):
+              m = totals[key]
+              print(f"| {key} | {m['percent']:.2f}% | {m['covered']}/{m['count']} |")
+          PY
+          fi
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-coverage
+          path: backend/coverage
+          retention-days: 14
+          if-no-files-found: ignore

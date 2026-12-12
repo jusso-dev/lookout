@@ -39,6 +39,8 @@ pub enum Outcome {
     Unchanged,
     Changed,
     Error,
+    /// The worker lost its claim before writing back, so results were discarded.
+    LeaseLost,
 }
 
 impl Outcome {
@@ -48,6 +50,7 @@ impl Outcome {
             Outcome::Unchanged => "unchanged",
             Outcome::Changed => "changed",
             Outcome::Error => "error",
+            Outcome::LeaseLost => "skipped",
         }
     }
 }
@@ -110,6 +113,20 @@ pub async fn run_with(
     politeness: &Politeness,
     watch: &Claimed,
 ) -> sqlx::Result<Outcome> {
+    run_with_on_pace(pool, fetcher, context, politeness, watch, &|_| {}).await
+}
+
+/// Like [`run_with`], invoking `on_pace` with each admitted per-origin pacing
+/// wait right before sleeping so the caller can extend its check deadline and
+/// lease heartbeat to cover queued reservations.
+pub(crate) async fn run_with_on_pace(
+    pool: &PgPool,
+    fetcher: &Fetcher,
+    context: &Context,
+    politeness: &Politeness,
+    watch: &Claimed,
+    on_pace: &(dyn Fn(Duration) + Sync),
+) -> sqlx::Result<Outcome> {
     let analysis = &context.analysis;
     let url = Url::parse(&watch.config.url);
     let host = url
@@ -136,14 +153,16 @@ pub async fn run_with(
     let mut fetched = match (&url, request) {
         (Err(e), _) => failed(FetchError::invalid_url(*e)),
         (_, Err(message)) => failed(FetchError::not_sent(message)),
-        (Ok(url), _) if !robots_allow(pool, fetcher, politeness, watch, url).await? => {
+        (Ok(url), _) if !robots_allow(pool, fetcher, politeness, watch, url, on_pace).await? => {
             failed(FetchError::new(FetchErrorKind::DisallowedByRobots))
         }
         (Ok(url), Ok(request)) => {
             let origin = url.origin().ascii_serialization();
             let (origin, gap) = (origin.as_str(), politeness.min_gap);
             fetcher
-                .fetch_request(url, &request, &validators, move || pace(pool, origin, gap))
+                .fetch_request(url, &request, &validators, move || {
+                    pace(pool, origin, gap, on_pace)
+                })
                 .await
         }
     };
@@ -187,21 +206,32 @@ pub async fn run_with(
             (outcome, Some(page.status))
         }
         Err(err) => {
-            record_error(pool, analysis, watch, previous.as_ref(), err, at).await?;
-            (Outcome::Error, err.status)
+            let outcome = record_error(pool, analysis, watch, previous.as_ref(), err, at).await?;
+            (outcome, err.status)
         }
     };
 
     METRICS.check(outcome.as_str(), fetched.duration.as_secs_f64());
-    tracing::info!(
-        watch_id = %watch.id,
-        host,
-        status,
-        duration_ms,
-        attempts = fetched.attempts,
-        outcome = outcome.as_str(),
-        "check finished"
-    );
+    if outcome == Outcome::LeaseLost {
+        tracing::warn!(
+            watch_id = %watch.id,
+            host,
+            status,
+            duration_ms,
+            attempts = fetched.attempts,
+            "check lease lost before write-back; discarding result"
+        );
+    } else {
+        tracing::info!(
+            watch_id = %watch.id,
+            host,
+            status,
+            duration_ms,
+            attempts = fetched.attempts,
+            outcome = outcome.as_str(),
+            "check finished"
+        );
+    }
     Ok(outcome)
 }
 
@@ -313,12 +343,17 @@ fn failed(err: FetchError) -> FetchResult {
 
 /// Wait for this worker's turn on `origin`, `gap` after the previous request
 /// from any worker. A database hiccup never blocks the check.
-async fn pace(pool: &PgPool, origin: &str, gap: Duration) {
+async fn pace(pool: &PgPool, origin: &str, gap: Duration, on_pace: &(dyn Fn(Duration) + Sync)) {
     if gap.is_zero() {
         return;
     }
     match hosts::reserve_slot(pool, origin, gap).await {
-        Ok(wait) => tokio::time::sleep(wait).await,
+        Ok(wait) => {
+            if !wait.is_zero() {
+                on_pace(wait);
+                tokio::time::sleep(wait).await;
+            }
+        }
         Err(e) => tracing::warn!(error = %e, "could not reserve a request slot; fetching anyway"),
     }
 }
@@ -333,6 +368,7 @@ async fn robots_allow(
     politeness: &Politeness,
     watch: &Claimed,
     url: &Url,
+    on_pace: &(dyn Fn(Duration) + Sync),
 ) -> sqlx::Result<bool> {
     if !politeness.respect_robots || watch.config.ignore_robots {
         return Ok(true);
@@ -348,7 +384,7 @@ async fn robots_allow(
     let text = match fresh {
         Some(cached) => cached.robots_txt,
         None => {
-            pace(pool, &origin, politeness.min_gap).await;
+            pace(pool, &origin, politeness.min_gap, on_pace).await;
             let (status, text) = match fetcher.robots(url).await {
                 Some((status, body)) => {
                     (Some(status), (200..300).contains(&status).then_some(body))
@@ -396,6 +432,9 @@ async fn record_page(
     let body = page.text.clone();
     let hash = content_hash(&body);
     let mut tx = pool.begin().await?;
+    if !watches::lock_claim(&mut tx, watch.id, watch.lease_token).await? {
+        return Ok(Outcome::LeaseLost);
+    }
     if !page.not_modified() {
         let empty_checks = watches::record_include_health(
             &mut *tx,
@@ -633,9 +672,12 @@ async fn record_error(
     previous: Option<&Baseline>,
     err: &FetchError,
     at: Recorded,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<Outcome> {
     let message = err.kind.to_string();
     let mut tx = pool.begin().await?;
+    if !watches::lock_claim(&mut tx, watch.id, watch.lease_token).await? {
+        return Ok(Outcome::LeaseLost);
+    }
     let snapshot_id = snapshots::insert(
         &mut *tx,
         &NewSnapshot {
@@ -724,5 +766,5 @@ async fn record_error(
             "watch keeps failing"
         );
     }
-    Ok(())
+    Ok(Outcome::Error)
 }

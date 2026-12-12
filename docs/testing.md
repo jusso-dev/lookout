@@ -28,7 +28,14 @@ When to use which:
 
 ## Backend (Rust)
 
-- **Commands:** `cargo test --locked` from `backend/` (or `make test-backend`). CI also runs `cargo fmt --check` and `cargo clippy --all-targets --locked -- -D warnings`.
+- **Commands:** `cargo test --locked` from `backend/` (or `make test-backend`). CI also runs `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, and Rust coverage reporting (`cargo llvm-cov`).
+- **Coverage locally:** install `llvm-tools-preview` (`rustup component add llvm-tools-preview`) and `cargo-llvm-cov`, then run from `backend/` with `DATABASE_URL` set:
+  ```bash
+  mkdir -p coverage
+  cargo llvm-cov --locked --lcov --output-path coverage/lcov.info
+  cargo llvm-cov report --summary-only
+  ```
+  CI runs the same pass in `backend.yml` (`coverage` job), writes the totals table to the job summary, and uploads `backend-coverage` (`lcov.info` and `coverage-summary.json`). Reporting is advisory for v0.2 and v0.3; a minimum floor will be agreed and enforced after two releases (#149).
 - **Naming:** test functions describe behaviour: `claim_returns_each_due_watch_once`, `redirect_to_private_address_is_blocked`.
 - **Database tests:** read `DATABASE_URL`, create a uniquely named throwaway database per test, run migrations into it and drop it afterwards. Tests never share rows, so they can run in parallel. Locally, point `DATABASE_URL` at the compose `db` (publish it temporarily) or any Postgres 17; CI uses a `postgres:17` service container.
 - **Queries:** use runtime `sqlx::query` / `query_as`, never the compile-time macros, so building and unit testing need no database.
@@ -69,7 +76,7 @@ When to use which:
 | cargo-deny, cargo-audit, pnpm audit, dependency review | `security.yml` | Required |
 | CodeQL | `codeql.yml` | Required |
 | Frontend coverage (Vitest v8): statements 88, branches 80, functions 83, lines 90 | `frontend.yml` (floors in `vite.config.ts`, totals in the job summary, report artefact) | Enforced |
-| Backend coverage (`cargo llvm-cov`) | planned (#149) | Advisory first, then a floor |
+| Backend coverage (`cargo llvm-cov`) | `backend.yml` `coverage` job (totals in the job summary, `lcov.info` report artefact) | Advisory for v0.2 and v0.3; floor enforced after two releases (#149) |
 
 ## Flaky tests
 

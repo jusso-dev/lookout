@@ -26,7 +26,7 @@ appear in metrics and cardinality stays fixed.
 
 | Metric | Type | Labels |
 | --- | --- | --- |
-| `lookout_checks_total` | counter | `outcome`: `baseline`, `unchanged`, `changed`, `error` |
+| `lookout_checks_total` | counter | `outcome`: `baseline`, `unchanged`, `changed`, `error`, `skipped` (`skipped` means the worker discarded the check result after losing its claim) |
 | `lookout_check_duration_seconds` | histogram | Wall time of a check including retries and host pacing. |
 | `lookout_queue_lag_seconds` | histogram | How late a watch was claimed after it became due. |
 | `lookout_rule_hits_total` | counter | `rule`: a rule id from `GET /api/v1/rules` |
@@ -39,8 +39,26 @@ appear in metrics and cardinality stays fixed.
 | `lookout_ai_calls_total` | counter | `operation`: `summarise`, `classify`; `outcome`: `ok`, `error`. Worker only, when AI is on ([AI analysis](ai.md)). |
 | `lookout_ai_tokens_total` | counter | `direction`: `in`, `out`. Tokens the provider reported. |
 | `lookout_ai_budget_exhausted_total` | counter | AI calls skipped because `LOOKOUT_AI_DAILY_CALL_BUDGET` was used up. |
+| `lookout_prune_rows_total` | counter | `kind`: `changes`, `snapshots`, `error_snapshots`, `deliveries`, `audit_entries`. Non-dry retention prune runs only. |
+| `lookout_prune_bytes_freed_total` | counter | Snapshot bodies, error messages and diffs freed by non-dry retention prunes, in bytes. |
+| `lookout_prune_duration_seconds` | histogram | Wall time of a non-dry retention prune pass. |
+| `lookout_prune_last_success_timestamp_seconds` | gauge | Unix timestamp of the last successful non-dry retention prune. |
+| `lookout_prune_failures_total` | counter | Scheduled retention prune passes that failed in the worker. |
+| `lookout_worker_start_timestamp_seconds` | gauge | Unix timestamp when the worker's retention pruner started (worker only). |
 
-AI call counters arrive with Epic 5.
+## Alert recommendations
+
+In addition to check failure, queue lag and outbox alerts, monitor the worker's
+scheduled retention pruner so storage growth does not go unnoticed. Scrape worker
+targets under a dedicated Prometheus job label (`job="lookout-worker"`, distinct
+from the API scrape job) so manual API-triggered prunes never cause stale-prune
+alerts on API targets:
+
+- Alert if a worker has not completed a prune in over 24 hours, including a
+  worker whose first prune has never succeeded after a 24-hour startup grace
+  period:
+  `(lookout_prune_last_success_timestamp_seconds{job="lookout-worker"} > 0 and (time() - lookout_prune_last_success_timestamp_seconds{job="lookout-worker"}) > 86400) or (lookout_prune_last_success_timestamp_seconds{job="lookout-worker"} == 0 and lookout_worker_start_timestamp_seconds{job="lookout-worker"} > 0 and (time() - lookout_worker_start_timestamp_seconds{job="lookout-worker"}) > 86400)`.
+- Alert if `increase(lookout_prune_failures_total[1h]) > 0` (scheduled prune failing).
 
 An example dashboard is in
 [`deploy/grafana/lookout.json`](../deploy/grafana/lookout.json) and alert

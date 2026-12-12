@@ -42,6 +42,12 @@ pub struct Metrics {
     pub ai_calls: Family<[(&'static str, &'static str); 2], Counter>,
     pub ai_tokens: Family<Labels, Counter>,
     pub ai_budget_exhausted: Counter,
+    pub prune_rows: Family<Labels, Counter>,
+    pub prune_bytes_freed: Counter,
+    pub prune_duration: Histogram,
+    pub prune_last_success: Gauge,
+    pub prune_failures: Counter,
+    pub worker_start: Gauge,
     registry: Registry,
 }
 
@@ -130,6 +136,42 @@ impl Metrics {
             "AI calls skipped because the daily call budget was used up",
             ai_budget_exhausted.clone(),
         );
+        let prune_rows = Family::<Labels, Counter>::default();
+        registry.register(
+            "prune_rows",
+            "Rows removed by retention pruning, by kind (changes, snapshots, error_snapshots, deliveries, audit_entries)",
+            prune_rows.clone(),
+        );
+        let prune_bytes_freed = Counter::default();
+        registry.register(
+            "prune_bytes_freed",
+            "Snapshot bodies, error messages and diffs freed by retention pruning, in bytes",
+            prune_bytes_freed.clone(),
+        );
+        let prune_duration = Histogram::new(exponential_buckets(0.01, 2.0, 14));
+        registry.register(
+            "prune_duration_seconds",
+            "Wall time of a retention prune pass",
+            prune_duration.clone(),
+        );
+        let prune_last_success = Gauge::default();
+        registry.register(
+            "prune_last_success_timestamp_seconds",
+            "Unix timestamp of the last successful non-dry retention prune",
+            prune_last_success.clone(),
+        );
+        let prune_failures = Counter::default();
+        registry.register(
+            "prune_failures",
+            "Scheduled retention prune passes that failed",
+            prune_failures.clone(),
+        );
+        let worker_start = Gauge::default();
+        registry.register(
+            "worker_start_timestamp_seconds",
+            "Unix timestamp when the worker's retention pruner started (worker only)",
+            worker_start.clone(),
+        );
         Self {
             checks,
             check_duration,
@@ -144,6 +186,12 @@ impl Metrics {
             ai_calls,
             ai_tokens,
             ai_budget_exhausted,
+            prune_rows,
+            prune_bytes_freed,
+            prune_duration,
+            prune_last_success,
+            prune_failures,
+            worker_start,
             registry,
         }
     }
@@ -151,6 +199,36 @@ impl Metrics {
     pub fn check(&self, outcome: &'static str, seconds: f64) {
         self.checks.get_or_create(&[("outcome", outcome)]).inc();
         self.check_duration.observe(seconds);
+    }
+
+    /// Record rows and bytes freed by one committed non-dry deletion batch.
+    pub fn record_prune_batch(&self, kind: &'static str, rows: i64, bytes: i64) {
+        let rows = u64::try_from(rows).unwrap_or(0);
+        if rows > 0 {
+            self.prune_rows
+                .get_or_create(&[("kind", kind)])
+                .inc_by(rows);
+        }
+        let bytes = u64::try_from(bytes).unwrap_or(0);
+        if bytes > 0 {
+            self.prune_bytes_freed.inc_by(bytes);
+        }
+    }
+
+    /// Record completion of a full non-dry retention prune pass (duration and
+    /// last-success timestamp; row/byte deltas are already recorded per batch).
+    pub fn record_prune_success(&self, duration_secs: f64, finished_at_unix: i64) {
+        for kind in [
+            "changes",
+            "snapshots",
+            "error_snapshots",
+            "deliveries",
+            "audit_entries",
+        ] {
+            self.prune_rows.get_or_create(&[("kind", kind)]).inc_by(0);
+        }
+        self.prune_duration.observe(duration_secs);
+        self.prune_last_success.set(finished_at_unix);
     }
 
     /// The Prometheus text format.
@@ -251,5 +329,57 @@ mod tests {
         assert!(text.contains("lookout_check_duration_seconds_bucket"));
         assert!(text.contains("lookout_rule_hits_total{rule=\"new_iframe\"}"));
         assert!(text.ends_with("# EOF\n"));
+    }
+
+    #[test]
+    fn renders_prune_metrics() {
+        let m = Metrics::new();
+        m.record_prune_batch("changes", 3, 1024);
+        m.record_prune_batch("snapshots", 5, 2048);
+        m.record_prune_batch("error_snapshots", 2, 1024);
+        m.record_prune_batch("deliveries", 4, 0);
+        m.record_prune_batch("audit_entries", 7, 0);
+        m.record_prune_success(0.12, 1_700_000_000);
+        m.prune_failures.inc();
+        m.worker_start.set(1_699_999_000);
+        let text = m.render();
+        assert!(
+            text.contains("lookout_prune_rows_total{kind=\"changes\"} 3"),
+            "{text}"
+        );
+        assert!(
+            text.contains("lookout_prune_rows_total{kind=\"snapshots\"} 5"),
+            "{text}"
+        );
+        assert!(
+            text.contains("lookout_prune_rows_total{kind=\"error_snapshots\"} 2"),
+            "{text}"
+        );
+        assert!(
+            text.contains("lookout_prune_rows_total{kind=\"deliveries\"} 4"),
+            "{text}"
+        );
+        assert!(
+            text.contains("lookout_prune_rows_total{kind=\"audit_entries\"} 7"),
+            "{text}"
+        );
+        assert!(
+            text.contains("lookout_prune_bytes_freed_total 4096"),
+            "{text}"
+        );
+        assert!(text.contains("lookout_prune_duration_seconds_bucket"));
+        assert!(
+            text.contains("lookout_prune_duration_seconds_count 1"),
+            "{text}"
+        );
+        assert!(
+            text.contains("lookout_prune_last_success_timestamp_seconds 1700000000"),
+            "{text}"
+        );
+        assert!(text.contains("lookout_prune_failures_total 1"), "{text}");
+        assert!(
+            text.contains("lookout_worker_start_timestamp_seconds 1699999000"),
+            "{text}"
+        );
     }
 }

@@ -62,8 +62,8 @@ pub fn parse(doc: &Value) -> Result<Parsed, CdError> {
         .get("watching")
         .and_then(Value::as_object)
         .ok_or(CdError::NoWatching)?;
-    if watching.len() > super::MAX_ITEMS {
-        return Err(CdError::TooMany(super::MAX_ITEMS));
+    if watching.len() > super::MAX_IMPORT_WATCHES {
+        return Err(CdError::TooMany(super::MAX_IMPORT_WATCHES));
     }
     let settings = doc.get("settings");
     // Tags live in settings.application.tags in newer versions.

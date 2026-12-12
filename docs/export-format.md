@@ -89,7 +89,52 @@ import still adds its copy).
 Every watch is validated exactly as `POST /api/v1/watches` validates it,
 and its URL is checked against the SSRF policy (private, loopback and
 metadata addresses and `localhost` names are refused unless
-`LOOKOUT_SSRF_ALLOW` permits them). At most 5000 watches per file.
+`LOOKOUT_SSRF_ALLOW` permits them). One import request accepts up to
+25,000 watches (and at most `LOOKOUT_MAX_IMPORT_BYTES`, default 50 MiB).
+
+### Large instances (10,000+ watches)
+
+A compact export of 10,000 watches is roughly 2–4 MiB, so instances up to
+25,000 watches (and under `LOOKOUT_MAX_IMPORT_BYTES`, 50 MiB by default)
+export and re-import in a single request.
+
+For workspaces that exceed 25,000 watches or whose export body exceeds
+`LOOKOUT_MAX_IMPORT_BYTES` (or the 50 MiB web proxy limit), export in
+chunks using `GET /api/v1/export?offset=&limit=` (watches are ordered
+deterministically by `id`) and import each chunk in order:
+
+```bash
+# 1. Export the first chunk together with channels, tags and settings (explicitly
+#    excluding history so LOOKOUT_EXPORT_INCLUDE_HISTORY_DEFAULT=true cannot
+#    bloat chunk-0 past the upload limit).
+curl -fsS -H "Authorization: Bearer $TOKEN" \
+  "$LOOKOUT_URL/api/v1/export?include=watches,channels,tags,settings&offset=0&limit=10000" -o chunk-0.json
+
+# 2. Export subsequent watch chunks until `watches` has fewer than `limit` items.
+curl -fsS -H "Authorization: Bearer $TOKEN" \
+  "$LOOKOUT_URL/api/v1/export?include=watches&offset=10000&limit=10000" -o chunk-1.json
+curl -fsS -H "Authorization: Bearer $TOKEN" \
+  "$LOOKOUT_URL/api/v1/export?include=watches&offset=20000&limit=10000" -o chunk-2.json
+
+# 3. Import each chunk in order; channels and tags created in chunk-0 are
+#    reused by name when later chunks map watches to them. Stop immediately if
+#    any chunk fails so later chunks are not posted without chunk-0's channels
+#    and tags.
+for f in chunk-*.json; do
+  curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/json" --data-binary "@$f" \
+    "$LOOKOUT_URL/api/v1/import" \
+    || { echo "import failed at $f; fix the error and resume from $f" >&2; break; }
+done
+```
+
+Keep the workspace idle — stop creating as well as deleting watches — between
+chunked export requests so offsets do not shift across pages. Deleting a watch
+between requests shifts later rows backward and can skip a watch; creating a
+watch (whose random UUIDv4 `id` can sort before already-exported rows) shifts
+later rows forward and can duplicate a watch across chunks (the default `skip`
+import policy discards the duplicate, while `rename` imports it as a second
+copy).
 
 ### Conflict policies
 
