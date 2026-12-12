@@ -10,6 +10,7 @@ import type {
   Snapshot,
   Watch,
 } from "../api/types";
+import { resetPassword } from "./credentials";
 import { makeChange, makeChannel, makeDelivery, makeSnapshot, makeWatch } from "./fixtures";
 
 /** In-memory backend state for MSW handlers. Reset after every test. */
@@ -32,14 +33,11 @@ export interface Db {
   sessions: SessionInfo[];
   /** CSRF tokens sent on unsafe requests, in order. */
   csrfSeen: (string | null)[];
-  /** The signed-in user's current password. */
-  password: string;
   /** Workspaces the signed-in user belongs to. */
   workspaces: Workspace[];
 }
 
-/** The mock user's password until a test changes it. */
-export const MOCK_PASSWORD = "correct horse battery";
+export { MOCK_PASSWORD } from "./credentials";
 
 export const CSRF = "csrf-test-token";
 
@@ -103,7 +101,6 @@ function empty(): Db {
       },
     ],
     csrfSeen: [],
-    password: MOCK_PASSWORD,
     workspaces: [{ id: "00000000-0000-0000-0000-000000000001", name: "Default", role: "owner" }],
   };
 }
@@ -112,6 +109,7 @@ export const db: Db = empty();
 
 export function resetDb() {
   Object.assign(db, empty());
+  resetPassword();
 }
 
 /** A small realistic dataset used by most screen tests. */

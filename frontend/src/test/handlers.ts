@@ -11,6 +11,7 @@ import type {
   Watch,
   WatchInput,
 } from "../api/types";
+import { passwordMatches, setPassword } from "./credentials";
 import { CSRF, db, ownerSession } from "./db";
 
 /** Matches any origin so tests do not depend on jsdom's URL. */
@@ -87,7 +88,7 @@ const authHandlers = [
 
   http.post(`${API}/auth/login`, async ({ request }) => {
     const body = (await request.json()) as { email: string; password: string };
-    if (body.password !== db.password) {
+    if (!passwordMatches(body.password)) {
       return apiError(401, "invalid_credentials", "email or password is incorrect");
     }
     db.session = ownerSession({
@@ -105,7 +106,7 @@ const authHandlers = [
       password: string;
       workspace_name?: string;
     };
-    db.password = body.password;
+    setPassword(body.password);
     db.session = ownerSession({
       user: { id: "u-owner", email: body.email, display_name: "" },
       workspace: { id: "ws", name: body.workspace_name ?? "Default" },
@@ -147,12 +148,12 @@ const authHandlers = [
 
   http.post(`${API}/me/password`, async ({ request }) => {
     const body = (await request.json()) as { current_password: string; new_password: string };
-    if (body.current_password !== db.password) {
+    if (!passwordMatches(body.current_password)) {
       return apiError(400, "validation_failed", "1 field is invalid", {
         fields: { current_password: "is incorrect" },
       });
     }
-    db.password = body.new_password;
+    setPassword(body.new_password);
     return new HttpResponse(null, { status: 204 });
   }),
 

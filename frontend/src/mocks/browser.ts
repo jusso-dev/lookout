@@ -29,11 +29,8 @@ export async function startMockApi(): Promise<void> {
   if (saved) Object.assign(db, JSON.parse(saved) as typeof db);
   else seedDefault();
   window.addEventListener("pagehide", () => {
-    // Never persist the mock password; after a reload it is the default again.
-    const state = JSON.stringify(db, (key, value: unknown) =>
-      key === "password" ? undefined : value,
-    );
-    sessionStorage.setItem(STORAGE_KEY, state);
+    // `db` holds no credentials (see test/credentials.ts).
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(db));
   });
   window.__lookoutMock = { db, makeChange, signedOut };
   const config = http.get("/config.json", () =>

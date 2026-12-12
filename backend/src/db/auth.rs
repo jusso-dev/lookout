@@ -218,6 +218,9 @@ pub struct NewSession<'a> {
     pub ip: Option<&'a str>,
     pub user_agent: Option<&'a str>,
     pub ttl: Duration,
+    /// The browser's previous session (cookie hash), ended in the same
+    /// transaction once this one exists. Sign-in rotation.
+    pub replaces: Option<&'a [u8]>,
 }
 
 /// Create a session. `None` if the password changed since it was verified,
@@ -227,6 +230,7 @@ pub struct NewSession<'a> {
 /// session, or this sees their change and refuses.
 pub async fn create_session(pool: &PgPool, s: &NewSession<'_>) -> sqlx::Result<Option<Uuid>> {
     let id = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
     let created = sqlx::query(
         "WITH u AS (SELECT users.id FROM users \
              JOIN memberships m ON m.user_id = users.id AND m.workspace_id = $4 \
@@ -245,9 +249,20 @@ pub async fn create_session(pool: &PgPool, s: &NewSession<'_>) -> sqlx::Result<O
     .bind(s.user_agent)
     .bind(secs(s.ttl))
     .bind(s.verified_hash)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    Ok((created.rows_affected() == 1).then_some(id))
+    if created.rows_affected() == 0 {
+        // Nothing happened, so the previous session is kept.
+        return Ok(None);
+    }
+    if let Some(old) = s.replaces {
+        sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+            .bind(old)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(Some(id))
 }
 
 /// Who a request is, from its session or token.
@@ -531,18 +546,28 @@ pub async fn add_member(
         // Another workspace may create the same email at the same time: on
         // conflict, take the account that won and leave its password alone.
         (None, Some(hash)) => {
-            sqlx::query_scalar(
-                "WITH new AS (INSERT INTO users (id, email, display_name, password_hash) \
-                     VALUES ($1, $2, $3, $4) ON CONFLICT (email) DO NOTHING RETURNING id) \
-                 SELECT id FROM new UNION ALL \
-                 SELECT id FROM users WHERE email = $2::citext LIMIT 1",
+            let inserted: Option<Uuid> = sqlx::query_scalar(
+                "INSERT INTO users (id, email, display_name, password_hash) \
+                 VALUES ($1, $2, $3, $4) ON CONFLICT (email) DO NOTHING RETURNING id",
             )
             .bind(Uuid::new_v4())
             .bind(email)
             .bind(display_name)
             .bind(hash)
-            .fetch_one(&mut *tx)
-            .await?
+            .fetch_optional(&mut *tx)
+            .await?;
+            match inserted {
+                Some(id) => id,
+                // A separate statement gets a fresh snapshot under Read
+                // Committed, so it sees the row the conflicting insert
+                // committed (the same statement's snapshot would not).
+                None => {
+                    sqlx::query_scalar("SELECT id FROM users WHERE email = $1::citext")
+                        .bind(email)
+                        .fetch_one(&mut *tx)
+                        .await?
+                }
+            }
         }
     };
     if !add_membership(&mut tx, user_id, ws, role).await? {

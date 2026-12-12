@@ -289,16 +289,15 @@ Point it at `http://127.0.0.1:8080` (or join it to the compose project's `fronte
 
 1. Read the release notes for breaking changes and manual steps.
 2. [Back up](#backups-and-restore) the database.
-3. **Upgrading to the first version with accounts (v0.2):** existing watches and channels move into the `Default` workspace, and the first account created owns them. An `.env` copied from an older example may still say `LOOKOUT_WEB_BIND=0.0.0.0`, which the new loopback default does not override. Before restarting:
-   - set `LOOKOUT_WEB_BIND=127.0.0.1` in `.env`, and take any public reverse proxy in front of Lookout offline or restrict it to your own address;
-   - restart, then create the owner on the setup page from the host or through `ssh -L 8080:127.0.0.1:8080 <host>`;
-   - only then restore the bind or the proxy.
+3. **Upgrading to the first version with accounts (v0.2) only:** existing watches and channels move into the `Default` workspace, and the first account created owns them. An `.env` copied from an older example may still say `LOOKOUT_WEB_BIND=0.0.0.0`, which the new loopback default does not override. So first make the UI private: set `LOOKOUT_WEB_BIND=127.0.0.1` in `.env`, and take any public reverse proxy in front of Lookout offline or restrict it to your own address.
 4. Update and restart:
 
    ```bash
    git pull                       # or set LOOKOUT_VERSION to the new tag
    docker compose up -d --build --wait    # or: docker compose pull && docker compose up -d --no-build --wait
    ```
+
+5. **v0.2 only:** create the owner on the setup page from the host, or through `ssh -L 8080:127.0.0.1:8080 <host>`. Only then restore the public bind or the reverse proxy.
 
 The api applies migrations on start. Migrations are forward-only, so to roll back you restore the backup taken in step 2 and run the old version.
 

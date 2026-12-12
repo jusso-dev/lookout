@@ -271,11 +271,6 @@ pub async fn login(
         &headers,
     )
     .await?;
-    // Rotate: once the new session exists, any session the browser already
-    // had ends. Done after, so a failed sign-in keeps a working session.
-    if let Some(old) = access::session_cookie(&headers) {
-        store::delete_session_by_hash(&state.pool, &auth::sha256(old)).await?;
-    }
     tracing::info!(ip = ?ip, outcome = "success", "login");
     Ok(response)
 }
@@ -336,6 +331,7 @@ async fn start_session(
     // Everything that can fail runs before the insert, so a session row
     // always comes with a cookie.
     let workspace = workspace_ref(state, ws).await?;
+    let replaced = access::session_cookie(headers).map(auth::sha256);
     let secret = auth::random_secret();
     let csrf = auth::random_secret();
     let ip = ip.map(|ip| ip.to_string());
@@ -354,6 +350,9 @@ async fn start_session(
             ip: ip.as_deref(),
             user_agent: user_agent.as_deref(),
             ttl: state.auth.session_ttl,
+            // Rotate: the browser's previous session ends in the same
+            // transaction as this one starts, or not at all.
+            replaces: replaced.as_deref(),
         },
     )
     .await?

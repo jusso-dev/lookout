@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { CSRF, MOCK_PASSWORD, db, signedOut } from "../../test/db";
+import { MOCK_PASSWORD, passwordMatches } from "../../test/credentials";
+import { CSRF, db, signedOut } from "../../test/db";
 import { expectNoSeriousA11yViolations } from "../../test/axe";
 import { renderApp } from "../../test/render";
 import { safeNext } from "../../features/auth/form";
@@ -130,7 +131,7 @@ describe("account page", () => {
     await user.type(screen.getByLabelText("Current password"), PASSWORD);
     await user.click(screen.getByRole("button", { name: "Change password" }));
     expect(await screen.findByText(/Password changed/)).toBeInTheDocument();
-    expect(db.password).toBe("a brand new password");
+    expect(passwordMatches("a brand new password")).toBe(true);
   });
 
   it("creates a workspace and switches to it from the header", async () => {

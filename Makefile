@@ -79,7 +79,7 @@ test-env-down: ## Stop the test stack and DELETE its volumes
 	$(TEST_COMPOSE) down --volumes --remove-orphans
 
 e2e: ## Smoke and alerting end-to-end checks (a fresh `make test-env`, or with LOOKOUT_TOKEN set)
-	@if [ -n "$$LOOKOUT_TOKEN" ]; then \
+	@if [ -n "$${LOOKOUT_TOKEN:-}" ]; then \
 		scripts/smoke.sh $(SMOKE_URL) && scripts/e2e-alerting.sh $(SMOKE_URL); \
 	else \
 		SMOKE_SETUP=1 SMOKE_TOKEN_FILE=.e2e-token scripts/smoke.sh $(SMOKE_URL) && \

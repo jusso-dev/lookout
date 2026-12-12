@@ -637,6 +637,7 @@ async fn a_password_reset_mid_sign_in_wins() {
             ip: None,
             user_agent: None,
             ttl: Duration::from_secs(60),
+            replaces: None,
         },
     )
     .await
@@ -1031,6 +1032,7 @@ async fn removed_members_get_no_new_tokens_or_sessions() {
             ip: None,
             user_agent: None,
             ttl: Duration::from_secs(60),
+            replaces: None,
         },
     )
     .await
@@ -1525,9 +1527,32 @@ async fn workspaces_cannot_see_or_change_each_other() {
             assert!(r.json.is_object(), "{uri} returned no JSON object");
             if uri.starts_with("/api/v1/export") {
                 assert!(r.json["watches"].is_array() && r.json["history"].is_array());
+                // Exactly B's fixture: its watch and its channel, nothing else.
+                let urls: Vec<&str> = r.json["watches"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|w| w["url"].as_str().unwrap())
+                    .collect();
+                assert_eq!(
+                    urls,
+                    ["https://b.example/"],
+                    "B's export holds only B's watch"
+                );
+                let channels: Vec<&str> = r.json["channels"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| c["config"]["url"].as_str().unwrap())
+                    .collect();
+                assert_eq!(channels, ["https://hooks.b.example/x"]);
                 assert!(
-                    !r.json["watches"].as_array().unwrap().is_empty(),
-                    "B's export holds B's watch"
+                    r.json["history"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|h| h["watch_url"] == "https://b.example/"),
+                    "history only from B's watch"
                 );
             }
             let text = r.json.to_string();
@@ -2050,4 +2075,97 @@ async fn clients_behind_a_trusted_proxy_are_throttled_separately() {
             .await
             .unwrap();
     assert_eq!(spoofed, 0);
+}
+
+#[tokio::test]
+async fn concurrent_adds_of_one_new_email_share_the_account() {
+    let db = test_db!();
+    let ws_b = lookout::db::WorkspaceId(Uuid::new_v4());
+    sqlx::query("INSERT INTO workspaces (id, name) VALUES ($1, 'B')")
+        .bind(ws_b)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let hash = lookout::auth::hash_password(&other_password()).await;
+    // Many rounds of two workspaces adding the same new email at once.
+    for round in 0..20 {
+        let email = format!("new{round}@example.com");
+        let add = |ws| {
+            let (pool, email, hash) = (db.pool.clone(), email.clone(), hash.clone());
+            tokio::spawn(async move {
+                lookout::db::auth::add_member(
+                    &pool,
+                    ws,
+                    &email,
+                    "",
+                    Some(&hash),
+                    lookout::auth::Role::Viewer,
+                )
+                .await
+            })
+        };
+        let (a, b) = tokio::join!(add(lookout::db::WorkspaceId::DEFAULT), add(ws_b));
+        let a = a.unwrap().expect("no database error").expect("added to A");
+        let b = b.unwrap().expect("no database error").expect("added to B");
+        assert_eq!(a.user_id, b.user_id, "round {round}: one account");
+    }
+    let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(users, 20);
+}
+
+#[tokio::test]
+async fn sign_in_rotation_is_all_or_nothing() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let first = setup_owner(&app, "o@example.com").await;
+    // A refused sign-in (wrong password) keeps the browser's session.
+    let r = send(
+        &app,
+        &first,
+        "POST",
+        "/api/v1/auth/login",
+        Some(json!({ "email": "o@example.com", "password": other_password() })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        send(&app, &first, "GET", "/api/v1/me", None).await.status,
+        StatusCode::OK
+    );
+    // A stale verification creates nothing and ends nothing.
+    let user: Uuid = sqlx::query_scalar("SELECT id FROM users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let old_cookie = lookout::auth::sha256(first.cookie.as_deref().unwrap());
+    let created = lookout::db::auth::create_session(
+        &db.pool,
+        &lookout::db::auth::NewSession {
+            verified_hash: "not the current hash",
+            token_hash: &[9; 32],
+            user_id: user,
+            workspace: lookout::db::WorkspaceId::DEFAULT,
+            csrf_token: "c",
+            ip: None,
+            user_agent: None,
+            ttl: Duration::from_secs(60),
+            replaces: Some(&old_cookie),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(created.is_none());
+    assert_eq!(
+        send(&app, &first, "GET", "/api/v1/me", None).await.status,
+        StatusCode::OK,
+        "the old session survives a refused rotation"
+    );
+    let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(sessions, 1);
 }
