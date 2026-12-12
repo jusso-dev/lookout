@@ -8,6 +8,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use super::WorkspaceId;
+use super::cursor::{Cursor, Page};
 use crate::crypto::Keyring;
 
 /// Columns returned to API clients. The secret is reduced to `secret_set`.
@@ -78,26 +79,54 @@ pub async fn get(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result<Optio
     .await
 }
 
+pub enum ChannelListPage {
+    Cursor(Option<Cursor>),
+    Offset(i64),
+}
+
 pub async fn list(
     pool: &PgPool,
     ws: WorkspaceId,
-    limit: i64,
-    offset: i64,
-) -> sqlx::Result<(Vec<Channel>, i64)> {
-    let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM alert_channels WHERE workspace_id = $3 \
-         ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2"
-    )))
-    .bind(limit)
-    .bind(offset)
-    .bind(ws)
-    .fetch_all(pool)
-    .await?;
+    page: ChannelListPage,
+    limit: u32,
+) -> sqlx::Result<(Page<Channel>, i64)> {
+    let fetch_limit = i64::from(limit) + 1;
+    let rows: Vec<Channel> = match page {
+        ChannelListPage::Offset(offset) => {
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT {COLUMNS} FROM alert_channels WHERE workspace_id = $3 \
+             ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2"
+            )))
+            .bind(fetch_limit)
+            .bind(offset)
+            .bind(ws)
+            .fetch_all(pool)
+            .await?
+        }
+        ChannelListPage::Cursor(cursor) => {
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT {COLUMNS} FROM alert_channels \
+             WHERE workspace_id = $1 \
+               AND ($2::timestamptz IS NULL OR (created_at, id) < ($2, $3)) \
+             ORDER BY created_at DESC, id DESC LIMIT $4"
+            )))
+            .bind(ws)
+            .bind(cursor.map(|c| c.at))
+            .bind(cursor.map(|c| c.id))
+            .bind(fetch_limit)
+            .fetch_all(pool)
+            .await?
+        }
+    };
     let total = sqlx::query_scalar("SELECT count(*) FROM alert_channels WHERE workspace_id = $1")
         .bind(ws)
         .fetch_one(pool)
         .await?;
-    Ok((items, total))
+    let page = Page::from_rows(rows, limit, |c| Cursor {
+        at: c.created_at,
+        id: c.id,
+    });
+    Ok((page, total))
 }
 
 pub async fn update(

@@ -9,6 +9,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use super::WorkspaceId;
+use super::cursor::{Cursor, Page, TimestampTextCursor};
 use crate::auth::Role;
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -340,14 +341,28 @@ pub struct SessionInfo {
     pub expires_at: DateTime<Utc>,
 }
 
-pub async fn list_sessions(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Vec<SessionInfo>> {
-    sqlx::query_as(
+pub async fn list_sessions(
+    pool: &PgPool,
+    user_id: Uuid,
+    cursor: Option<Cursor>,
+    limit: u32,
+) -> sqlx::Result<Page<SessionInfo>> {
+    let rows: Vec<SessionInfo> = sqlx::query_as(
         "SELECT id, ip, user_agent, created_at, last_seen_at, expires_at FROM sessions \
-         WHERE user_id = $1 AND expires_at > now() ORDER BY last_seen_at DESC",
+         WHERE user_id = $1 AND expires_at > now() \
+           AND ($2::timestamptz IS NULL OR (last_seen_at, id) < ($2, $3)) \
+         ORDER BY last_seen_at DESC, id DESC LIMIT $4",
     )
     .bind(user_id)
+    .bind(cursor.map(|c| c.at))
+    .bind(cursor.map(|c| c.id))
+    .bind(i64::from(limit) + 1)
     .fetch_all(pool)
-    .await
+    .await?;
+    Ok(Page::from_rows(rows, limit, |s| Cursor {
+        at: s.last_seen_at,
+        id: s.id,
+    }))
 }
 
 pub async fn delete_user_session(pool: &PgPool, user_id: Uuid, id: Uuid) -> sqlx::Result<bool> {
@@ -425,15 +440,26 @@ pub async fn list_tokens(
     pool: &PgPool,
     ws: WorkspaceId,
     user_id: Uuid,
-) -> sqlx::Result<Vec<ApiToken>> {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {TOKEN_COLUMNS} FROM api_tokens WHERE workspace_id = $1 AND user_id = $2 \
-         ORDER BY created_at DESC, id DESC"
+    cursor: Option<Cursor>,
+    limit: u32,
+) -> sqlx::Result<Page<ApiToken>> {
+    let rows: Vec<ApiToken> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {TOKEN_COLUMNS} FROM api_tokens \
+         WHERE workspace_id = $1 AND user_id = $2 \
+           AND ($3::timestamptz IS NULL OR (created_at, id) < ($3, $4)) \
+         ORDER BY created_at DESC, id DESC LIMIT $5"
     )))
     .bind(ws)
     .bind(user_id)
+    .bind(cursor.map(|c| c.at))
+    .bind(cursor.map(|c| c.id))
+    .bind(i64::from(limit) + 1)
     .fetch_all(pool)
-    .await
+    .await?;
+    Ok(Page::from_rows(rows, limit, |t| Cursor {
+        at: t.created_at,
+        id: t.id,
+    }))
 }
 
 /// Revoke one of the user's tokens. Idempotent; false if there is no such token.
@@ -491,13 +517,29 @@ const MEMBER_SELECT: &str = "SELECT u.id AS user_id, u.email::text AS email, u.d
      m.role, m.created_at AS joined_at \
      FROM memberships m JOIN users u ON u.id = m.user_id";
 
-pub async fn list_members(pool: &PgPool, ws: WorkspaceId) -> sqlx::Result<Vec<Member>> {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{MEMBER_SELECT} WHERE m.workspace_id = $1 ORDER BY m.created_at, u.email"
+pub async fn list_members(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    cursor: Option<TimestampTextCursor>,
+    limit: u32,
+) -> sqlx::Result<Page<Member, TimestampTextCursor>> {
+    let rows: Vec<Member> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{MEMBER_SELECT} WHERE m.workspace_id = $1 \
+         AND ($2::timestamptz IS NULL OR (m.created_at, u.email, u.id) > ($2, $3::citext, $4)) \
+         ORDER BY m.created_at ASC, u.email ASC, u.id ASC LIMIT $5"
     )))
     .bind(ws)
+    .bind(cursor.as_ref().map(|c| c.at))
+    .bind(cursor.as_ref().map(|c| c.text.as_str()))
+    .bind(cursor.as_ref().map(|c| c.id))
+    .bind(i64::from(limit) + 1)
     .fetch_all(pool)
-    .await
+    .await?;
+    Ok(Page::from_rows(rows, limit, |m| TimestampTextCursor {
+        at: m.joined_at,
+        text: m.email.clone(),
+        id: m.user_id,
+    }))
 }
 
 async fn member(

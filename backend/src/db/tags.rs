@@ -6,6 +6,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use super::WorkspaceId;
+use super::cursor::{Page, TextCursor};
 
 /// Colours a tag may use. Each has at least 4.5:1 contrast with white text
 /// (WCAG AA), so a filled chip with a white label is always readable.
@@ -34,13 +35,38 @@ pub struct Tag {
 const COLUMNS: &str = "t.id, t.name, t.colour, t.created_at, \
     (SELECT count(*) FROM watch_tags wt WHERE wt.tag_id = t.id) AS watch_count";
 
-pub async fn list(pool: &PgPool, ws: WorkspaceId) -> sqlx::Result<Vec<Tag>> {
-    sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM tags t WHERE t.workspace_id = $1 ORDER BY lower(t.name)"
+pub async fn list(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    cursor: Option<TextCursor>,
+    limit: u32,
+) -> sqlx::Result<Page<Tag, TextCursor>> {
+    #[derive(FromRow)]
+    struct Row {
+        #[sqlx(flatten)]
+        tag: Tag,
+        sort_name: String,
+    }
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS}, lower(t.name) AS sort_name FROM tags t \
+         WHERE t.workspace_id = $1 \
+           AND ($2::text IS NULL OR (lower(t.name), t.id) > ($2, $3)) \
+         ORDER BY lower(t.name) ASC, t.id ASC LIMIT $4"
     )))
     .bind(ws)
+    .bind(cursor.as_ref().map(|c| c.text.as_str()))
+    .bind(cursor.as_ref().map(|c| c.id))
+    .bind(i64::from(limit) + 1)
     .fetch_all(pool)
-    .await
+    .await?;
+    let page = Page::from_rows(rows, limit, |r| TextCursor {
+        text: r.sort_name.clone(),
+        id: r.tag.id,
+    });
+    Ok(Page {
+        items: page.items.into_iter().map(|r| r.tag).collect(),
+        next_cursor: page.next_cursor,
+    })
 }
 
 pub async fn get(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result<Option<Tag>> {

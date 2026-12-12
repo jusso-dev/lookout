@@ -1,15 +1,274 @@
-//! The API error body: `{"error":{"code","message","details"?}}`.
+//! RFC 9457 `application/problem+json` API error responses (#119).
+//!
+//! Every non-2xx API response carries `Content-Type: application/problem+json`
+//! and a [`ProblemDetails`] JSON object with `type`, `title`, `status`,
+//! `detail`, `request_id`, `code`, and optional `details`.
 //!
 //! Internal errors are logged and replaced with a generic message, so SQL,
 //! connection strings and stack traces never reach clients.
 
 use std::collections::BTreeMap;
 
-use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use serde::Serialize;
 use serde_json::{Value, json};
+use utoipa::ToSchema;
+
+pub const PROBLEM_JSON: &str = "application/problem+json";
+pub const PROBLEM_BASE_URL: &str = "https://lookout.dev/problems/";
+
+/// Response extension marker set when `request_id` was embedded directly.
+#[derive(Clone, Copy)]
+pub(crate) struct HasRequestId;
+
+/// Catalogue entry for a problem type, shared by runtime titles and OpenAPI.
+#[derive(Debug, Clone, Copy)]
+pub struct ProblemType {
+    pub code: &'static str,
+    pub status: u16,
+    pub title: &'static str,
+    pub description: &'static str,
+}
+
+/// Every stable error `code` returned by the API, documented in OpenAPI and ADR 0001.
+pub const PROBLEM_TYPES: &[ProblemType] = &[
+    ProblemType {
+        code: "validation_failed",
+        status: 400,
+        title: "Validation failed",
+        description: "One or more request fields failed validation; see `details.fields`.",
+    },
+    ProblemType {
+        code: "invalid_json",
+        status: 400,
+        title: "Invalid JSON",
+        description: "The request body is not valid JSON or contains unexpected fields/types.",
+    },
+    ProblemType {
+        code: "invalid_query",
+        status: 400,
+        title: "Invalid query parameter",
+        description: "One or more query string parameters are invalid or mutually exclusive.",
+    },
+    ProblemType {
+        code: "invalid_cursor",
+        status: 400,
+        title: "Invalid pagination cursor",
+        description: "The pagination cursor is malformed, tampered with, or does not match the current sort order.",
+    },
+    ProblemType {
+        code: "invalid_id",
+        status: 400,
+        title: "Invalid identifier",
+        description: "A path identifier is not a valid UUID.",
+    },
+    ProblemType {
+        code: "invalid_body",
+        status: 400,
+        title: "Invalid request body",
+        description: "The raw request body could not be read.",
+    },
+    ProblemType {
+        code: "auth_disabled",
+        status: 400,
+        title: "Authentication disabled",
+        description: "Account and sign-in operations are unavailable while LOOKOUT_AUTH_MODE=none.",
+    },
+    ProblemType {
+        code: "not_a_session",
+        status: 400,
+        title: "Session required",
+        description: "This endpoint only applies to browser sessions, not API tokens.",
+    },
+    ProblemType {
+        code: "unauthenticated",
+        status: 401,
+        title: "Authentication required",
+        description: "No valid session cookie or Bearer API token was provided.",
+    },
+    ProblemType {
+        code: "invalid_credentials",
+        status: 401,
+        title: "Invalid credentials",
+        description: "The supplied email or password is incorrect.",
+    },
+    ProblemType {
+        code: "forbidden",
+        status: 403,
+        title: "Forbidden",
+        description: "The authenticated caller does not have the role required for this action.",
+    },
+    ProblemType {
+        code: "csrf_failed",
+        status: 403,
+        title: "CSRF verification failed",
+        description: "The X-CSRF-Token header is missing or does not match the active session.",
+    },
+    ProblemType {
+        code: "session_required",
+        status: 403,
+        title: "Browser session required",
+        description: "Credential and membership changes require an interactive session rather than an API token.",
+    },
+    ProblemType {
+        code: "no_workspace",
+        status: 403,
+        title: "No workspace membership",
+        description: "The user account does not belong to any workspace.",
+    },
+    ProblemType {
+        code: "not_found",
+        status: 404,
+        title: "Not found",
+        description: "The requested route or resource does not exist in this workspace.",
+    },
+    ProblemType {
+        code: "method_not_allowed",
+        status: 405,
+        title: "Method not allowed",
+        description: "The HTTP method is not supported for this route.",
+    },
+    ProblemType {
+        code: "tag_exists",
+        status: 409,
+        title: "Tag already exists",
+        description: "A tag with the same name (case-insensitive) already exists in this workspace.",
+    },
+    ProblemType {
+        code: "setup_complete",
+        status: 409,
+        title: "Setup already completed",
+        description: "Initial owner setup has already been completed.",
+    },
+    ProblemType {
+        code: "password_changed",
+        status: 409,
+        title: "Password changed",
+        description: "The account password changed concurrently; sign in again.",
+    },
+    ProblemType {
+        code: "already_member",
+        status: 409,
+        title: "Already a member",
+        description: "That user is already a member of this workspace.",
+    },
+    ProblemType {
+        code: "last_owner",
+        status: 409,
+        title: "Last workspace owner",
+        description: "A workspace must keep at least one owner.",
+    },
+    ProblemType {
+        code: "ai_disabled",
+        status: 409,
+        title: "AI analysis disabled",
+        description: "AI analysis is not configured on this instance.",
+    },
+    ProblemType {
+        code: "ai_disabled_for_watch",
+        status: 409,
+        title: "AI analysis disabled for watch",
+        description: "Enable ai_enabled on the watch before requesting AI analysis.",
+    },
+    ProblemType {
+        code: "payload_too_large",
+        status: 413,
+        title: "Payload too large",
+        description: "The request body exceeds the configured size limit.",
+    },
+    ProblemType {
+        code: "unsupported_media_type",
+        status: 415,
+        title: "Unsupported media type",
+        description: "Expected a JSON request body with Content-Type: application/json.",
+    },
+    ProblemType {
+        code: "invalid_import",
+        status: 422,
+        title: "Invalid import file",
+        description: "The uploaded export, archive or bulk list could not be parsed or failed safety checks.",
+    },
+    ProblemType {
+        code: "unprocessable_page",
+        status: 422,
+        title: "Unprocessable page",
+        description: "The fetched page could not be filtered within configured HTML limits.",
+    },
+    ProblemType {
+        code: "rate_limited",
+        status: 429,
+        title: "Rate limit exceeded",
+        description: "Too many API requests; honour the Retry-After header.",
+    },
+    ProblemType {
+        code: "too_many_attempts",
+        status: 429,
+        title: "Too many login attempts",
+        description: "Sign-in is temporarily locked after repeated failures.",
+    },
+    ProblemType {
+        code: "too_many_previews",
+        status: 429,
+        title: "Too many concurrent previews",
+        description: "The server's concurrent filter preview limit has been reached.",
+    },
+    ProblemType {
+        code: "internal_error",
+        status: 500,
+        title: "Internal server error",
+        description: "An unexpected server error occurred; check logs using request_id.",
+    },
+    ProblemType {
+        code: "fetch_failed",
+        status: 502,
+        title: "Upstream fetch failed",
+        description: "The target URL could not be fetched for preview.",
+    },
+    ProblemType {
+        code: "secret_key_missing",
+        status: 503,
+        title: "Secret key not configured",
+        description: "LOOKOUT_SECRET_KEY must be configured to store or use encrypted secrets.",
+    },
+];
+
+pub fn title_for(code: &str, status: StatusCode) -> &'static str {
+    PROBLEM_TYPES
+        .iter()
+        .find(|p| p.code == code)
+        .map(|p| p.title)
+        .or_else(|| status.canonical_reason())
+        .unwrap_or("Error")
+}
+
+/// RFC 9457 Problem Details object (`application/problem+json`).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ProblemDetails {
+    /// URI identifying the problem type (`https://lookout.dev/problems/<code>`).
+    #[serde(rename = "type")]
+    #[schema(example = "https://lookout.dev/problems/validation_failed")]
+    pub r#type: String,
+    /// Short, human-readable summary of the problem type.
+    #[schema(example = "Validation failed")]
+    pub title: String,
+    /// HTTP status code for this occurrence of the problem.
+    #[schema(example = 400)]
+    pub status: u16,
+    /// Human-readable explanation specific to this occurrence.
+    #[schema(example = "1 field is invalid")]
+    pub detail: String,
+    /// Echo of the `X-Request-Id` header for correlating server logs.
+    #[schema(example = "550e8400-e29b-41d4-a716-446655440000")]
+    pub request_id: String,
+    /// Stable `snake_case` error code clients may branch on.
+    #[schema(example = "validation_failed")]
+    pub code: String,
+    /// Optional structured error details (for example `{"fields": {...}}` on `validation_failed`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<Value>,
+}
 
 #[derive(Debug)]
 pub struct ApiError {
@@ -84,11 +343,27 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let mut error = json!({ "code": self.code, "message": self.message });
-        if let Some(details) = self.details {
-            error["details"] = details;
+        let current_id = super::request_id::current();
+        let problem = ProblemDetails {
+            r#type: format!("{PROBLEM_BASE_URL}{}", self.code),
+            title: title_for(self.code, self.status).to_owned(),
+            status: self.status.as_u16(),
+            detail: self.message,
+            request_id: current_id.clone().unwrap_or_default(),
+            code: self.code.to_owned(),
+            details: self.details,
+        };
+        let body = serde_json::to_vec(&problem).expect("ProblemDetails is serialisable");
+        let mut response = (
+            self.status,
+            [(header::CONTENT_TYPE, HeaderValue::from_static(PROBLEM_JSON))],
+            body,
+        )
+            .into_response();
+        if current_id.is_some() {
+            response.extensions_mut().insert(HasRequestId);
         }
-        (self.status, Json(json!({ "error": error }))).into_response()
+        response
     }
 }
 
@@ -180,11 +455,18 @@ mod tests {
     use super::*;
     use http_body_util::BodyExt;
 
-    async fn body(err: ApiError) -> (StatusCode, Value) {
+    async fn body(err: ApiError) -> (StatusCode, String, Value) {
         let response = err.into_response();
         let status = response.status();
+        let ct = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
-        (status, serde_json::from_slice(&bytes).unwrap())
+        (status, ct, serde_json::from_slice(&bytes).unwrap())
     }
 
     #[tokio::test]
@@ -193,26 +475,35 @@ mod tests {
         fields.add("url", "must be http or https");
         fields.add("url", "second message is ignored");
         fields.add("interval_secs", "must be at least 60");
-        let (status, json) = body(fields.into_result().unwrap_err()).await;
+        let (status, ct, json) = body(fields.into_result().unwrap_err()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(json["error"]["code"], "validation_failed");
-        assert_eq!(json["error"]["message"], "2 fields are invalid");
+        assert_eq!(ct, PROBLEM_JSON);
         assert_eq!(
-            json["error"]["details"]["fields"]["url"],
-            "must be http or https"
+            json["type"],
+            "https://lookout.dev/problems/validation_failed"
         );
+        assert_eq!(json["title"], "Validation failed");
+        assert_eq!(json["status"], 400);
+        assert_eq!(json["code"], "validation_failed");
+        assert_eq!(json["detail"], "2 fields are invalid");
+        assert_eq!(json["details"]["fields"]["url"], "must be http or https");
     }
 
     #[tokio::test]
     async fn database_errors_are_not_leaked() {
         let err: ApiError = sqlx::Error::Protocol("password=hunter2 SELECT secret".into()).into();
-        let (status, json) = body(err).await;
+        let (status, ct, json) = body(err).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(ct, PROBLEM_JSON);
+        assert_eq!(json["type"], "https://lookout.dev/problems/internal_error");
+        assert_eq!(json["title"], "Internal server error");
+        assert_eq!(json["status"], 500);
+        assert_eq!(json["code"], "internal_error");
         let text = json.to_string();
         assert!(
             !text.contains("hunter2") && !text.contains("SELECT"),
             "{text}"
         );
-        assert!(json["error"].get("details").is_none());
+        assert!(json.get("details").is_none());
     }
 }

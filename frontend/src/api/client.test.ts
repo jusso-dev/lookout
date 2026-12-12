@@ -38,6 +38,63 @@ describe("createApiClient", () => {
     expect(body).toEqual({ a: 1 });
   });
 
+  it("maps RFC 9457 application/problem+json responses", async () => {
+    const onUnauthenticated = vi.fn();
+    server.use(
+      http.post("*/api/v1/things", () =>
+        HttpResponse.json(
+          {
+            type: "https://lookout.dev/problems/validation_failed",
+            title: "Validation failed",
+            status: 400,
+            detail: "2 fields are invalid",
+            request_id: "prob-req-1",
+            code: "validation_failed",
+            details: { fields: { url: "must be https", tags: ["too many"] } },
+          },
+          {
+            status: 400,
+            headers: {
+              "Content-Type": "application/problem+json",
+              [REQUEST_ID_HEADER]: "prob-req-1",
+            },
+          },
+        ),
+      ),
+      http.get("*/api/v1/protected", () =>
+        HttpResponse.json(
+          {
+            type: "https://lookout.dev/problems/unauthenticated",
+            title: "Authentication required",
+            status: 401,
+            detail: "sign in or send a valid API token",
+            request_id: "prob-req-2",
+            code: "unauthenticated",
+          },
+          { status: 401, headers: { "Content-Type": "application/problem+json" } },
+        ),
+      ),
+    );
+    const c = createApiClient("/api/v1/", undefined, { onUnauthenticated });
+    const err = await c.request("POST", "/things", { body: {} }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    const e = err as ApiError;
+    expect(e.status).toBe(400);
+    expect(e.code).toBe("validation_failed");
+    expect(e.type).toBe("https://lookout.dev/problems/validation_failed");
+    expect(e.title).toBe("Validation failed");
+    expect(e.message).toBe("2 fields are invalid");
+    expect(e.requestId).toBe("prob-req-1");
+    expect(e.fieldErrors()).toEqual({ url: "must be https", tags: "too many" });
+
+    await expect(c.request("GET", "/protected")).rejects.toMatchObject({
+      status: 401,
+      code: "unauthenticated",
+      requestId: "prob-req-2",
+    });
+    expect(onUnauthenticated).toHaveBeenCalledOnce();
+  });
+
   it("maps the contract error body and the server request id", async () => {
     server.use(
       http.post("*/api/v1/things", () =>

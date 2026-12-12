@@ -467,6 +467,18 @@ export interface FilterPreview {
   status_code?: number;
 }
 
+/** RFC 9457 Problem Details object (`application/problem+json`). */
+export interface ProblemDetails {
+  type: string;
+  title: string;
+  status: number;
+  detail: string;
+  request_id?: string;
+  code?: string;
+  details?: Record<string, unknown>;
+}
+
+/** Legacy v0.1 error envelope kept for mock compatibility. */
 export interface ApiErrorBody {
   error: {
     code: string;

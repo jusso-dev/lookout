@@ -752,13 +752,13 @@ async fn channel_crud_never_returns_the_secret() {
     )
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert!(r.json["error"]["details"]["fields"]["kind"].is_string());
+    assert!(r.json["details"]["fields"]["kind"].is_string());
 
     let r = send(&app, "DELETE", &format!("/api/v1/channels/{id}"), None).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT);
     let r = send(&app, "GET", &format!("/api/v1/channels/{id}"), None).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
-    assert_eq!(r.json["error"]["code"], "not_found");
+    assert_eq!(r.json["code"], "not_found");
 }
 
 #[tokio::test]
@@ -767,8 +767,8 @@ async fn channel_validation_is_per_field() {
     let app = app(db.pool.clone(), SsrfPolicy::default());
     let r = send(&app, "POST", "/api/v1/channels", Some(json!({}))).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    assert_eq!(r.json["error"]["code"], "validation_failed");
-    assert_eq!(r.json["error"]["details"]["fields"]["kind"], "is required");
+    assert_eq!(r.json["code"], "validation_failed");
+    assert_eq!(r.json["details"]["fields"]["kind"], "is required");
 
     let r = send(
         &app,
@@ -777,7 +777,7 @@ async fn channel_validation_is_per_field() {
         Some(json!({ "kind": "webhook" })),
     )
     .await;
-    let fields = &r.json["error"]["details"]["fields"];
+    let fields = &r.json["details"]["fields"];
     for f in ["url", "secret"] {
         assert_eq!(fields[f], "is required", "{f}: {}", r.json);
     }
@@ -796,7 +796,7 @@ async fn channel_validation_is_per_field() {
         })),
     )
     .await;
-    let fields = &r.json["error"]["details"]["fields"];
+    let fields = &r.json["details"]["fields"];
     assert_eq!(fields["url"], "must be http or https");
     assert!(fields["secret"].as_str().unwrap().contains("between 16"));
     assert!(fields["min_severity"].is_string());
@@ -817,7 +817,7 @@ async fn channel_validation_is_per_field() {
     )
     .await;
     assert!(
-        r.json["error"]["details"]["fields"]["kind"]
+        r.json["details"]["fields"]["kind"]
             .as_str()
             .unwrap()
             .contains("webhook, slack or email")
@@ -831,7 +831,7 @@ async fn channel_validation_is_per_field() {
     )
     .await;
     assert!(
-        r.json["error"]["details"]["fields"]["kind"]
+        r.json["details"]["fields"]["kind"]
             .as_str()
             .unwrap()
             .contains("LOOKOUT_SMTP_URL")
@@ -843,10 +843,7 @@ async fn channel_validation_is_per_field() {
         Some(json!({ "kind": "slack", "url": "http://hooks.example/x" })),
     )
     .await;
-    assert_eq!(
-        r.json["error"]["details"]["fields"]["url"],
-        "must be an https URL"
-    );
+    assert_eq!(r.json["details"]["fields"]["url"], "must be an https URL");
 
     let r = send(
         &app,
@@ -855,7 +852,7 @@ async fn channel_validation_is_per_field() {
         Some(json!({ "kind": "webhook", "unknown": 1 })),
     )
     .await;
-    assert_eq!(r.json["error"]["code"], "invalid_json");
+    assert_eq!(r.json["code"], "invalid_json");
 }
 
 #[tokio::test]
@@ -889,7 +886,7 @@ async fn secret_endpoints_need_the_key() {
     )
     .await;
     assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(r.json["error"]["code"], "secret_key_missing");
+    assert_eq!(r.json["code"], "secret_key_missing");
 }
 
 #[tokio::test]
@@ -925,7 +922,7 @@ async fn watch_channel_mapping_replace_and_validate() {
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert!(
-        r.json["error"]["details"]["fields"]["channel_ids"]
+        r.json["details"]["fields"]["channel_ids"]
             .as_str()
             .unwrap()
             .contains(&missing.to_string())

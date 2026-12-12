@@ -12,11 +12,15 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::error::{ApiError, FieldErrors};
-use super::extract::{Json, Path, Query, page_size};
+use super::extract::{
+    CursorParams, Json, Path, Query, page_size, parse_cursor, parse_timestamp_text_cursor,
+};
 use super::watches::{validate_name, validate_severity, validate_url};
 use crate::alert::ChangeEvent;
 use crate::db::WorkspaceId;
-use crate::db::channels::{self, Channel, ChannelPatch, NewChannel, SetMappingError};
+use crate::db::channels::{
+    self, Channel, ChannelListPage, ChannelPatch, NewChannel, SetMappingError,
+};
 use crate::db::deliveries::{self, Delivery};
 use crate::signals::Severity;
 
@@ -63,14 +67,16 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::E
 
 #[derive(Serialize)]
 pub struct ChannelList {
-    items: Vec<Channel>,
-    total: i64,
+    pub items: Vec<Channel>,
+    pub total: i64,
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub struct ListParams {
-    limit: Option<u32>,
-    offset: Option<u32>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
 }
 
 pub async fn list(
@@ -79,9 +85,24 @@ pub async fn list(
     Query(params): Query<ListParams>,
 ) -> Result<Json<ChannelList>, ApiError> {
     let limit = page_size(params.limit, state.max_page_size)?;
-    let offset = params.offset.unwrap_or(0);
-    let (items, total) = channels::list(&state.pool, ws, limit.into(), offset.into()).await?;
-    Ok(Json(ChannelList { items, total }))
+    let has_cursor = params.cursor.as_deref().is_some_and(|c| !c.is_empty());
+    if has_cursor && params.offset.is_some() {
+        return Err(ApiError::bad_request(
+            "invalid_query",
+            "cursor and offset cannot be used together",
+        ));
+    }
+    let page = if let Some(offset) = params.offset {
+        ChannelListPage::Offset(i64::from(offset))
+    } else {
+        ChannelListPage::Cursor(parse_cursor(params.cursor.as_deref())?)
+    };
+    let (result, total) = channels::list(&state.pool, ws, page, limit).await?;
+    Ok(Json(ChannelList {
+        items: result.items,
+        total,
+        next_cursor: result.next_cursor.map(|c| c.encode()),
+    }))
 }
 
 pub async fn create(
@@ -372,7 +393,8 @@ pub async fn set_watch_channels(
 
 #[derive(Serialize)]
 pub struct DeliveryList {
-    items: Vec<Delivery>,
+    pub items: Vec<Delivery>,
+    pub next_cursor: Option<String>,
 }
 
 /// Alerts sent, pending, failed and dead for a change.
@@ -380,10 +402,16 @@ pub async fn change_deliveries(
     State(state): State<AppState>,
     ws: WorkspaceId,
     Path(id): Path<Uuid>,
+    Query(params): Query<CursorParams>,
 ) -> Result<Json<DeliveryList>, ApiError> {
+    let limit = page_size(params.limit, state.max_page_size)?;
+    let cursor = parse_timestamp_text_cursor(params.cursor.as_deref())?;
     super::changes::ensure_exists(&state, ws, id).await?;
-    let items = deliveries::for_change(&state.pool, ws, id).await?;
-    Ok(Json(DeliveryList { items }))
+    let page = deliveries::for_change(&state.pool, ws, id, cursor, limit).await?;
+    Ok(Json(DeliveryList {
+        items: page.items,
+        next_cursor: page.next_cursor.map(|c| c.encode()),
+    }))
 }
 
 fn keys(state: &AppState) -> Result<&crate::crypto::Keyring, ApiError> {
