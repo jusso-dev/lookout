@@ -121,7 +121,8 @@ fn auth_none_is_refused_on_a_public_bind() {
 async fn reset_password_sets_a_new_password_and_unlocks() {
     use std::io::Write;
     let db = test_db!();
-    let old = lookout::auth::hash_password("old password 123").await;
+    let old = lookout::auth::hash_password(&lookout::auth::random_secret()).await;
+    let new_password = lookout::auth::random_secret();
     sqlx::query("INSERT INTO users (id, email, password_hash) VALUES (gen_random_uuid(), 'o@example.com', $1)")
         .bind(&old)
         .execute(&db.pool)
@@ -134,9 +135,12 @@ async fn reset_password_sets_a_new_password_and_unlocks() {
         .await
         .unwrap();
     let url = db.url.clone();
+    let stdin_line = format!("{new_password}\n");
     let out = tokio::task::spawn_blocking(move || {
         let mut child = lookout()
             .args(["reset-password", "--email", "O@example.com"])
+            // Only the throwaway database: an inherited _FILE would win.
+            .env_remove("DATABASE_URL_FILE")
             .env("DATABASE_URL", url)
             .env("LOOKOUT_LOG_FORMAT", "json")
             .stdin(std::process::Stdio::piped())
@@ -147,7 +151,7 @@ async fn reset_password_sets_a_new_password_and_unlocks() {
             .stdin
             .take()
             .unwrap()
-            .write_all(b"brand new password\n")
+            .write_all(stdin_line.as_bytes())
             .unwrap();
         child.wait_with_output().unwrap()
     })
@@ -155,12 +159,15 @@ async fn reset_password_sets_a_new_password_and_unlocks() {
     .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{stdout}");
-    assert!(!stdout.contains("brand new"), "password must not be logged");
+    assert!(
+        !stdout.contains(&new_password),
+        "password must not be logged"
+    );
     let hash: String = sqlx::query_scalar("SELECT password_hash FROM users")
         .fetch_one(&db.pool)
         .await
         .unwrap();
-    assert!(lookout::auth::verify_password("brand new password", Some(&hash)).await);
+    assert!(lookout::auth::verify_password(&new_password, Some(&hash)).await);
     let locks: i64 = sqlx::query_scalar("SELECT count(*) FROM login_throttle")
         .fetch_one(&db.pool)
         .await

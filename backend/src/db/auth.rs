@@ -141,6 +141,7 @@ pub async fn set_password(
     keep_session: Option<Uuid>,
 ) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
+    // Row lock: serialises with create_session.
     sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
         .bind(user_id)
         .bind(hash)
@@ -193,6 +194,10 @@ pub async fn create_workspace(pool: &PgPool, user_id: Uuid, name: &str) -> sqlx:
 // --- Sessions ----------------------------------------------------------------
 
 pub struct NewSession<'a> {
+    /// The password hash the sign-in was verified against. The session is
+    /// only created if it is still the user's hash, so a password reset
+    /// that lands mid sign-in cannot be bypassed. `None` for first-run setup.
+    pub verified_hash: Option<&'a str>,
     pub token_hash: &'a [u8],
     pub user_id: Uuid,
     pub workspace: WorkspaceId,
@@ -202,12 +207,18 @@ pub struct NewSession<'a> {
     pub ttl: Duration,
 }
 
-pub async fn create_session(pool: &PgPool, s: &NewSession<'_>) -> sqlx::Result<Uuid> {
+/// Create a session. `None` if the password changed since it was verified
+/// or the user was disabled. The user row is locked, so this serialises with
+/// [`set_password`]: either the reset sees and deletes this session, or this
+/// sees the new hash and refuses.
+pub async fn create_session(pool: &PgPool, s: &NewSession<'_>) -> sqlx::Result<Option<Uuid>> {
     let id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO sessions (id, token_hash, user_id, workspace_id, csrf_token, ip, user_agent, \
+    let created = sqlx::query(
+        "WITH u AS (SELECT id FROM users WHERE id = $3 AND disabled_at IS NULL \
+             AND ($9::text IS NULL OR password_hash = $9) FOR UPDATE) \
+         INSERT INTO sessions (id, token_hash, user_id, workspace_id, csrf_token, ip, user_agent, \
              expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => $8))",
+         SELECT $1, $2, u.id, $4, $5, $6, $7, now() + make_interval(secs => $8) FROM u",
     )
     .bind(id)
     .bind(s.token_hash)
@@ -217,9 +228,10 @@ pub async fn create_session(pool: &PgPool, s: &NewSession<'_>) -> sqlx::Result<U
     .bind(s.ip)
     .bind(s.user_agent)
     .bind(secs(s.ttl))
+    .bind(s.verified_hash)
     .execute(pool)
     .await?;
-    Ok(id)
+    Ok((created.rows_affected() == 1).then_some(id))
 }
 
 /// Who a request is, from its session or token.

@@ -79,7 +79,7 @@ test-env-down: ## Stop the test stack and DELETE its volumes
 	$(TEST_COMPOSE) down --volumes --remove-orphans
 
 e2e: ## Smoke and alerting end-to-end checks against a fresh `make test-env`
-	SMOKE_TOKEN_FILE=.e2e-token scripts/smoke.sh $(SMOKE_URL)
+	SMOKE_SETUP=1 SMOKE_TOKEN_FILE=.e2e-token scripts/smoke.sh $(SMOKE_URL)
 	LOOKOUT_TOKEN=$$(cat .e2e-token) scripts/e2e-alerting.sh $(SMOKE_URL)
 
 lint: lint-backend lint-frontend lint-ci lint-shell lint-docker ## Run every linter

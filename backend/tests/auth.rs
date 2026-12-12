@@ -21,7 +21,14 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-const PASSWORD: &str = "correct horse battery";
+/// Random per test run, so no credential is ever embedded in the tests.
+static PASSWORD: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(lookout::auth::random_secret);
+
+/// Another random password, distinct from [`PASSWORD`].
+fn other_password() -> String {
+    lookout::auth::random_secret()
+}
 
 fn app_with(pool: PgPool, auth: AuthConfig) -> Router {
     let fetcher = Fetcher::new(
@@ -130,7 +137,7 @@ async fn setup_owner(app: &Router, email: &str) -> Who {
         &Who::default(),
         "POST",
         "/api/v1/auth/setup",
-        Some(json!({ "email": email, "password": PASSWORD, "display_name": "Owner" })),
+        Some(json!({ "email": email, "password": &*PASSWORD, "display_name": "Owner" })),
     )
     .await;
     browser(&r)
@@ -176,7 +183,7 @@ async fn setup_only_works_once_and_signs_in() {
         &anon,
         "POST",
         "/api/v1/auth/setup",
-        Some(json!({ "email": "nope", "password": "short" })),
+        Some(json!({ "email": "nope", "password": "x".repeat(5) })),
     )
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
@@ -189,7 +196,7 @@ async fn setup_only_works_once_and_signs_in() {
         "POST",
         "/api/v1/auth/setup",
         Some(
-            json!({ "email": "Owner@Example.com", "password": PASSWORD, "workspace_name": "Acme" }),
+            json!({ "email": "Owner@Example.com", "password": &*PASSWORD, "workspace_name": "Acme" }),
         ),
     )
     .await;
@@ -212,7 +219,7 @@ async fn setup_only_works_once_and_signs_in() {
         &anon,
         "POST",
         "/api/v1/auth/setup",
-        Some(json!({ "email": "evil@example.com", "password": PASSWORD })),
+        Some(json!({ "email": "evil@example.com", "password": &*PASSWORD })),
     )
     .await;
     assert_eq!(again.status, StatusCode::CONFLICT);
@@ -220,7 +227,7 @@ async fn setup_only_works_once_and_signs_in() {
 
     // Emails are case-insensitive.
     assert_eq!(
-        login(&app, "owner@example.com", PASSWORD).await.status,
+        login(&app, "owner@example.com", &PASSWORD).await.status,
         StatusCode::OK
     );
 }
@@ -240,7 +247,7 @@ async fn secure_cookie_when_configured() {
         &Who::default(),
         "POST",
         "/api/v1/auth/setup",
-        Some(json!({ "email": "o@example.com", "password": PASSWORD })),
+        Some(json!({ "email": "o@example.com", "password": &*PASSWORD })),
     )
     .await;
     assert!(
@@ -304,7 +311,7 @@ async fn logout_and_expiry_end_the_session() {
     let r = send(&app, &owner, "GET", "/api/v1/watches", None).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
 
-    let again = browser(&login(&app, "o@example.com", PASSWORD).await);
+    let again = browser(&login(&app, "o@example.com", &PASSWORD).await);
     sqlx::query("UPDATE sessions SET expires_at = now() - interval '1 second'")
         .execute(&db.pool)
         .await
@@ -324,7 +331,7 @@ async fn login_rotates_session_and_stores_only_hashes() {
         &first,
         "POST",
         "/api/v1/auth/login",
-        Some(json!({ "email": "o@example.com", "password": PASSWORD })),
+        Some(json!({ "email": "o@example.com", "password": &*PASSWORD })),
     )
     .await;
     let second = browser(&r);
@@ -468,7 +475,7 @@ async fn disabled_user_tokens_and_sessions_stop_working() {
         let r = send(&app, &who, "GET", "/api/v1/watches", None).await;
         assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     }
-    let r = login(&app, "o@example.com", PASSWORD).await;
+    let r = login(&app, "o@example.com", &PASSWORD).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
 }
 
@@ -483,24 +490,25 @@ async fn login_failures_are_generic_and_lock_out() {
         },
     );
     setup_owner(&app, "o@example.com").await;
+    let bad = other_password();
 
-    let wrong = login(&app, "o@example.com", "wrong password!").await;
-    let unknown = login(&app, "ghost@example.com", "wrong password!").await;
+    let wrong = login(&app, "o@example.com", &bad).await;
+    let unknown = login(&app, "ghost@example.com", &bad).await;
     assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
     assert_eq!(wrong.json, unknown.json, "no account enumeration");
     assert_eq!(wrong.json["error"]["code"], "invalid_credentials");
 
-    login(&app, "O@example.com", "wrong password!").await;
-    login(&app, "o@example.com", "wrong password!").await;
+    login(&app, "O@example.com", &bad).await;
+    login(&app, "o@example.com", &bad).await;
     // Locked now, even with the right password.
-    let r = login(&app, "o@example.com", PASSWORD).await;
+    let r = login(&app, "o@example.com", &PASSWORD).await;
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(r.json["error"]["code"], "too_many_attempts");
     // An unknown account locks the same way, so lockout reveals nothing.
     for _ in 0..3 {
-        login(&app, "ghost@example.com", "wrong password!").await;
+        login(&app, "ghost@example.com", &bad).await;
     }
-    let r = login(&app, "ghost@example.com", PASSWORD).await;
+    let r = login(&app, "ghost@example.com", &PASSWORD).await;
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
 
     sqlx::query("UPDATE login_throttle SET locked_until = now() - interval '1 second'")
@@ -508,7 +516,7 @@ async fn login_failures_are_generic_and_lock_out() {
         .await
         .unwrap();
     assert_eq!(
-        login(&app, "o@example.com", PASSWORD).await.status,
+        login(&app, "o@example.com", &PASSWORD).await.status,
         StatusCode::OK
     );
     let left: i64 = sqlx::query_scalar(
@@ -527,17 +535,101 @@ async fn login_failures_are_generic_and_lock_out() {
 }
 
 #[tokio::test]
+async fn tokens_cannot_mint_tokens() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let owner = setup_owner(&app, "o@example.com").await;
+    let t = token(&app, &owner, None).await;
+    let r = send(
+        &app,
+        &Who::token(&t),
+        "POST",
+        "/api/v1/tokens",
+        Some(json!({ "name": "child" })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(r.json["error"]["code"], "session_required");
+}
+
+#[tokio::test]
+async fn wrong_current_passwords_count_towards_lockout() {
+    let db = test_db!();
+    let app = app_with(
+        db.pool.clone(),
+        AuthConfig {
+            login_max_attempts: 2,
+            ..AuthConfig::default()
+        },
+    );
+    let owner = setup_owner(&app, "o@example.com").await;
+    let t = Who::token(&token(&app, &owner, None).await);
+    let guess =
+        json!({ "current_password": "a wrong guess!", "new_password": "a new long password" });
+    for _ in 0..2 {
+        let r = send(&app, &t, "POST", "/api/v1/me/password", Some(guess.clone())).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    }
+    let right = json!({ "current_password": &*PASSWORD, "new_password": other_password() });
+    let r = send(&app, &t, "POST", "/api/v1/me/password", Some(right)).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.json);
+    assert_eq!(
+        login(&app, "o@example.com", &PASSWORD).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn a_password_reset_mid_sign_in_wins() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    setup_owner(&app, "o@example.com").await;
+    let old: String = sqlx::query_scalar("SELECT password_hash FROM users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let user: Uuid = sqlx::query_scalar("SELECT id FROM users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    // The password changes after the sign-in checked the old hash.
+    let new = lookout::auth::hash_password(&other_password()).await;
+    lookout::db::auth::set_password(&db.pool, user, &new, None)
+        .await
+        .unwrap();
+    let created = lookout::db::auth::create_session(
+        &db.pool,
+        &lookout::db::auth::NewSession {
+            verified_hash: Some(&old),
+            token_hash: &[1; 32],
+            user_id: user,
+            workspace: lookout::db::WorkspaceId::DEFAULT,
+            csrf_token: "c",
+            ip: None,
+            user_agent: None,
+            ttl: Duration::from_secs(60),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        created.is_none(),
+        "a stale verification must not create a session"
+    );
+}
+
+#[tokio::test]
 async fn password_change_ends_other_sessions() {
     let db = test_db!();
     let app = app(db.pool.clone());
     let a = setup_owner(&app, "o@example.com").await;
-    let b = browser(&login(&app, "o@example.com", PASSWORD).await);
+    let b = browser(&login(&app, "o@example.com", &PASSWORD).await);
     let r = send(
         &app,
         &a,
         "POST",
         "/api/v1/me/password",
-        Some(json!({ "current_password": "nope", "new_password": "short" })),
+        Some(json!({ "current_password": other_password(), "new_password": "x".repeat(5) })),
     )
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
@@ -547,12 +639,13 @@ async fn password_change_ends_other_sessions() {
     let r = send(&app, &a, "GET", "/api/v1/me/sessions", None).await;
     assert_eq!(r.json["items"].as_array().unwrap().len(), 2);
 
+    let new_password = other_password();
     let r = send(
         &app,
         &a,
         "POST",
         "/api/v1/me/password",
-        Some(json!({ "current_password": PASSWORD, "new_password": "another long one" })),
+        Some(json!({ "current_password": &*PASSWORD, "new_password": &new_password })),
     )
     .await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.json);
@@ -565,9 +658,7 @@ async fn password_change_ends_other_sessions() {
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        login(&app, "o@example.com", "another long one")
-            .await
-            .status,
+        login(&app, "o@example.com", &new_password).await.status,
         StatusCode::OK
     );
 }
@@ -579,11 +670,11 @@ async fn member(app: &Router, owner: &Who, email: &str, role: &str) -> Who {
         owner,
         "POST",
         "/api/v1/members",
-        Some(json!({ "email": email, "role": role, "password": PASSWORD })),
+        Some(json!({ "email": email, "role": role, "password": &*PASSWORD })),
     )
     .await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.json);
-    browser(&login(app, email, PASSWORD).await)
+    browser(&login(app, email, &PASSWORD).await)
 }
 
 #[tokio::test]
@@ -1167,7 +1258,7 @@ async fn workspaces_cannot_see_or_change_each_other() {
         &owner_a,
         "POST",
         "/api/v1/members",
-        Some(json!({ "email": "b@example.com", "role": "owner", "password": PASSWORD })),
+        Some(json!({ "email": "b@example.com", "role": "owner", "password": &*PASSWORD })),
     )
     .await;
     let b_id = Uuid::parse_str(r.json["user_id"].as_str().unwrap()).unwrap();
@@ -1177,7 +1268,7 @@ async fn workspaces_cannot_see_or_change_each_other() {
         .execute(&db.pool)
         .await
         .unwrap();
-    let b = browser(&login(&app, "b@example.com", PASSWORD).await);
+    let b = browser(&login(&app, "b@example.com", &PASSWORD).await);
     let b_token = Who::token(&token(&app, &b, None).await);
     let b_fixture = populate(&app, &db.pool, &b, "b.example").await;
 
@@ -1546,7 +1637,7 @@ async fn instance_routes_need_an_instance_admin() {
     .execute(&db.pool)
     .await
     .unwrap();
-    let other = browser(&login(&app, "o@example.com", PASSWORD).await);
+    let other = browser(&login(&app, "o@example.com", &PASSWORD).await);
 
     let settings = json!({ "days": 30 });
     for who in [&editor, &other] {

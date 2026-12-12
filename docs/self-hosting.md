@@ -52,15 +52,15 @@ docker compose up -d --build --wait
 
 This builds both images, starts Postgres, waits for it to be healthy, starts the api (which applies migrations), then the worker and web. `--wait` returns once every service with a health check is healthy.
 
-Open <http://localhost:8080> (or `http://<host>:8080`) and create the owner account on the setup page. See [accounts and API tokens](auth.md) for roles, tokens and workspaces. Then check the stack:
+The UI listens on `127.0.0.1:8080` until you say otherwise. Open <http://localhost:8080> on the host (on a remote server, tunnel first: `ssh -L 8080:127.0.0.1:8080 <host>`) and create the owner account on the setup page. Until an account exists, whoever reaches the setup page first becomes the owner, so do this before exposing the port: then set `LOOKOUT_WEB_BIND=0.0.0.0` or put a reverse proxy in front. The same applies to an upgrade from a version without accounts: the first account created owns all existing watches. See [accounts and API tokens](auth.md) for roles, tokens and workspaces. Then check the stack:
 
 ```bash
-make smoke              # or: scripts/smoke.sh http://localhost:8080
+make smoke              # sign-in checks; LOOKOUT_TOKEN=lk_... make smoke for the API too
 docker compose ps       # every service should be running, and healthy where it has a check
 docker compose logs -f api worker
 ```
 
-`make smoke` creates a disabled test watch for `https://example.com/` and deletes it again. With sign-in on (the default) it needs an API token: create one under Account → API tokens and run `LOOKOUT_TOKEN=lk_... make smoke`.
+With sign-in on (the default) `make smoke` checks the UI, headers and that the API refuses unauthenticated calls. With an API token (Account → API tokens, editor or owner) it also creates a disabled test watch for `https://example.com/` and deletes it again: `LOOKOUT_TOKEN=lk_... make smoke`. It never creates accounts unless `SMOKE_SETUP=1` is set, which is only for throwaway stacks such as CI.
 
 ### Running published images instead of building
 
@@ -95,9 +95,9 @@ Settings live in `.env`, which compose reads automatically. The most common ones
 | `LOOKOUT_ENV` | `development` | Set `production` on real deployments: startup then fails if the database password is a known default or example value, or if `LOOKOUT_SECRET_KEY` is missing |
 | `LOOKOUT_SECRET_KEY` | empty | 32-byte base64 key that encrypts alert channel secrets (`openssl rand -base64 32`). Required in production; back it up |
 | `LOOKOUT_WEB_PORT` | `8080` | Host port for the UI |
-| `LOOKOUT_WEB_BIND` | `0.0.0.0` | Host interface for the UI; set `127.0.0.1` behind a local reverse proxy |
+| `LOOKOUT_WEB_BIND` | `127.0.0.1` | Host interface for the UI. Keep it until the owner account exists; then `0.0.0.0`, or keep `127.0.0.1` behind a local reverse proxy |
 | `LOOKOUT_PUBLIC_URL` | `http://localhost:8080` | External URL, used in alert links |
-| `LOOKOUT_CORS_ORIGIN` | empty | Only when the UI is served from a different origin than the api |
+| `LOOKOUT_CORS_ORIGIN` | empty | Only when another site calls the API from a browser with an API token. The Lookout UI itself must be served from the same origin as the api (the bundled `web` container does this): session cookies are not sent cross-origin, so a UI on another origin cannot sign in |
 | `LOOKOUT_AUTH_MODE` | `password` | `password` (accounts) or `none` (no sign-in; see below) |
 | `LOOKOUT_ALLOW_INSECURE` | `false` | Required to run `none` in compose or in production. Never set it on an instance reachable from an untrusted network |
 | `LOOKOUT_SESSION_TTL_HOURS` | `168` | How long a sign-in lasts |
@@ -112,7 +112,7 @@ The web container renders `/config.json` and its nginx config from these at star
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `LOOKOUT_WEB_API_BASE_URL` | `/api/v1` | API base URL the UI calls. Keep the default unless the api is on another origin |
+| `LOOKOUT_WEB_API_BASE_URL` | `/api/v1` | API base URL the UI calls. Keep the default: with sign-in on, the api must be on the same origin as the UI |
 | `LOOKOUT_WEB_API_UPSTREAM` | `http://api:8080` | Where nginx proxies `/api/` and `/healthz` |
 | `LOOKOUT_WEB_AUTH_MODE` | `password` | Fallback only: the UI reads the real mode from the api (`GET /api/v1/auth/session`) |
 | `LOOKOUT_WEB_AI_ENABLED` | `false` | Shows AI features in the UI |

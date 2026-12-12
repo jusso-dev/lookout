@@ -100,6 +100,7 @@ jobs:
       - name: Smoke test
         if: steps.present.outputs.yes == 'true'
         env:
+          SMOKE_SETUP: "1"
           SMOKE_TOKEN_FILE: ${{ runner.temp }}/lookout-token
         run: scripts/smoke.sh "http://localhost:${LOOKOUT_WEB_PORT}"
 

@@ -47,7 +47,7 @@ When to use which:
 
 ## End to end and packaging
 
-- **Compose smoke** (`.github/workflows/compose-smoke.yml`, `make smoke`): builds both images, starts the stack with `docker compose up --wait`, and runs `scripts/smoke.sh`, which checks the UI shell, SPA fallback, security headers, `/config.json`, `/healthz` through the proxy and a watch create, read and delete round trip. It also checks the web container runs read-only as uid 10001, and that only `web` publishes a port.
+- **Compose smoke** (`.github/workflows/compose-smoke.yml`, `make smoke`): builds both images, starts the stack with `docker compose up --wait`, and runs `scripts/smoke.sh`, which checks the UI shell, SPA fallback, security headers, `/config.json`, `/healthz` through the proxy, that the API refuses unauthenticated calls and checks CSRF, and a watch create, read and delete round trip. CI sets `SMOKE_SETUP=1` so the script creates a throwaway owner and an API token, which the alerting check then uses. It also checks the web container runs read-only as uid 10001, and that only `web` publishes a port.
 - **Playwright** (`frontend/e2e/`, the `e2e` job in `frontend.yml`): the UI golden path, axe on every route in both themes, 360/768/1280 px and 200 percent zoom reflow, reduced motion, forced colours and a 5,000-line diff, against the production bundle with an in-browser MSW mock API. Traces and screenshots are uploaded on failure. See [frontend.md](frontend.md#end-to-end-tests).
 - **Full-stack e2e** (still to come): the same golden path against `docker-compose.test.yml` (db, fixture server, Mailpit, webhook echo), with an alert reaching the webhook echo and Mailpit.
 

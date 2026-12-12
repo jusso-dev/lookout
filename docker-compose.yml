@@ -144,9 +144,9 @@ services:
       LOOKOUT_WEB_AI_ENABLED: ${LOOKOUT_WEB_AI_ENABLED:-false}
       LOOKOUT_WEB_CSP_CONNECT_SRC: ${LOOKOUT_WEB_CSP_CONNECT_SRC:-}
     ports:
-      # Bind to 127.0.0.1 (LOOKOUT_WEB_BIND) when a reverse proxy on the
-      # same host terminates TLS.
-      - "${LOOKOUT_WEB_BIND:-0.0.0.0}:${LOOKOUT_WEB_PORT:-8080}:8080"
+      # Localhost by default (LOOKOUT_WEB_BIND), so first-run setup is not
+      # open to the network; widen it after creating the owner account.
+      - "${LOOKOUT_WEB_BIND:-127.0.0.1}:${LOOKOUT_WEB_PORT:-8080}:8080"
     networks: [backend, frontend]
     depends_on:
       api:

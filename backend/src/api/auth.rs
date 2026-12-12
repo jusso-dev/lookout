@@ -174,8 +174,8 @@ pub async fn setup(
     start_session(
         &state,
         user,
-        WorkspaceId::DEFAULT,
-        Role::Owner,
+        (WorkspaceId::DEFAULT, Role::Owner),
+        None,
         ip,
         &headers,
     )
@@ -236,26 +236,11 @@ pub async fn login(
     .await;
     let user = credentials.filter(|c| valid && !c.disabled);
     let Some(user) = user else {
-        let cfg = &state.auth;
-        let mut locked =
-            store::record_failure(&state.pool, &email_key, cfg.login_max_attempts, cfg.lockout)
-                .await?;
-        if locked {
-            store::lock(&state.pool, &email_key, cfg.lockout).await?;
-        }
-        if let Some(key) = &ip_key
-            && store::record_failure(&state.pool, key, cfg.ip_max_attempts(), cfg.lockout).await?
-        {
-            store::lock(&state.pool, key, cfg.lockout).await?;
-            locked = true;
-        }
+        let locked = record_failure(&state, &email_key, ip_key.as_deref()).await?;
         tracing::warn!(ip = ?ip, outcome = if locked { "lockout" } else { "failed" }, "login");
-        return Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "invalid_credentials",
-            "email or password is incorrect",
-        ));
+        return Err(invalid_credentials());
     };
+    let verified_hash = user.password_hash.clone();
     store::clear_failures(&state.pool, &email_key).await?;
     let Some(first) = store::workspaces(&state.pool, user.id)
         .await?
@@ -278,7 +263,45 @@ pub async fn login(
         .await?
         .ok_or_else(ApiError::internal)?;
     tracing::info!(user_id = %user.id, ip = ?ip, outcome = "success", "login");
-    start_session(&state, user, first.id, first.role, ip, &headers).await
+    start_session(
+        &state,
+        user,
+        (first.id, first.role),
+        Some(&verified_hash),
+        ip,
+        &headers,
+    )
+    .await
+}
+
+/// Count a failed password check for the account and, when known, the IP;
+/// lock either once it reaches its limit. True when this failure locked one.
+async fn record_failure(
+    state: &AppState,
+    email_key: &str,
+    ip_key: Option<&str>,
+) -> Result<bool, ApiError> {
+    let cfg = &state.auth;
+    let mut locked = false;
+    for (key, max) in [
+        (Some(email_key), cfg.login_max_attempts),
+        (ip_key, cfg.ip_max_attempts()),
+    ] {
+        let Some(key) = key else { continue };
+        if store::record_failure(&state.pool, key, max, cfg.lockout).await? {
+            store::lock(&state.pool, key, cfg.lockout).await?;
+            locked = true;
+        }
+    }
+    Ok(locked)
+}
+
+fn invalid_credentials() -> ApiError {
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "invalid_credentials",
+        "email or password is incorrect",
+    )
 }
 
 fn too_many_attempts() -> ApiError {
@@ -302,8 +325,8 @@ fn password_mode(state: &AppState) -> Result<(), ApiError> {
 async fn start_session(
     state: &AppState,
     user: User,
-    ws: WorkspaceId,
-    role: Role,
+    (ws, role): (WorkspaceId, Role),
+    verified_hash: Option<&str>,
     ip: Option<std::net::IpAddr>,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
@@ -317,6 +340,7 @@ async fn start_session(
     store::create_session(
         &state.pool,
         &NewSession {
+            verified_hash,
             token_hash: &auth::sha256(&secret),
             user_id: user.id,
             workspace: ws,
@@ -326,7 +350,8 @@ async fn start_session(
             ttl: state.auth.session_ttl,
         },
     )
-    .await?;
+    .await?
+    .ok_or_else(invalid_credentials)?;
     let body = SessionState {
         authenticated: true,
         auth_mode: state.auth.mode,
@@ -385,16 +410,33 @@ pub struct PasswordBody {
 }
 
 /// Change your own password. Your other sessions end.
+/// Wrong current passwords count towards the account's sign-in lockout, so
+/// a stolen session or token cannot be used to guess the password.
 pub async fn change_password(
     State(state): State<AppState>,
     access: Access,
+    ClientIp(ip): ClientIp,
     Json(body): Json<PasswordBody>,
 ) -> Result<StatusCode, ApiError> {
     let user_id = access.user()?;
+    let user = store::user(&state.pool, user_id)
+        .await?
+        .ok_or_else(ApiError::unauthenticated)?;
+    let email_key = auth::email_key(&user.email);
+    let ip_key = ip.map(|ip| format!("ip:{ip}"));
+    let keys: Vec<&str> = [Some(email_key.as_str()), ip_key.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    if store::is_locked(&state.pool, &keys).await? {
+        return Err(too_many_attempts());
+    }
     let mut errors = FieldErrors::default();
     errors.check("new_password", auth::validate_password(&body.new_password));
     let hash = store::password_hash(&state.pool, user_id).await?;
     if !auth::verify_password(&body.current_password, hash.as_deref()).await {
+        let locked = record_failure(&state, &email_key, ip_key.as_deref()).await?;
+        tracing::warn!(user_id = %user_id, ip = ?ip, locked, "wrong current password");
         errors.add("current_password", "is incorrect");
     }
     errors.into_result()?;
@@ -531,12 +573,21 @@ pub struct CreatedToken {
     secret: String,
 }
 
+/// Create a token. Only from a signed-in session: a token cannot mint
+/// another one and so outlive its own expiry or revocation.
 pub async fn create_token(
     State(state): State<AppState>,
     access: Access,
     Json(body): Json<TokenBody>,
 ) -> Result<(StatusCode, Json<CreatedToken>), ApiError> {
     let user_id = access.user()?;
+    if !matches!(access.via, Via::Session(_)) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "session_required",
+            "API tokens can only be created from a signed-in session",
+        ));
+    }
     let mut errors = FieldErrors::default();
     let name = body.name.trim();
     if name.is_empty() || name.chars().count() > MAX_TOKEN_NAME_LEN {

@@ -7,11 +7,12 @@
 # api health through the proxy, and a watch create / read / delete round trip.
 # Exits non-zero on the first failure. Needs curl and python3 (for JSON).
 #
-# Sign-in: with LOOKOUT_TOKEN=lk_... the API calls use that token. Otherwise,
-# on a fresh stack the script completes first-run setup with a random
-# throwaway account (and fails on an instance that already has accounts).
-# With SMOKE_TOKEN_FILE=<path> it then creates an API token and writes it
-# there (mode 600) for later steps such as scripts/e2e-alerting.sh.
+# Sign-in: with LOOKOUT_TOKEN=lk_... (Account > API tokens, editor or owner)
+# the API calls use that token. SMOKE_SETUP=1 is for disposable stacks only
+# (CI, `make e2e`): the script then completes first-run setup itself with a
+# random throwaway owner, which you cannot sign in as afterwards. With
+# SMOKE_TOKEN_FILE=<path> it also writes an API token there (mode 600) for
+# later steps such as scripts/e2e-alerting.sh.
 # Used by `make smoke` and .github/workflows/compose-smoke.yml.
 set -euo pipefail
 
@@ -107,8 +108,14 @@ elif [[ $mode == password ]]; then
     code=$(req GET /api/v1/watches)
     [[ $code == 401 && $(json 'd["error"]["code"]') == unauthenticated ]] \
         || fail "unauthenticated GET /api/v1/watches returned $code, want 401"
+    pass "API requires sign-in"
+    if [[ ${SMOKE_SETUP:-} != 1 ]]; then
+        echo "smoke: sign-in checks passed. To check the API too, create the owner on the"
+        echo "       setup page, then rerun with LOOKOUT_TOKEN=lk_... from Account > API tokens."
+        exit 0
+    fi
     [[ $(req GET /api/v1/auth/session >/dev/null; json 'd["setup_required"]') == True ]] \
-        || fail "accounts already exist; set LOOKOUT_TOKEN=lk_... to smoke test this instance"
+        || fail "SMOKE_SETUP=1 needs a fresh stack; accounts already exist (use LOOKOUT_TOKEN)"
     password=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
     code=$(req POST /api/v1/auth/setup "{\"email\":\"smoke@example.com\",\"password\":\"$password\"}")
     [[ $code == 200 ]] || fail "POST /api/v1/auth/setup returned $code: $(head -c 300 "$tmp/body")"

@@ -154,26 +154,35 @@ pub fn warm_up() {
 }
 
 /// Hash a password (Argon2id, random salt) off the async runtime.
+///
+/// The permit moves into the blocking job, so a dropped request (client
+/// disconnected) still counts against the limit until Argon2 finishes.
 pub async fn hash_password(password: &str) -> String {
-    let _permit = HASHING.acquire().await.expect("never closed");
+    let permit = HASHING.acquire().await.expect("never closed");
     let password = password.to_owned();
-    tokio::task::spawn_blocking(move || hash_blocking(&password))
-        .await
-        .expect("hashing does not panic")
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        hash_blocking(&password)
+    })
+    .await
+    .expect("hashing does not panic")
 }
 
 /// Check a password. With `hash` of `None` (no such user) a dummy hash is
 /// checked instead and the result is always false.
 pub async fn verify_password(password: &str, hash: Option<&str>) -> bool {
-    let _permit = HASHING.acquire().await.expect("never closed");
+    let permit = HASHING.acquire().await.expect("never closed");
     let password = password.to_owned();
     let (hash, real) = match hash {
         Some(h) => (h.to_owned(), true),
         None => (DUMMY_HASH.clone(), false),
     };
-    let ok = tokio::task::spawn_blocking(move || verify_blocking(&password, &hash))
-        .await
-        .expect("verifying does not panic");
+    let ok = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        verify_blocking(&password, &hash)
+    })
+    .await
+    .expect("verifying does not panic");
     ok && real
 }
 
@@ -230,23 +239,26 @@ mod tests {
 
     #[tokio::test]
     async fn password_hash_round_trip() {
-        let hash = hash_password("correct horse battery").await;
+        // Random per run: tests never embed a credential.
+        let password = random_secret();
+        let wrong = random_secret();
+        let hash = hash_password(&password).await;
         assert!(
             hash.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"),
             "{hash}"
         );
-        assert!(verify_password("correct horse battery", Some(&hash)).await);
-        assert!(!verify_password("wrong horse battery", Some(&hash)).await);
-        assert!(!verify_password("correct horse battery", None).await);
+        assert!(verify_password(&password, Some(&hash)).await);
+        assert!(!verify_password(&wrong, Some(&hash)).await);
+        assert!(!verify_password(&password, None).await);
         assert!(!verify_password("x", Some("not a phc string")).await);
         // A new salt every time.
-        assert_ne!(hash, hash_password("correct horse battery").await);
+        assert_ne!(hash, hash_password(&password).await);
     }
 
     #[test]
     fn password_rules() {
-        assert!(validate_password("short").is_err());
-        assert!(validate_password("twelve chars").is_ok());
+        assert!(validate_password(&"x".repeat(11)).is_err());
+        assert!(validate_password(&"x".repeat(12)).is_ok());
         assert!(validate_password(&"x".repeat(1025)).is_err());
     }
 

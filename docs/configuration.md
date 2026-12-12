@@ -114,7 +114,7 @@ Read by `docker compose` while it renders the compose files. The last four belon
 | `POSTGRES_USER` | `lookout` | db, api, worker | Database user. |
 | `POSTGRES_DB` | `lookout` | db, api, worker | Database name. |
 | `LOOKOUT_WEB_PORT` | `8080` | web | Host port for the UI. |
-| `LOOKOUT_WEB_BIND` | `0.0.0.0` | web | Host interface for the UI. Use `127.0.0.1` behind a reverse proxy on the same host. |
+| `LOOKOUT_WEB_BIND` | `127.0.0.1` | web | Host interface for the UI. Localhost until the owner account exists (see docs/auth.md); then `0.0.0.0`, or keep `127.0.0.1` behind a reverse proxy on the same host. |
 | `LOOKOUT_VERSION` | `edge` | api, worker, web | Image tag to run or to tag local builds with, for example `0.2.0`. |
 | `LOOKOUT_BACKEND_IMAGE` | `ghcr.io/jusso-dev/lookout-backend` | api, worker | Backend image repository. |
 | `LOOKOUT_WEB_IMAGE` | `ghcr.io/jusso-dev/lookout-web` | web | Web image repository. |

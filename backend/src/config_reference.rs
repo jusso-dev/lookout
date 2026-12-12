@@ -664,8 +664,8 @@ pub const ENV_VARS: &[EnvVar] = &[
         "LOOKOUT_WEB_BIND",
         Compose,
         "web",
-        Value("0.0.0.0"),
-        "Host interface for the UI. Use `127.0.0.1` behind a reverse proxy on the same host.",
+        Value("127.0.0.1"),
+        "Host interface for the UI. Localhost until the owner account exists (see docs/auth.md); then `0.0.0.0`, or keep `127.0.0.1` behind a reverse proxy on the same host.",
     ),
     var(
         "LOOKOUT_VERSION",
