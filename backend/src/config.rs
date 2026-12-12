@@ -128,6 +128,7 @@ pub struct Config {
     pub metrics: MetricsConfig,
     /// How long `serve` and `worker` wait for in-flight work after SIGTERM.
     pub shutdown_grace: Duration,
+    pub data: DataConfig,
 }
 
 /// Request limits for `/api/v1`.
@@ -165,6 +166,42 @@ pub struct SmtpConfig {
     /// credentials.
     pub url: Secret,
     pub from: String,
+}
+
+/// Watch options, retention and import limits (Epics 14, 15 and 18).
+#[derive(Debug, Clone)]
+pub struct DataConfig {
+    /// Time zone for schedules that do not name one.
+    pub default_tz: jiff::tz::TimeZone,
+    /// Request methods watches may use (upper case).
+    pub allowed_methods: Vec<String>,
+    /// Global retention defaults; the settings API can override them.
+    pub retention: crate::retention::Policy,
+    pub prune_interval: Duration,
+    pub prune_batch: u32,
+    pub max_import_bytes: usize,
+    /// Include change history in exports unless `include=` says otherwise.
+    pub export_history_default: bool,
+    /// Imported and bulk-added URLs are checked against this policy.
+    pub ssrf: SsrfPolicy,
+}
+
+impl Default for DataConfig {
+    fn default() -> Self {
+        Self {
+            default_tz: jiff::tz::TimeZone::UTC,
+            allowed_methods: crate::request::METHODS
+                .iter()
+                .map(|m| m.to_string())
+                .collect(),
+            retention: crate::retention::Policy::default(),
+            prune_interval: Duration::from_secs(3600),
+            prune_batch: 500,
+            max_import_bytes: 50 * 1024 * 1024,
+            export_history_default: false,
+            ssrf: SsrfPolicy::default(),
+        }
+    }
 }
 
 /// Limits and settings for filtering pages and evaluating signals.
@@ -431,6 +468,7 @@ impl Config {
                 token: r.optional_secret("LOOKOUT_METRICS_TOKEN")?,
             },
             shutdown_grace,
+            data: data_config(&r)?,
         };
         config.analysis.queue_ai = config.ai.enabled();
         let config = match r.raw("LOOKOUT_PHRASES_FILE") {
@@ -445,6 +483,8 @@ impl Config {
                 config
             }
         };
+        let mut config = config;
+        config.data.ssrf = config.ssrf.clone();
         config.check_production()?;
         Ok(config)
     }
@@ -548,6 +588,49 @@ fn secret_keys<E: Env>(r: &Reader<'_, E>) -> Result<Option<Keyring>, ConfigError
         }),
         (None, None) => Ok(None),
     }
+}
+
+fn data_config<E: Env>(r: &Reader<'_, E>) -> Result<DataConfig, ConfigError> {
+    let d = DataConfig::default();
+    let mut allowed_methods = r.parse_with("LOOKOUT_ALLOWED_METHODS", d.allowed_methods, |v| {
+        v.split(',')
+            .map(|m| m.trim().to_ascii_uppercase())
+            .filter(|m| !m.is_empty())
+            .map(|m| {
+                if crate::request::METHODS.contains(&m.as_str()) {
+                    Ok(m)
+                } else {
+                    Err(format!("{m} is not one of GET, HEAD, POST"))
+                }
+            })
+            .collect()
+    })?;
+    if !r.parse("LOOKOUT_ALLOW_POST_REQUESTS", true)? {
+        allowed_methods.retain(|m| m != "POST");
+    }
+    let days = |var, default| r.bounded(var, default, 0, 36_500);
+    let p = d.retention;
+    Ok(DataConfig {
+        default_tz: r.parse_with("LOOKOUT_DEFAULT_TZ", d.default_tz, crate::schedule::zone)?,
+        allowed_methods,
+        retention: crate::retention::Policy {
+            days: days("LOOKOUT_RETENTION_DAYS", p.days)?,
+            snapshots: r.bounded("LOOKOUT_RETENTION_SNAPSHOTS", p.snapshots, 0, 1_000_000)?,
+            errors_days: days("LOOKOUT_RETENTION_ERRORS_DAYS", p.errors_days)?,
+            deliveries_days: days("LOOKOUT_RETENTION_DELIVERIES_DAYS", p.deliveries_days)?,
+            audit_days: days("LOOKOUT_RETENTION_AUDIT_DAYS", p.audit_days)?,
+        },
+        prune_interval: secs(r.bounded("LOOKOUT_PRUNE_INTERVAL_SECS", 3600, 60, 604_800)?),
+        prune_batch: r.bounded("LOOKOUT_PRUNE_BATCH", d.prune_batch, 1, 100_000)?,
+        max_import_bytes: r.bounded(
+            "LOOKOUT_MAX_IMPORT_BYTES",
+            d.max_import_bytes,
+            1024,
+            1024 * 1024 * 1024,
+        )?,
+        export_history_default: r.parse("LOOKOUT_EXPORT_INCLUDE_HISTORY_DEFAULT", false)?,
+        ssrf: d.ssrf,
+    })
 }
 
 /// `LOOKOUT_AI_*`. An unknown provider logs a warning and leaves AI off; a
@@ -931,6 +1014,10 @@ mod tests {
             ("LOOKOUT_HTML_MAX_DEPTH", "1"),
             ("LOOKOUT_ALERT_MAX_ATTEMPTS", "0"),
             ("LOOKOUT_PUBLIC_URL", "mailto:a@b"),
+            ("LOOKOUT_DEFAULT_TZ", "Mars/Base"),
+            ("LOOKOUT_ALLOWED_METHODS", "GET,DELETE"),
+            ("LOOKOUT_RETENTION_DAYS", "-1"),
+            ("LOOKOUT_PRUNE_INTERVAL_SECS", "1"),
             ("LOOKOUT_AI_TIMEOUT_SECS", "0"),
             ("LOOKOUT_AI_DAILY_CALL_BUDGET", "-1"),
             ("LOOKOUT_AI_ALLOW_PRIVATE_BASE_URL", "sometimes"),
@@ -1107,6 +1194,30 @@ mod tests {
         for bad in ["ftp://x", "https://x/?a=b", "nope"] {
             assert!(Config::load(&env(&[DB, ("LOOKOUT_PUBLIC_URL", bad)])).is_err());
         }
+    }
+
+    #[test]
+    fn data_settings() {
+        let c = Config::load(&env(&[DB])).unwrap().data;
+        assert_eq!(c.default_tz, jiff::tz::TimeZone::UTC);
+        assert_eq!(c.allowed_methods, ["GET", "HEAD", "POST"]);
+        assert_eq!((c.retention.days, c.retention.snapshots), (90, 200));
+        assert_eq!(
+            (c.retention.errors_days, c.retention.deliveries_days),
+            (30, 90)
+        );
+        assert_eq!(c.max_import_bytes, 50 * 1024 * 1024);
+        let c = Config::load(&env(&[
+            DB,
+            ("LOOKOUT_DEFAULT_TZ", "Australia/Sydney"),
+            ("LOOKOUT_ALLOW_POST_REQUESTS", "false"),
+            ("LOOKOUT_RETENTION_SNAPSHOTS", "0"),
+        ]))
+        .unwrap()
+        .data;
+        assert_eq!(c.default_tz.iana_name(), Some("Australia/Sydney"));
+        assert_eq!(c.allowed_methods, ["GET", "HEAD"]);
+        assert_eq!(c.retention.snapshots, 0);
     }
 
     #[test]

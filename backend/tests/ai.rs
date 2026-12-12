@@ -100,7 +100,7 @@ async fn check_page(pool: &PgPool, server: &FixtureServer, html: &str, queue_ai:
         queue_ai,
         ..AnalysisConfig::default()
     };
-    check::run(pool, &fetcher(), &analysis, &claimed)
+    check::run(pool, &fetcher(), &analysis.into(), &claimed)
         .await
         .unwrap()
 }
@@ -493,6 +493,7 @@ fn app(pool: PgPool, ai: AiInfo) -> Router {
             previewer: Previewer::new(fetcher(), AnalysisConfig::default()),
             alerting: support::alerting(loopback_only()),
             ai,
+            data: Default::default(),
         },
         Vec::new(),
     )

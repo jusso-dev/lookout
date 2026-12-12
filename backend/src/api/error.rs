@@ -97,6 +97,20 @@ impl From<JsonRejection> for ApiError {
     }
 }
 
+/// Raw bodies: over the route's limit is the JSON `payload_too_large`.
+impl From<axum::extract::rejection::BytesRejection> for ApiError {
+    fn from(rejection: axum::extract::rejection::BytesRejection) -> Self {
+        match rejection.status() {
+            StatusCode::PAYLOAD_TOO_LARGE => Self::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                "the upload is larger than LOOKOUT_MAX_IMPORT_BYTES",
+            ),
+            status => Self::new(status, "invalid_body", rejection.body_text()),
+        }
+    }
+}
+
 impl From<QueryRejection> for ApiError {
     fn from(rejection: QueryRejection) -> Self {
         Self::bad_request("invalid_query", rejection.body_text())
@@ -121,6 +135,15 @@ impl FieldErrors {
     /// Record the error from `result` (if any) and pass the value through.
     pub fn check<T>(&mut self, field: &'static str, result: Result<T, String>) -> Option<T> {
         result.map_err(|m| self.add(field, m)).ok()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// `field: message` lines, for import reports.
+    pub fn messages(&self) -> Vec<String> {
+        self.0.iter().map(|(f, m)| format!("{f}: {m}")).collect()
     }
 
     pub fn into_result(self) -> Result<(), ApiError> {

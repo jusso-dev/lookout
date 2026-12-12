@@ -46,6 +46,7 @@ fn state(pool: PgPool) -> AppState {
         previewer: Previewer::new(fetcher, AnalysisConfig::default()),
         alerting: support::alerting(SsrfPolicy::default()),
         ai: Default::default(),
+        data: Default::default(),
     }
 }
 

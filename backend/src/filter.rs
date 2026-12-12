@@ -1,4 +1,4 @@
-//! Watch filters: include, exclude and ignore CSS selectors.
+//! Watch filters: include, exclude and ignore selectors (CSS or XPath).
 //!
 //! Applied to HTML pages before normalising and hashing, in this order (see
 //! `docs/filters.md`):
@@ -16,15 +16,16 @@
 //!
 //! A page that is not HTML, or a watch with no selectors, passes through
 //! untouched.
+//!
+//! A selector is XPath when it starts with `xpath:`, `/` or `(`; anything
+//! else is CSS. See [`crate::xpath`] for the XPath subset.
 
 use std::collections::HashSet;
 
 use ego_tree::NodeId;
 use ego_tree::iter::Edge;
-use scraper::{ElementRef, Html, Node, Selector};
-use uuid::Uuid;
+use scraper::{ElementRef, Html, Node};
 
-use crate::fetch::{FetchError, Page};
 use crate::html::{self, HtmlError, HtmlLimits};
 
 /// The three selector lists of a watch.
@@ -67,19 +68,38 @@ pub enum FilterError {
     Selector { selector: String, message: String },
 }
 
-/// Check that `selector` is a CSS selector Lookout accepts.
+/// A compiled selector.
+#[derive(Debug)]
+pub enum Selector {
+    Css(scraper::Selector),
+    XPath(sxd_xpath::XPath),
+}
+
+/// The XPath expression in `selector`, if it is one.
+pub fn as_xpath(selector: &str) -> Option<&str> {
+    selector
+        .strip_prefix("xpath:")
+        .or_else(|| selector.starts_with(['/', '(']).then_some(selector))
+}
+
+/// Check that `selector` is a CSS or XPath selector Lookout accepts.
 pub fn parse_selector(selector: &str) -> Result<Selector, String> {
+    if let Some(expr) = as_xpath(selector) {
+        return crate::xpath::parse(expr).map(Selector::XPath);
+    }
     // `:has()` matching walks every descendant of every candidate, which is
     // too slow on large pages.
     if selector.to_ascii_lowercase().contains(":has(") {
         return Err("uses :has(), which is not supported".into());
     }
-    Selector::parse(selector).map_err(|e| match e {
-        scraper::error::SelectorErrorKind::UnexpectedSelectorParseError(_) => {
-            "is not a valid CSS selector".to_owned()
-        }
-        other => format!("is not a valid CSS selector ({other})"),
-    })
+    scraper::Selector::parse(selector)
+        .map(Selector::Css)
+        .map_err(|e| match e {
+            scraper::error::SelectorErrorKind::UnexpectedSelectorParseError(_) => {
+                "is not a valid CSS selector".to_owned()
+            }
+            other => format!("is not a valid CSS selector ({other})"),
+        })
 }
 
 fn compile(selectors: &[String]) -> Result<Vec<Selector>, FilterError> {
@@ -115,9 +135,9 @@ pub fn apply(
     );
     let mut doc = html::parse(body, limits)?;
 
-    let (include_ids, include_counts) = select(&doc, &include);
-    let (exclude_ids, exclude_counts) = select(&doc, &exclude);
-    let (ignore_ids, ignore_counts) = select(&doc, &ignore);
+    let (include_ids, include_counts) = select(&doc, filters.include, &include)?;
+    let (exclude_ids, exclude_counts) = select(&doc, filters.exclude, &exclude)?;
+    let (ignore_ids, ignore_counts) = select(&doc, filters.ignore, &ignore)?;
 
     for &id in &ignore_ids {
         empty_element(&mut doc, id);
@@ -148,45 +168,28 @@ pub fn apply(
     })
 }
 
-/// Apply a watch's filters to a fetched page. A page that cannot be filtered
-/// becomes a failed fetch, so its error is recorded instead of a change
-/// built from the unfiltered page.
-pub fn apply_to_page(
-    mut page: Page,
-    filters: &Filters<'_>,
-    limits: &HtmlLimits,
-    watch_id: Uuid,
-) -> Result<Page, FetchError> {
-    if page.not_modified() {
-        return Ok(page);
-    }
-    match apply(&page.text, page.content_type.as_deref(), filters, limits) {
-        Ok(filtered) => {
-            if filtered.applied && filtered.matches.include_selectors.iter().all(|&n| n == 0) {
-                tracing::warn!(
-                    %watch_id,
-                    include_selectors = ?filters.include,
-                    "include selectors matched nothing"
-                );
-            }
-            page.text = filtered.body;
-            Ok(page)
-        }
-        Err(e) => Err(FetchError::unusable(
-            &page,
-            format!("could not apply filters: {e}"),
-        )),
-    }
-}
-
 /// Elements matched by any selector, and the count per selector.
-fn select(doc: &Html, selectors: &[Selector]) -> (HashSet<NodeId>, Vec<usize>) {
+fn select(
+    doc: &Html,
+    sources: &[String],
+    selectors: &[Selector],
+) -> Result<(HashSet<NodeId>, Vec<usize>), FilterError> {
     let mut ids = HashSet::new();
-    let counts = selectors
-        .iter()
-        .map(|s| doc.select(s).map(|el| ids.insert(el.id())).count())
-        .collect();
-    (ids, counts)
+    let mut counts = Vec::with_capacity(selectors.len());
+    for (source, selector) in sources.iter().zip(selectors) {
+        let matched: Vec<NodeId> = match selector {
+            Selector::Css(css) => doc.select(css).map(|el| el.id()).collect(),
+            Selector::XPath(xpath) => crate::xpath::select(doc, &[xpath])
+                .map_err(|message| FilterError::Selector {
+                    selector: source.clone(),
+                    message,
+                })?
+                .remove(0),
+        };
+        counts.push(matched.len());
+        ids.extend(matched);
+    }
+    Ok((ids, counts))
 }
 
 /// Remove an element's children and attributes, keeping the element.
@@ -431,33 +434,5 @@ mod tests {
                 .starts_with("selector \"div[\" is not a valid"),
             "{err}"
         );
-    }
-
-    #[test]
-    fn unfilterable_page_becomes_a_fetch_error() {
-        let page = Page {
-            status: 200,
-            final_url: "https://example.com/".into(),
-            content_type: Some("text/html".into()),
-            text: "<div>".repeat(600),
-            ..Page::default()
-        };
-        let main = list(&["main"]);
-        let err = apply_to_page(
-            page,
-            &Filters {
-                include: &main,
-                ..Filters::default()
-            },
-            &HtmlLimits::default(),
-            Uuid::nil(),
-        )
-        .unwrap_err();
-        assert_eq!(
-            err.kind.to_string(),
-            "could not apply filters: HTML is nested more than 512 elements deep"
-        );
-        assert_eq!(err.status, Some(200));
-        assert!(!err.is_retryable());
     }
 }

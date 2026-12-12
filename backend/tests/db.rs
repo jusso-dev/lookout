@@ -5,12 +5,12 @@ mod support;
 
 use std::time::Duration;
 
-use lookout::config::{AnalysisConfig, FetchConfig, default_user_agent};
+use lookout::config::{FetchConfig, default_user_agent};
 use lookout::db::{self, watches};
 use lookout::fetch::Fetcher;
 use lookout::fetch::retry::RetryPolicy;
 use lookout::net::SsrfPolicy;
-use lookout::worker::check::{self, Outcome};
+use lookout::worker::check::{self, Context, Outcome};
 use sqlx::PgPool;
 use support::fixture::{FixtureServer, Step};
 use uuid::Uuid;
@@ -364,14 +364,9 @@ async fn check_pipeline_baseline_unchanged_changed_and_error() {
     // 1. First good fetch: baseline only.
     server.script("/page", [Step::html("<h1>Hello</h1>\n<p>one</p>")]);
     assert_eq!(
-        check::run(
-            &db.pool,
-            &fetcher,
-            &AnalysisConfig::default(),
-            &claim().await
-        )
-        .await
-        .unwrap(),
+        check::run(&db.pool, &fetcher, &Context::default(), &claim().await)
+            .await
+            .unwrap(),
         Outcome::Baseline
     );
     assert_eq!((snapshots().await, changes().await), (1, 0));
@@ -386,14 +381,9 @@ async fn check_pipeline_baseline_unchanged_changed_and_error() {
     );
     let before = w.last_checked_at;
     assert_eq!(
-        check::run(
-            &db.pool,
-            &fetcher,
-            &AnalysisConfig::default(),
-            &claim().await
-        )
-        .await
-        .unwrap(),
+        check::run(&db.pool, &fetcher, &Context::default(), &claim().await)
+            .await
+            .unwrap(),
         Outcome::Unchanged
     );
     assert_eq!((snapshots().await, changes().await), (1, 0));
@@ -404,14 +394,9 @@ async fn check_pipeline_baseline_unchanged_changed_and_error() {
     //    2xx to 404 is itself a `status_regressed` change (once).
     server.script("/page", [Step::status(404)]);
     assert_eq!(
-        check::run(
-            &db.pool,
-            &fetcher,
-            &AnalysisConfig::default(),
-            &claim().await
-        )
-        .await
-        .unwrap(),
+        check::run(&db.pool, &fetcher, &Context::default(), &claim().await)
+            .await
+            .unwrap(),
         Outcome::Error
     );
     assert_eq!((snapshots().await, changes().await), (2, 1));
@@ -431,14 +416,9 @@ async fn check_pipeline_baseline_unchanged_changed_and_error() {
     assert_eq!(error.as_deref(), Some("HTTP 404"));
 
     server.script("/page", [Step::status(500)]);
-    check::run(
-        &db.pool,
-        &fetcher,
-        &AnalysisConfig::default(),
-        &claim().await,
-    )
-    .await
-    .unwrap();
+    check::run(&db.pool, &fetcher, &Context::default(), &claim().await)
+        .await
+        .unwrap();
     assert_eq!(
         watches::get(&db.pool, id)
             .await
@@ -452,14 +432,9 @@ async fn check_pipeline_baseline_unchanged_changed_and_error() {
     //    snapshot, so no change; failures reset.
     server.script("/page", [Step::html("<h1>Hello</h1>\n<p>one</p>")]);
     assert_eq!(
-        check::run(
-            &db.pool,
-            &fetcher,
-            &AnalysisConfig::default(),
-            &claim().await
-        )
-        .await
-        .unwrap(),
+        check::run(&db.pool, &fetcher, &Context::default(), &claim().await)
+            .await
+            .unwrap(),
         Outcome::Unchanged
     );
     let w = watches::get(&db.pool, id).await.unwrap().unwrap();
@@ -472,14 +447,9 @@ async fn check_pipeline_baseline_unchanged_changed_and_error() {
         [Step::html("<h1>Hacked by nobody</h1>\n<p>one</p>")],
     );
     assert_eq!(
-        check::run(
-            &db.pool,
-            &fetcher,
-            &AnalysisConfig::default(),
-            &claim().await
-        )
-        .await
-        .unwrap(),
+        check::run(&db.pool, &fetcher, &Context::default(), &claim().await)
+            .await
+            .unwrap(),
         Outcome::Changed
     );
     assert_eq!((snapshots().await, changes().await), (4, 2));
@@ -515,7 +485,7 @@ async fn ssrf_blocked_watch_is_recorded_as_error() {
         .unwrap()
         .remove(0);
     assert_eq!(
-        check::run(&db.pool, &fetcher(), &AnalysisConfig::default(), &claimed)
+        check::run(&db.pool, &fetcher(), &Context::default(), &claimed)
             .await
             .unwrap(),
         Outcome::Error
@@ -543,7 +513,7 @@ async fn check_logs_do_not_contain_bodies() {
             handle.block_on(check::run(
                 &db.pool,
                 &fetcher,
-                &AnalysisConfig::default(),
+                &Context::default(),
                 &claimed,
             ))
         })
@@ -561,7 +531,7 @@ async fn check_once(pool: &PgPool, fetcher: &Fetcher) -> Outcome {
         .await
         .unwrap();
     let claimed = watches::claim_due(pool, 1, 300).await.unwrap().remove(0);
-    check::run(pool, fetcher, &AnalysisConfig::default(), &claimed)
+    check::run(pool, fetcher, &Context::default(), &claimed)
         .await
         .unwrap()
 }

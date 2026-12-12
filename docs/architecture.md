@@ -51,20 +51,27 @@ One Rust binary provides every backend role
    limit and retries with backoff
    (`backend/src/fetch/`). Every connection and every redirect hop is checked
    by the SSRF guard ([ADR 0005](adr/0005-ssrf-guard.md)).
-3. **Filter and normalise.** HTML is parsed with size and depth limits, and the
-   watch's ignore, exclude and include selectors are applied
-   ([filters.md](filters.md)). The text is then normalised and hashed
-   (`backend/src/content.rs`).
+3. **Filter and normalise.** HTML is parsed with size and depth limits, the
+   watch's CSS or XPath selectors are applied, the content is extracted as
+   HTML, visible text or sorted JSON, and ignore text, regex, whitespace and
+   case options run (`backend/src/pipeline.rs`, [filters.md](filters.md)).
+   The text is then normalised and hashed (`backend/src/content.rs`).
 4. **Compare.** If the hash differs from the last snapshot, a unified diff is
    produced and the defacement rules run over the old and new documents
    ([signals.md](signals.md)). Their signals set the change's severity.
-5. **Record.** In one transaction: the snapshot, the change, its signals, and
-   one `alert_deliveries` row per mapped channel whose threshold the change
-   meets ([ADR 0004](adr/0004-transactional-outbox.md)). Failures update
-   `consecutive_failures` and `last_error` on the watch instead.
+5. **Record.** In one transaction: the snapshot, the change, its signals, and,
+   if the watch's trigger rules pass, one `alert_deliveries` row per mapped
+   channel whose threshold the change meets
+   ([ADR 0004](adr/0004-transactional-outbox.md)). Failures update
+   `consecutive_failures` and `last_error` on the watch instead. The next
+   check is scheduled from the watch's interval or cron schedule and active
+   hours.
 6. **Alert.** The dispatcher in the worker claims due deliveries, signs them
    with the channel's secret (HMAC-SHA256) and posts them through the same
    guarded client, retrying with backoff ([alerting.md](alerting.md)).
+7. **Prune.** Separately, the worker prunes old snapshots, reviewed changes,
+   failed checks, deliveries and audit entries in small batches, never the
+   baseline or evidence of unreviewed changes ([retention.md](retention.md)).
 
 ## Data
 
@@ -74,12 +81,16 @@ Migrations live in `backend/migrations/` and are applied by `lookout serve`
 
 | Table | Holds |
 | --- | --- |
-| `watches` | URL, interval, selectors, schedule state, lease, failure counters |
+| `watches` | URL, interval, selectors, extraction, ignore and trigger options, request options (secret parts encrypted), schedule, retention overrides, lease, failure counters |
 | `snapshots` | Each fetch: status, final URL, content hash, normalised text, errors |
 | `changes` | A detected difference: diff, signals, severity, review state |
 | `alert_channels` | Webhook config and encrypted secret |
 | `watch_channels` | Which channels a watch alerts |
 | `alert_deliveries` | The outbox: one row per change and channel, with attempts and status |
+| `tags`, `watch_tags` | Named, coloured labels and which watches carry them |
+| `settings` | Instance settings set through the API, for example the retention policy |
+| `audit_entries` | Destructive and bulk operations: deletes, imports, prunes |
+| `import_jobs` | Each import or dry run with its report |
 
 ## Cross-cutting concerns
 

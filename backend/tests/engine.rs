@@ -77,7 +77,7 @@ async fn check_using(
     check::run_with(
         pool,
         fetcher,
-        &AnalysisConfig::default(),
+        &AnalysisConfig::default().into(),
         politeness,
         &claimed,
     )

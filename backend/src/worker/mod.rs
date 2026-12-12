@@ -10,7 +10,7 @@ use sqlx::PgPool;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 
-use crate::config::{AnalysisConfig, WorkerConfig};
+use crate::config::{DataConfig, WorkerConfig};
 use crate::db::watches::{self, Claimed};
 use crate::fetch::Fetcher;
 use crate::metrics::METRICS;
@@ -51,7 +51,7 @@ pub struct Worker {
     pool: PgPool,
     fetcher: Fetcher,
     config: WorkerConfig,
-    analysis: AnalysisConfig,
+    context: check::Context,
     global: Arc<Semaphore>,
     hosts: HostLimiter,
     /// Watches claimed and not yet finished, released on shutdown.
@@ -63,7 +63,7 @@ impl Worker {
         pool: PgPool,
         fetcher: Fetcher,
         config: WorkerConfig,
-        analysis: AnalysisConfig,
+        context: impl Into<check::Context>,
     ) -> Self {
         Self {
             global: Arc::new(Semaphore::new(config.concurrency)),
@@ -71,8 +71,39 @@ impl Worker {
             pool,
             fetcher,
             config,
-            analysis,
+            context: context.into(),
             in_flight: Mutex::default(),
+        }
+    }
+
+    /// Prune old data every `data.prune_interval` until `shutdown`.
+    pub async fn run_pruner(
+        pool: PgPool,
+        data: DataConfig,
+        shutdown: impl std::future::Future<Output = ()>,
+    ) {
+        let mut ticker = tokio::time::interval(data.prune_interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tokio::pin!(shutdown);
+        loop {
+            tokio::select! {
+                () = &mut shutdown => break,
+                _ = ticker.tick() => {
+                    // Shutdown also interrupts a prune in progress. Each batch
+                    // is its own statement, so finished batches stay done and
+                    // the rest wait for the next run.
+                    let prune = crate::retention::prune(&pool, data.retention, data.prune_batch, false);
+                    tokio::select! {
+                        () = &mut shutdown => {
+                            tracing::info!("prune interrupted by shutdown");
+                            break;
+                        }
+                        result = prune => if let Err(e) = result {
+                            tracing::error!(error = %e, "prune failed");
+                        },
+                    }
+                }
+            }
         }
     }
 
@@ -164,7 +195,7 @@ impl Worker {
     }
 
     async fn check(&self, watch: Claimed) {
-        let host = url::Url::parse(&watch.url)
+        let host = url::Url::parse(&watch.config.url)
             .ok()
             .and_then(|u| u.host_str().map(str::to_owned))
             .unwrap_or_default();
@@ -176,7 +207,7 @@ impl Worker {
         let result = check::run_with(
             &self.pool,
             &self.fetcher,
-            &self.analysis,
+            &self.context,
             &politeness,
             &watch,
         )

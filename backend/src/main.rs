@@ -127,6 +127,7 @@ async fn serve(config: Config) -> Result<(), BoxError> {
         previewer: api::preview::Previewer::new(preview_fetcher, config.analysis.clone()),
         alerting: Alerting::from_config(&config)?,
         ai: api::ai::AiInfo::from_config(&config.ai),
+        data: config.data.clone(),
     };
     let metrics_pool = state.pool.clone();
     let app = api::router_with_limits(state, config.cors_origins.clone(), &config.api);
@@ -198,11 +199,17 @@ async fn run_worker(config: Config) -> Result<(), BoxError> {
         db::ai::cancel_pending(&pool, false).await?;
         None
     };
+    let pruner =
+        worker::Worker::run_pruner(pool.clone(), config.data.clone(), wait(stopped.clone()));
     let checks = worker::Worker::new(
         pool,
         fetcher,
         config.worker.clone(),
-        config.analysis.clone(),
+        worker::check::Context {
+            analysis: config.analysis.clone(),
+            data: config.data.clone(),
+            keys: config.secret_keys.clone(),
+        },
     )
     .run(wait(stopped.clone()));
     // AI runs on its own task so a slow provider (or a large diff being
@@ -220,7 +227,7 @@ async fn run_worker(config: Config) -> Result<(), BoxError> {
         shutdown_signal().await;
         let _ = stop.send(true);
     };
-    let (_, _, _, _, metrics) = tokio::join!(checks, alerts, analysis, signal, metrics);
+    let (_, _, _, _, _, metrics) = tokio::join!(checks, alerts, analysis, pruner, signal, metrics);
     metrics?;
     Ok(())
 }
@@ -233,8 +240,8 @@ async fn reencrypt_after_rotation(config: &Config, pool: &sqlx::PgPool) -> Resul
     };
     let n = db::channels::reencrypt_secrets(pool, keys).await?;
     tracing::info!(
-        channels = n,
-        "channel secrets re-encrypted with LOOKOUT_SECRET_KEY; LOOKOUT_SECRET_KEY_PREVIOUS can now be removed"
+        secrets = n,
+        "channel secrets and watch request headers re-encrypted with LOOKOUT_SECRET_KEY; LOOKOUT_SECRET_KEY_PREVIOUS can now be removed"
     );
     Ok(())
 }

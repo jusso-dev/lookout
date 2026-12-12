@@ -12,8 +12,9 @@ use reqwest::header::{
 use url::Url;
 
 use crate::config::FetchConfig;
-use crate::net::client::{find_blocked, find_too_many_redirects};
+use crate::net::client::{find_blocked, find_cross_origin, find_too_many_redirects};
 use crate::net::{ClientOptions, GuardedClient, SsrfPolicy};
+use crate::request::Request;
 use retry::{RetryPolicy, is_retryable_status, parse_retry_after};
 
 /// A successfully fetched, decoded page. A `304 Not Modified` answer to a
@@ -114,6 +115,12 @@ impl FetchError {
         }
     }
 
+    /// The request could not be built (for example its sealed headers
+    /// could not be decrypted).
+    pub fn not_sent(message: String) -> Self {
+        Self::new(FetchErrorKind::Unusable(message))
+    }
+
     pub fn invalid_url(err: url::ParseError) -> Self {
         Self::new(FetchErrorKind::InvalidUrl(err.to_string()))
     }
@@ -139,6 +146,9 @@ pub struct FetchResult {
 #[derive(Debug, Clone)]
 pub struct Fetcher {
     client: GuardedClient,
+    /// For requests with custom headers or a body: never leaves the origin.
+    same_origin: GuardedClient,
+    timeout: Duration,
     max_body_bytes: usize,
     retry: RetryPolicy,
     robots_agent: String,
@@ -152,7 +162,9 @@ impl Fetcher {
             user_agent: config.user_agent.clone(),
         };
         Ok(Self {
-            client: GuardedClient::new(&options, policy)?,
+            client: GuardedClient::new(&options, policy.clone())?,
+            same_origin: GuardedClient::same_origin(&options, policy)?,
+            timeout: config.timeout,
             max_body_bytes: config.max_body_bytes,
             retry: RetryPolicy::new(config.attempts),
             robots_agent: crate::robots::product_token(&config.user_agent),
@@ -170,7 +182,7 @@ impl Fetcher {
         self
     }
 
-    /// Fetch with retries for timeouts, connection errors, 5xx, 408 and 429.
+    /// GET with retries for timeouts, connection errors, 5xx, 408 and 429.
     pub async fn fetch(&self, url: &Url) -> FetchResult {
         self.fetch_with(url, &Validators::default(), || std::future::ready(()))
             .await
@@ -178,17 +190,47 @@ impl Fetcher {
 
     /// [`Self::fetch`] as a conditional request, calling `pace` before every
     /// attempt (the worker waits there for its turn on the host).
-    ///
-    /// A 304 with an `ETag` that differs from the one sent means the server's
-    /// validators cannot be trusted, so the page is fetched again in full.
     pub async fn fetch_with<F: Future<Output = ()>>(
         &self,
         url: &Url,
         validators: &Validators,
         pace: impl Fn() -> F,
     ) -> FetchResult {
-        let result = self.fetch_retrying(url, validators, &pace).await;
+        self.fetch_request(url, &Request::default(), validators, pace)
+            .await
+    }
+
+    /// Fetch with a watch's request options. The SSRF guard applies as for
+    /// any fetch. A request with custom headers or a body only follows
+    /// redirects within its origin, so credentials never reach another site.
+    /// A per-watch timeout can shorten `LOOKOUT_FETCH_TIMEOUT_SECS`, never
+    /// lengthen it. It bounds one attempt; retries add to the total.
+    ///
+    /// POST is never sent twice: it gets one attempt and no 304 recovery,
+    /// since the server may have acted on the first request.
+    ///
+    /// A 304 with an `ETag` that differs from the one sent means the server's
+    /// validators cannot be trusted, so the page is fetched again in full. A
+    /// 304 to that unconditional request is unusable.
+    pub async fn fetch_request<F: Future<Output = ()>>(
+        &self,
+        url: &Url,
+        request: &Request,
+        validators: &Validators,
+        pace: impl Fn() -> F,
+    ) -> FetchResult {
+        let result = self.fetch_retrying(url, request, validators, &pace).await;
+        let is_post = request.method.eq_ignore_ascii_case("POST");
         let inconsistent = match &result.outcome {
+            Ok(page) if page.not_modified() && is_post => {
+                return FetchResult {
+                    outcome: Err(FetchError::unusable(
+                        page,
+                        "304 Not Modified in answer to a POST".into(),
+                    )),
+                    ..result
+                };
+            }
             Ok(page) if page.not_modified() => {
                 validators.is_empty()
                     || page
@@ -204,8 +246,16 @@ impl Fetcher {
         }
         tracing::debug!("inconsistent 304; fetching in full");
         let mut full = self
-            .fetch_retrying(url, &Validators::default(), &pace)
+            .fetch_retrying(url, request, &Validators::default(), &pace)
             .await;
+        if let Ok(page) = &full.outcome
+            && page.not_modified()
+        {
+            full.outcome = Err(FetchError::unusable(
+                page,
+                "304 Not Modified to an unconditional request".into(),
+            ));
+        }
         full.attempts += result.attempts;
         full.duration += result.duration;
         full
@@ -214,6 +264,7 @@ impl Fetcher {
     async fn fetch_retrying<F: Future<Output = ()>>(
         &self,
         url: &Url,
+        request: &Request,
         validators: &Validators,
         pace: &impl Fn() -> F,
     ) -> FetchResult {
@@ -222,8 +273,10 @@ impl Fetcher {
         let mut attempt = 1;
         loop {
             pace().await;
-            let outcome = self.fetch_once(url, validators).await;
+            let outcome = self.fetch_once(url, request, validators).await;
             let delay = match &outcome {
+                // A POST may have been acted on before it failed.
+                Err(_) if request.method.eq_ignore_ascii_case("POST") => None,
                 Err(e) if e.is_retryable() => self.retry.next_delay(attempt, e.retry_after, waited),
                 _ => None,
             };
@@ -245,11 +298,34 @@ impl Fetcher {
         }
     }
 
-    async fn fetch_once(&self, url: &Url, validators: &Validators) -> Result<Page, FetchError> {
-        let mut request = self
-            .client
-            .get(url.clone())
+    async fn fetch_once(
+        &self,
+        url: &Url,
+        options: &Request,
+        validators: &Validators,
+    ) -> Result<Page, FetchError> {
+        let method =
+            reqwest::Method::from_bytes(options.method.as_bytes()).unwrap_or(reqwest::Method::GET);
+        let client = if options.headers.is_empty() && options.body.is_none() {
+            &self.client
+        } else {
+            &self.same_origin
+        };
+        let mut request = client
+            .request(method, url.clone())
             .map_err(|b| FetchError::new(FetchErrorKind::Blocked(b.to_string())))?;
+        for (name, value) in &options.headers {
+            request = request.header(name.as_str(), value.expose());
+        }
+        if let Some(ua) = &options.user_agent {
+            request = request.header(reqwest::header::USER_AGENT, ua);
+        }
+        if let Some(body) = &options.body {
+            request = request.body(body.expose().to_owned());
+        }
+        if let Some(timeout) = options.timeout {
+            request = request.timeout(timeout.min(self.timeout));
+        }
         if let Some(etag) = &validators.etag {
             request = request.header(IF_NONE_MATCH, etag);
         }
@@ -347,6 +423,9 @@ async fn read_limited(response: reqwest::Response, max: usize) -> reqwest::Resul
 fn classify(err: reqwest::Error) -> FetchError {
     if let Some(blocked) = find_blocked(&err) {
         return FetchError::new(FetchErrorKind::Blocked(blocked.to_string()));
+    }
+    if let Some(e) = find_cross_origin(&err) {
+        return FetchError::new(FetchErrorKind::Blocked(e.to_string()));
     }
     if find_too_many_redirects(&err).is_some() {
         return FetchError::new(FetchErrorKind::TooManyRedirects);

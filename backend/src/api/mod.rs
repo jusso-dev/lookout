@@ -10,6 +10,9 @@ pub mod preview;
 pub mod request_id;
 pub mod rules;
 pub mod snapshots;
+pub mod storage;
+pub mod tags;
+pub mod transfer;
 pub mod watches;
 
 use axum::Router;
@@ -35,6 +38,8 @@ pub struct AppState {
     pub previewer: preview::Previewer,
     pub alerting: Alerting,
     pub ai: ai::AiInfo,
+    /// Watch options, retention and import limits.
+    pub data: crate::config::DataConfig,
 }
 
 /// The router with default request limits.
@@ -47,6 +52,8 @@ pub fn router_with_limits(
     cors_origins: Vec<axum::http::HeaderValue>,
     limits: &ApiLimits,
 ) -> Router {
+    // One byte over the limit so the handler can say what the limit is.
+    let import_limit = state.data.max_import_bytes + 1;
     let v1 = Router::new()
         .route("/watches", get(watches::list).post(watches::create))
         .route(
@@ -86,6 +93,36 @@ pub fn router_with_limits(
         .route("/rules", get(rules::list))
         .route("/snapshots/{id}/body", get(snapshots::body))
         .route("/filters/preview", post(preview::preview))
+        .route("/schedules/preview", post(watches::schedule_preview))
+        .route("/tags", get(tags::list).post(tags::create))
+        .route(
+            "/tags/{id}",
+            axum::routing::patch(tags::update).delete(tags::delete),
+        )
+        .route("/watches/{id}/tags", put(watches::set_tags))
+        .route("/watches/{id}/retention", get(storage::watch_retention))
+        .route("/watches/{id}/storage", get(storage::watch))
+        .route("/storage", get(storage::summary))
+        .route(
+            "/settings/retention",
+            get(storage::get_retention).put(storage::put_retention),
+        )
+        .route("/admin/prune", post(storage::prune))
+        .route("/export", get(transfer::export))
+        .route(
+            "/watches/bulk",
+            post(transfer::bulk).layer(DefaultBodyLimit::max(transfer::BULK_BODY_BYTES)),
+        )
+        .route(
+            "/import",
+            post(transfer::import_lookout).layer(DefaultBodyLimit::max(import_limit)),
+        )
+        .route(
+            "/import/changedetection",
+            post(transfer::import_changedetection).layer(DefaultBodyLimit::max(import_limit)),
+        )
+        .route("/import/jobs", get(transfer::jobs))
+        .route("/import/jobs/{id}", get(transfer::job))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(axum::middleware::from_fn_with_state(

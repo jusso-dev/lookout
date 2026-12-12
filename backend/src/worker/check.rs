@@ -7,20 +7,27 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use url::Url;
 
-use crate::config::AnalysisConfig;
-use crate::content::{content_hash, normalise, unified_diff};
+use crate::config::{AnalysisConfig, DataConfig};
+use crate::content::{content_hash, unified_diff};
+use crate::crypto::Keyring;
 use crate::db::changes::{self, NewChange};
 use crate::db::hosts;
 use crate::db::snapshots::{self, Baseline, NewSnapshot};
 use crate::db::watches::{self, Claimed, Finish};
 use crate::fetch::{FetchError, FetchErrorKind, FetchResult, Fetcher, Page, Validators};
-use crate::filter::{self, Filters};
+use crate::filter::Filters;
 use crate::metrics::METRICS;
+use crate::pipeline::{self, Options};
+use crate::request::{Request, RequestSecret};
 use crate::robots;
+use crate::schedule::Schedule;
 use crate::signals::{self, Comparison, Document, Signal};
+use crate::trigger::ChangeFacts;
 
 /// Warn once a watch has failed this many times in a row.
 const FAILURE_WARN_THRESHOLD: i32 = 3;
+/// Warn once include selectors have matched nothing this many times in a row.
+pub const SELECTOR_WARN_THRESHOLD: i32 = 3;
 /// How long a fetched robots.txt is trusted.
 const ROBOTS_TTL: Duration = Duration::from_secs(24 * 3600);
 /// How long to wait before asking again when robots.txt could not be read.
@@ -61,25 +68,50 @@ impl Politeness {
     };
 }
 
+/// What a check needs besides the database, the fetcher and politeness.
+#[derive(Debug, Clone, Default)]
+pub struct Context {
+    pub analysis: AnalysisConfig,
+    pub data: DataConfig,
+    /// Opens sealed request headers and bodies.
+    pub keys: Option<Keyring>,
+}
+
+impl From<&AnalysisConfig> for Context {
+    fn from(analysis: &AnalysisConfig) -> Self {
+        Self {
+            analysis: analysis.clone(),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<AnalysisConfig> for Context {
+    fn from(analysis: AnalysisConfig) -> Self {
+        Self::from(&analysis)
+    }
+}
+
 /// Run a check with no host pacing and no robots.txt.
 pub async fn run(
     pool: &PgPool,
     fetcher: &Fetcher,
-    analysis: &AnalysisConfig,
+    context: &Context,
     watch: &Claimed,
 ) -> sqlx::Result<Outcome> {
-    run_with(pool, fetcher, analysis, &Politeness::OFF, watch).await
+    run_with(pool, fetcher, context, &Politeness::OFF, watch).await
 }
 
 /// Run a check for a claimed watch and store the result.
 pub async fn run_with(
     pool: &PgPool,
     fetcher: &Fetcher,
-    analysis: &AnalysisConfig,
+    context: &Context,
     politeness: &Politeness,
     watch: &Claimed,
 ) -> sqlx::Result<Outcome> {
-    let url = Url::parse(&watch.url);
+    let analysis = &context.analysis;
+    let url = Url::parse(&watch.config.url);
     let host = url
         .as_ref()
         .ok()
@@ -87,9 +119,10 @@ pub async fn run_with(
         .unwrap_or_default()
         .to_owned();
     let previous = snapshots::latest_good(pool, watch.id).await?;
-    // Validators are only sent once a check has finished since the last
-    // edit, so a filter change is never answered with "not modified".
-    let checked_since_edit = watch.last_checked_at.is_some_and(|t| t >= watch.updated_at);
+    // Validators are only sent when the last finished comparison used the
+    // current configuration, so an edit (even one made while a check was
+    // running) is never answered with "not modified".
+    let checked_since_edit = watch.compared_version == Some(watch.updated_at);
     let validators = previous
         .as_ref()
         .filter(|_| checked_since_edit)
@@ -99,27 +132,29 @@ pub async fn run_with(
         })
         .unwrap_or_default();
 
-    let mut fetched = match &url {
-        Err(e) => failed(FetchError::invalid_url(*e)),
-        Ok(url) if !robots_allow(pool, fetcher, politeness, watch, url).await? => {
+    let request = request(context, watch);
+    let mut fetched = match (&url, request) {
+        (Err(e), _) => failed(FetchError::invalid_url(*e)),
+        (_, Err(message)) => failed(FetchError::not_sent(message)),
+        (Ok(url), _) if !robots_allow(pool, fetcher, politeness, watch, url).await? => {
             failed(FetchError::new(FetchErrorKind::DisallowedByRobots))
         }
-        Ok(url) => {
+        (Ok(url), Ok(request)) => {
             let origin = url.origin().ascii_serialization();
             let (origin, gap) = (origin.as_str(), politeness.min_gap);
             fetcher
-                .fetch_with(url, &validators, move || pace(pool, origin, gap))
+                .fetch_request(url, &request, &validators, move || pace(pool, origin, gap))
                 .await
         }
     };
-    let filters = Filters {
-        include: &watch.include_selectors,
-        exclude: &watch.exclude_selectors,
-        ignore: &watch.ignore_selectors,
-    };
+    let mut include_matched_nothing = false;
     fetched.outcome = fetched
         .outcome
-        .and_then(|page| filter::apply_to_page(page, &filters, &analysis.html, watch.id))
+        .and_then(|page| {
+            let (page, empty) = compare(page, context, watch)?;
+            include_matched_nothing = empty;
+            Ok(page)
+        })
         .and_then(|page| match previous {
             None if page.not_modified() => Err(FetchError::unusable(
                 &page,
@@ -134,11 +169,21 @@ pub async fn run_with(
     let at = Recorded {
         checked_at,
         duration_ms,
+        next: next_check(context, watch),
     };
 
     let (outcome, status) = match &fetched.outcome {
         Ok(page) => {
-            let outcome = record_page(pool, analysis, watch, previous, page, at).await?;
+            let outcome = record_page(
+                pool,
+                analysis,
+                watch,
+                previous,
+                page,
+                at,
+                include_matched_nothing,
+            )
+            .await?;
             (outcome, Some(page.status))
         }
         Err(err) => {
@@ -158,6 +203,104 @@ pub async fn run_with(
         "check finished"
     );
     Ok(outcome)
+}
+
+/// Decrypt the watch's request options. A sealed secret that cannot be
+/// opened (key missing or rotated away) fails the check rather than
+/// sending the request without its credentials.
+fn request(context: &Context, watch: &Claimed) -> Result<Request, String> {
+    let secret = match (&watch.config.request_secret, &context.keys) {
+        (None, _) => RequestSecret::default(),
+        (Some(_), None) => {
+            return Err("request headers are encrypted but LOOKOUT_SECRET_KEY is not set".into());
+        }
+        (Some(sealed), Some(keys)) => RequestSecret::open(keys, sealed, watch.id)
+            .map_err(|e| format!("request headers could not be decrypted: {e}"))?,
+    };
+    let method = &watch.config.request.method;
+    if !context.data.allowed_methods.contains(method) {
+        return Err(format!(
+            "request method {method} is not allowed on this instance (LOOKOUT_ALLOWED_METHODS)"
+        ));
+    }
+    Ok(Request::new(&watch.config.request, secret))
+}
+
+/// The next check time from the watch's schedule, or `None` for a plain
+/// interval (the database adds `interval_secs`).
+fn next_check(context: &Context, watch: &Claimed) -> Option<DateTime<Utc>> {
+    let spec = &watch.config.schedule;
+    if spec.is_default() {
+        return None;
+    }
+    match Schedule::compile(spec, &context.data.default_tz) {
+        Ok(schedule) => Some(schedule.next_after(
+            watch.claimed_at,
+            chrono::Duration::seconds(watch.config.interval_secs.into()),
+        )),
+        Err(e) => {
+            tracing::warn!(watch_id = %watch.id, error = %e, "stored schedule is invalid; using the interval");
+            None
+        }
+    }
+}
+
+/// Run the comparison pipeline (selectors, extraction, ignore options and
+/// normalisation). A page it cannot handle becomes a failed fetch, so its
+/// error is recorded instead of a change built from the unfiltered page.
+/// Also returns whether the include selectors matched nothing.
+fn compare(mut page: Page, context: &Context, watch: &Claimed) -> Result<(Page, bool), FetchError> {
+    if page.not_modified() {
+        return Ok((page, false));
+    }
+    let c = &watch.config;
+    let options = Options {
+        filters: Filters {
+            include: &c.include_selectors,
+            exclude: &c.exclude_selectors,
+            ignore: &c.ignore_selectors,
+        },
+        extract_mode: &c.extract_mode,
+        json_path: c.json_path.as_deref(),
+        ignore_text: &c.ignore_text,
+        ignore_regex: &c.ignore_regex,
+        ignore_whitespace: c.ignore_whitespace,
+        ignore_case: c.ignore_case,
+    };
+    match pipeline::run(
+        &page.text,
+        page.content_type.as_deref(),
+        &options,
+        &context.analysis.html,
+    ) {
+        Ok(out) => {
+            if out.include_matched_nothing {
+                tracing::warn!(
+                    watch_id = %watch.id,
+                    include_selectors = ?c.include_selectors,
+                    "include selectors matched nothing"
+                );
+            }
+            page.text = out.text;
+            Ok((page, out.include_matched_nothing))
+        }
+        Err(e) => {
+            let message = match e {
+                pipeline::PipelineError::Filter(e) => format!("could not apply filters: {e}"),
+                other => format!("could not extract content: {other}"),
+            };
+            Err(FetchError::unusable(&page, message))
+        }
+    }
+}
+
+/// The timing this check was scheduled with.
+fn claim(watch: &Claimed) -> watches::Claim<'_> {
+    watches::Claim {
+        version: watch.updated_at,
+        interval_secs: watch.config.interval_secs,
+        schedule: &watch.config.schedule,
+    }
 }
 
 fn failed(err: FetchError) -> FetchResult {
@@ -191,7 +334,7 @@ async fn robots_allow(
     watch: &Claimed,
     url: &Url,
 ) -> sqlx::Result<bool> {
-    if !politeness.respect_robots || watch.ignore_robots {
+    if !politeness.respect_robots || watch.config.ignore_robots {
         return Ok(true);
     }
     let origin = url.origin().ascii_serialization();
@@ -221,13 +364,23 @@ async fn robots_allow(
         path.push('?');
         path.push_str(query);
     }
-    Ok(text.is_none_or(|t| robots::allows(&t, fetcher.robots_agent(), &path)))
+    // Rules are matched against the user agent this watch actually sends.
+    let agent = watch
+        .config
+        .request
+        .user_agent
+        .as_deref()
+        .map(robots::product_token);
+    let agent = agent.as_deref().unwrap_or(fetcher.robots_agent());
+    Ok(text.is_none_or(|t| robots::allows(&t, agent, &path)))
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Recorded {
     checked_at: DateTime<Utc>,
     duration_ms: i32,
+    /// From the watch's schedule; `None` means `interval_secs`.
+    next: Option<DateTime<Utc>>,
 }
 
 async fn record_page(
@@ -237,10 +390,28 @@ async fn record_page(
     previous: Option<Baseline>,
     page: &Page,
     at: Recorded,
+    include_matched_nothing: bool,
 ) -> sqlx::Result<Outcome> {
-    let body = normalise(&page.text);
+    // The pipeline already normalised the text.
+    let body = page.text.clone();
     let hash = content_hash(&body);
     let mut tx = pool.begin().await?;
+    if !page.not_modified() {
+        let empty_checks = watches::record_include_health(
+            &mut *tx,
+            watch.id,
+            include_matched_nothing,
+            watch.updated_at,
+        )
+        .await?;
+        if empty_checks == Some(SELECTOR_WARN_THRESHOLD) {
+            tracing::warn!(
+                watch_id = %watch.id,
+                checks = empty_checks,
+                "include selectors have matched nothing for several checks; the watch shows a warning"
+            );
+        }
+    }
 
     if let Some(prev) = previous
         .as_ref()
@@ -256,12 +427,14 @@ async fn record_page(
             )
             .await?;
         }
-        watches::finish(
+        watches::finish_versioned(
             &mut *tx,
             watch.id,
             watch.claimed_at,
             at.checked_at,
             Finish::Unchanged,
+            at.next,
+            Some(claim(watch)),
         )
         .await?;
         tx.commit().await?;
@@ -318,6 +491,18 @@ async fn record_page(
                     None => found,
                 }
             };
+            // Trigger rules decide whether the change alerts; it is always
+            // recorded.
+            let triggered = watch.config.trigger_rules.evaluate(&ChangeFacts {
+                before: &previous.body,
+                after: &body,
+                added: diff.added,
+                removed: diff.removed,
+                diff: &diff.unified,
+            });
+            if let Err(reason) = &triggered {
+                tracing::info!(watch_id = %watch.id, reason, "change recorded without alerts");
+            }
             insert_change(
                 &mut tx,
                 analysis,
@@ -327,6 +512,7 @@ async fn record_page(
                 at,
                 (&diff.unified, diff.added, diff.removed),
                 &found,
+                triggered.is_ok(),
             )
             .await?;
             Outcome::Changed
@@ -337,7 +523,16 @@ async fn record_page(
     } else {
         Finish::Baseline
     };
-    watches::finish(&mut *tx, watch.id, watch.claimed_at, at.checked_at, finish).await?;
+    watches::finish_versioned(
+        &mut *tx,
+        watch.id,
+        watch.claimed_at,
+        at.checked_at,
+        finish,
+        at.next,
+        Some(claim(watch)),
+    )
+    .await?;
     tx.commit().await?;
     Ok(outcome)
 }
@@ -362,26 +557,27 @@ fn evaluate(
     let (url, before_url, watch_url) = (
         parse(response.final_url),
         parse(before.final_url.as_deref()),
-        parse(Some(&watch.url)),
+        parse(Some(&watch.config.url)),
     );
     signals::evaluate(
         before_doc,
         after_doc,
         &signals::Meta {
             url: url.as_ref(),
-            overrides: &watch.severity_overrides,
+            overrides: &watch.config.severity_overrides,
             before_url: before_url.as_ref(),
             watch_url: watch_url.as_ref(),
             before_status: before.status_code.and_then(|s| u16::try_from(s).ok()),
             status: response.status,
-            script_allowlist: &watch.script_allowlist,
+            script_allowlist: &watch.config.script_allowlist,
             compared_to,
         },
         &analysis.signals,
     )
 }
 
-/// Store a change and queue its alerts in the same transaction.
+/// Store a change and, when `alert` is set, queue its alerts in the same
+/// transaction.
 #[allow(clippy::too_many_arguments)]
 async fn insert_change(
     tx: &mut sqlx::PgConnection,
@@ -392,6 +588,7 @@ async fn insert_change(
     at: Recorded,
     (diff, added, removed): (&str, i32, i32),
     found: &[Signal],
+    alert: bool,
 ) -> sqlx::Result<()> {
     let severity = signals::overall_severity(found);
     changes::insert(
@@ -423,7 +620,9 @@ async fn insert_change(
         let rules: Vec<&str> = found.iter().map(|s| s.rule_id.as_str()).collect();
         tracing::warn!(watch_id = %watch.id, ?rules, "critical change recorded");
     }
-    crate::db::deliveries::enqueue_for_snapshot(&mut *tx, to).await?;
+    if alert {
+        crate::db::deliveries::enqueue_for_snapshot(&mut *tx, to).await?;
+    }
     Ok(())
 }
 
@@ -477,6 +676,19 @@ async fn record_error(
             )
         };
         if !found.is_empty() {
+            // Trigger rules apply here too: the page text is gone, so only
+            // `disappears` (everything did) and `min_change_percent` (100%)
+            // can match.
+            let triggered = watch.config.trigger_rules.evaluate(&ChangeFacts {
+                before: &previous.body,
+                after: "",
+                added: 0,
+                removed: previous.body.lines().count() as i32,
+                diff: "",
+            });
+            if let Err(reason) = &triggered {
+                tracing::info!(watch_id = %watch.id, reason, "status change recorded without alerts");
+            }
             insert_change(
                 &mut tx,
                 analysis,
@@ -486,16 +698,19 @@ async fn record_error(
                 at,
                 ("", 0, 0),
                 &found,
+                triggered.is_ok(),
             )
             .await?;
         }
     }
-    watches::finish(
+    watches::finish_versioned(
         &mut *tx,
         watch.id,
         watch.claimed_at,
         at.checked_at,
         Finish::Failed(&message),
+        at.next,
+        Some(claim(watch)),
     )
     .await?;
     tx.commit().await?;
