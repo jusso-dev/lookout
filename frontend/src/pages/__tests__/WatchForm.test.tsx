@@ -235,7 +235,7 @@ describe("Edit watch form", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Renamed" })).toBeInTheDocument();
     expect(db.watches[0]).toMatchObject({ name: "Renamed", interval_secs: 120 });
     const saved = db.watches.at(0);
-    expect(saved?.request?.header_names).toEqual(["authorization", "x-test"]);
+    expect(saved?.request.header_names).toEqual(["authorization", "x-test"]);
   });
 
   it("creates a new tag inline in TagPicker and configures JSON filters, custom TZ, and POST body", async () => {

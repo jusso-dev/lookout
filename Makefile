@@ -12,7 +12,7 @@ SMOKE_URL ?= http://localhost:$(WEB_PORT)
 .PHONY: help env up down logs ps build pull smoke clean dev \
         test test-backend test-frontend test-env test-env-down e2e \
         lint lint-backend lint-frontend lint-ci lint-shell lint-docker audit \
-        config-reference openapi changelog check-hardening
+        config-reference openapi ts-client changelog check-hardening
 
 TEST_COMPOSE ?= $(COMPOSE) -f docker-compose.yml -f docker-compose.test.yml
 DEV_COMPOSE ?= $(COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml --profile dev
@@ -115,6 +115,9 @@ config-reference: ## Regenerate docs/configuration.md from backend/src/config_re
 
 openapi: ## Regenerate docs/openapi.json from backend/src/api/openapi.rs
 	cd backend && LOOKOUT_UPDATE_OPENAPI=1 cargo test --locked --test openapi
+
+ts-client: ## Regenerate frontend/src/api/generated.ts from docs/openapi.json
+	cd frontend && pnpm api:generate
 
 changelog: ## Prepare a release: make changelog VERSION=0.2.0 (see docs/releasing.md)
 	@test -n "$(VERSION)" || { echo "usage: make changelog VERSION=x.y.z"; exit 1; }

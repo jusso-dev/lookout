@@ -4,10 +4,16 @@ import { Button } from "../../components/Button";
 import { SeverityBadge } from "../../components/SeverityBadge";
 import { SEVERITY_RANK } from "../../lib/severity";
 
+function detailRecord(details: Signal["details"]): Record<string, unknown> | null {
+  if (typeof details !== "object" || details === null || Array.isArray(details)) return null;
+  return details as Record<string, unknown>;
+}
+
 function detailText(details: Signal["details"]): string | null {
-  if (!details || Object.keys(details).length === 0) return null;
+  const rec = detailRecord(details);
+  if (!rec || Object.keys(rec).length === 0) return null;
   try {
-    return JSON.stringify(details, null, 2);
+    return JSON.stringify(rec, null, 2);
   } catch {
     return null;
   }
@@ -16,7 +22,7 @@ function detailText(details: Signal["details"]): string | null {
 /** Extract valid script hosts from `new_script_src` signal details. */
 function scriptHostsFromSignal(signal: Signal): string[] {
   if (signal.rule_id !== "new_script_src") return [];
-  const raw = signal.details?.hosts;
+  const raw = detailRecord(signal.details)?.hosts;
   if (!Array.isArray(raw)) return [];
   return raw
     .filter((h): h is string => typeof h === "string" && h.trim().length > 0 && !h.endsWith(":"))
@@ -67,14 +73,12 @@ export function SignalList({
             <div className="row">
               <SeverityBadge severity={s.severity} />
               <code className="signal-rule">{s.rule_id}</code>
-              {s.compared_to ? (
-                <Badge
-                  tone={s.compared_to === "baseline" ? "info" : "neutral"}
-                  srPrefix="Compared against:"
-                >
-                  {s.compared_to === "baseline" ? "vs baseline" : "vs previous"}
-                </Badge>
-              ) : null}
+              <Badge
+                tone={s.compared_to === "baseline" ? "info" : "neutral"}
+                srPrefix="Compared against:"
+              >
+                {s.compared_to === "baseline" ? "vs baseline" : "vs previous"}
+              </Badge>
             </div>
             <p>{s.message}</p>
             {hosts.length > 0 ? (

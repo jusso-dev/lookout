@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Webhook echo and scripted page server for end-to-end tests (#147).
+"""Webhook echo and scripted page/fixture server for end-to-end tests (#147, #148).
 
 Standard library only, so it runs in a stock python image:
 
@@ -11,11 +11,16 @@ Routes:
     DELETE /requests         forget recorded requests
     PUT    /page/<name>      store the request body as a page
     GET    /page/<name>      serve a stored page as text/html (404 if unknown)
+    PUT    /fixture/<name>   store body + Content-Type (default text/html; charset=utf-8)
+    GET    /fixture/<name>   serve a stored fixture (404 if unknown)
+    DELETE /fixture/<name>   delete a stored fixture
+    DELETE /fixtures         clear all stored fixtures
     any other request        recorded, answered 200 {"ok": true}
 
 A recorded request is {"method", "path", "headers", "body"}; body is the raw
 body decoded as UTF-8 (invalid bytes replaced). Test use only: no auth, kept
-in memory, capped at MAX_REQUESTS requests of MAX_BODY bytes each.
+in memory, capped at MAX_REQUESTS requests / MAX_FIXTURES fixtures of MAX_BODY
+bytes each.
 """
 
 import argparse
@@ -24,11 +29,14 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_REQUESTS = 1000
+MAX_FIXTURES = 64
 MAX_BODY = 1024 * 1024
+DEFAULT_FIXTURE_CONTENT_TYPE = "text/html; charset=utf-8"
 
 _lock = threading.Lock()
 _requests = []
 _pages = {}
+_fixtures = {}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -81,6 +89,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, "text/plain", b"no such page\n")
             else:
                 self._send(200, "text/html; charset=utf-8", page)
+        elif self.path.startswith("/fixture/"):
+            name = self.path[len("/fixture/"):]
+            with _lock:
+                fixture = _fixtures.get(name)
+            if fixture is None:
+                self._send(404, "text/plain", b"no such fixture\n")
+            else:
+                body, content_type = fixture
+                self._send(200, content_type, body)
         else:
             self._record()
 
@@ -90,6 +107,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/requests":
             with _lock:
                 _requests.clear()
+            self._json(200, {"ok": True})
+        elif self.path == "/fixtures":
+            with _lock:
+                _fixtures.clear()
+            self._json(200, {"ok": True})
+        elif self.path.startswith("/fixture/"):
+            name = self.path[len("/fixture/"):]
+            with _lock:
+                _fixtures.pop(name, None)
             self._json(200, {"ok": True})
         else:
             self._record()
@@ -101,6 +127,20 @@ class Handler(BaseHTTPRequestHandler):
                 return
             with _lock:
                 _pages[self.path[len("/page/"):]] = body
+            self._json(200, {"ok": True})
+        elif self.path.startswith("/fixture/"):
+            name = self.path[len("/fixture/"):]
+            if not name:
+                self._send(400, "text/plain", b"fixture name required\n")
+                return
+            body = self._body()
+            if body is None:
+                return
+            content_type = self.headers.get("Content-Type") or DEFAULT_FIXTURE_CONTENT_TYPE
+            with _lock:
+                if name not in _fixtures and len(_fixtures) >= MAX_FIXTURES:
+                    _fixtures.pop(next(iter(_fixtures)))
+                _fixtures[name] = (body, content_type)
             self._json(200, {"ok": True})
         else:
             self._record()

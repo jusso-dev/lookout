@@ -11,6 +11,8 @@
     "dev": "vite",
     "build": "tsc --noEmit -p tsconfig.json && vite build",
     "preview": "vite preview",
+    "api:generate": "openapi-typescript ../docs/openapi.json -o src/api/generated.ts && prettier --write src/api/generated.ts",
+    "api:check": "node scripts/check-api-client.mjs",
     "lint": "eslint . --max-warnings 0 && prettier --check .",
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit -p tsconfig.json",
@@ -18,7 +20,8 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "build:e2e": "vite build --mode e2e",
-    "test:e2e": "pnpm build:e2e && playwright test"
+    "test:e2e": "pnpm build:e2e && playwright test",
+    "test:e2e:compose": "playwright test --config playwright.compose.config.ts"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
@@ -52,6 +55,7 @@
     "globals": "^17.15.0",
     "jsdom": "^27.4.0",
     "msw": "^2.15.0",
+    "openapi-typescript": "^7.13.0",
     "prettier": "^3.10.2",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.75.0",

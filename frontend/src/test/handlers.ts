@@ -1,37 +1,53 @@
 import { http, HttpResponse, type JsonBodyType } from "msw";
-import type {
-  ApiToken,
-  BulkImportInput,
-  Channel,
-  ChannelInput,
-  ChangeDetail,
-  ChangeSummary,
-  ConflictPolicy,
-  FilterPreviewInput,
-  ImportReport,
-  ImportReportItem,
-  Member,
-  PruneReport,
-  RetentionOverrides,
-  RetentionPolicy,
-  RetentionSettings,
-  Role,
-  SchedulePreviewInput,
-  ScheduleSpec,
-  Tag,
-  Watch,
-  WatchInput,
-  WatchRequestInput,
-  WatchRequestView,
-  WatchRetention,
-  WatchStorageUsage,
+import {
+  channelConfig,
+  type ApiToken,
+  type BulkImportInput,
+  type Channel,
+  type ChannelCreateInput,
+  type ChannelUpdateInput,
+  type ChangeDetail,
+  type ChangeSummary,
+  type ConflictPolicy,
+  type FilterPreviewInput,
+  type ImportReport,
+  type ImportReportItem,
+  type Member,
+  type ProblemDetails,
+  type PruneReport,
+  type RetentionOverrides,
+  type RetentionPolicy,
+  type RetentionSettings,
+  type Role,
+  type SchedulePreviewInput,
+  type ScheduleSpec,
+  type Tag,
+  type Watch,
+  type WatchInput,
+  type WatchRequestInput,
+  type WatchRequestView,
+  type WatchRetention,
+  type WatchStorageUsage,
 } from "../api/types";
 import { passwordMatches, setPassword } from "./credentials";
 import { CSRF, db, ownerSession } from "./db";
-import { TAG_PALETTE } from "./fixtures";
+import { makeWatch, TAG_PALETTE } from "./fixtures";
 
 /** Matches any origin so tests do not depend on jsdom's URL. */
 export const API = "*/api/v1";
+
+const PROBLEM_TITLES: Record<number, string> = {
+  400: "Bad request",
+  401: "Unauthenticated",
+  403: "Forbidden",
+  404: "Not found",
+  409: "Conflict",
+  413: "Payload too large",
+  422: "Unprocessable entity",
+  429: "Too many requests",
+  502: "Bad gateway",
+  503: "Service unavailable",
+};
 
 function apiError(
   status: number,
@@ -39,10 +55,23 @@ function apiError(
   message: string,
   details?: Record<string, unknown>,
 ) {
-  return HttpResponse.json(
-    { error: { code, message, ...(details ? { details } : {}) } },
-    { status, headers: { "X-Request-Id": `req-${code}` } },
-  );
+  const requestId = `req-${code}`;
+  const problem: ProblemDetails = {
+    type: `https://lookout.dev/problems/${code}`,
+    title: PROBLEM_TITLES[status] ?? `HTTP ${status}`,
+    status,
+    detail: message,
+    request_id: requestId,
+    code,
+    ...(details ? { details } : {}),
+  };
+  return HttpResponse.json(problem, {
+    status,
+    headers: {
+      "Content-Type": "application/problem+json",
+      "X-Request-Id": requestId,
+    },
+  });
 }
 
 function json(body: JsonBodyType, status = 200) {
@@ -56,9 +85,14 @@ function summary(c: ChangeDetail): ChangeSummary {
     watch_id: c.watch_id,
     created_at: c.created_at,
     severity: c.severity,
-    reviewed_at: c.reviewed_at,
-    watch_name: w?.name ?? null,
-    watch_url: w?.url ?? null,
+    reviewed_at: c.reviewed_at ?? null,
+    watch_name: w?.name ?? c.watch_name,
+    watch_url: w?.url ?? c.watch_url,
+    signal_count: c.signals.length,
+    added_lines: c.added_lines,
+    removed_lines: c.removed_lines,
+    ai_status: c.ai_status ?? null,
+    ai_verdict: c.ai_verdict ?? null,
   };
 }
 
@@ -77,8 +111,9 @@ function enrichWatch(w: Watch): Watch {
         .map((id) => db.tags.find((t) => t.id === id))
         .filter((t): t is Tag => Boolean(t))
         .map(({ id, name, colour }) => ({ id, name, colour }))
-    : (w.tags ?? []);
-  return { ...w, tags };
+    : w.tags;
+  const unreviewed_count = db.changes.filter((c) => c.watch_id === w.id && !c.reviewed_at).length;
+  return { ...w, tags, unreviewed_count };
 }
 
 function mergeRequestView(
@@ -109,7 +144,9 @@ function mergeRequestView(
   const headerNames =
     input.headers === undefined
       ? existingHeaders
-      : Object.keys(input.headers).map((k) => k.toLowerCase());
+      : input.headers === null
+        ? []
+        : Object.keys(input.headers).map((k) => k.toLowerCase());
   const bodySet = input.body === undefined ? (current?.body_set ?? false) : input.body !== null;
   return {
     method: input.method ?? "GET",
@@ -177,7 +214,7 @@ function watchStorageFor(w: Watch): WatchStorageUsage {
   const changeBytes = chgs.reduce((acc, c) => acc + c.diff.length * 8, 0);
   return {
     watch_id: w.id,
-    name: w.name ?? w.url,
+    name: w.name || w.url,
     url: w.url,
     snapshots: snaps.length,
     snapshot_bytes: snapshotBytes,
@@ -201,7 +238,7 @@ function refreshTagCounts() {
   for (const tag of db.tags) {
     let count = 0;
     for (const w of db.watches) {
-      const ids = db.watchTags[w.id] ?? (w.tags ?? []).map((t) => t.id);
+      const ids = db.watchTags[w.id] ?? w.tags.map((t) => t.id);
       if (ids.includes(tag.id)) count++;
     }
     tag.watch_count = count;
@@ -399,7 +436,7 @@ export const handlers = [
     const offset = Number(url.searchParams.get("offset") ?? 0);
     const tagId = url.searchParams.get("tag");
     const all = db.watches.map(enrichWatch);
-    const filtered = tagId ? all.filter((w) => (w.tags ?? []).some((t) => t.id === tagId)) : all;
+    const filtered = tagId ? all.filter((w) => w.tags.some((t) => t.id === tagId)) : all;
     return json({ items: filtered.slice(offset, offset + limit), total: filtered.length });
   }),
 
@@ -411,13 +448,13 @@ export const handlers = [
     const id = crypto.randomUUID();
     const watch: Watch = {
       id,
-      name: body.name ?? null,
+      name: body.name ?? "",
       url: body.url,
       interval_secs: body.interval_secs,
-      enabled: body.enabled,
-      include_selectors: body.include_selectors,
-      exclude_selectors: body.exclude_selectors,
-      ignore_selectors: body.ignore_selectors,
+      enabled: body.enabled ?? true,
+      include_selectors: body.include_selectors ?? [],
+      exclude_selectors: body.exclude_selectors ?? [],
+      ignore_selectors: body.ignore_selectors ?? [],
       baseline_snapshot_id: null,
       severity_overrides: body.severity_overrides ?? {},
       script_allowlist: body.script_allowlist ?? [],
@@ -437,6 +474,7 @@ export const handlers = [
       retention_snapshots: body.retention_snapshots ?? null,
       include_empty_checks: 0,
       selector_warning: false,
+      unreviewed_count: 0,
       tags: [],
       last_checked_at: null,
       next_check_at: now,
@@ -462,12 +500,40 @@ export const handlers = [
     const patch = (await request.json()) as Partial<WatchInput>;
     const fields = validate({ url: current.url, ...patch });
     if (fields) return apiError(400, "validation_failed", "Invalid watch", { fields });
-    const { request: reqPatch, schedule: schedPatch, ...rest } = patch;
     const updated: Watch = {
       ...current,
-      ...rest,
-      ...(reqPatch !== undefined ? { request: mergeRequestView(current.request, reqPatch) } : {}),
-      ...(schedPatch !== undefined ? { schedule: schedPatch ?? {} } : {}),
+      name: patch.name !== undefined ? (patch.name ?? "") : current.name,
+      url: patch.url ?? current.url,
+      interval_secs: patch.interval_secs ?? current.interval_secs,
+      enabled: patch.enabled ?? current.enabled,
+      include_selectors: patch.include_selectors ?? current.include_selectors,
+      exclude_selectors: patch.exclude_selectors ?? current.exclude_selectors,
+      ignore_selectors: patch.ignore_selectors ?? current.ignore_selectors,
+      severity_overrides: patch.severity_overrides ?? current.severity_overrides,
+      script_allowlist: patch.script_allowlist ?? current.script_allowlist,
+      ignore_robots: patch.ignore_robots ?? current.ignore_robots,
+      alert_min_severity:
+        patch.alert_min_severity !== undefined
+          ? patch.alert_min_severity
+          : current.alert_min_severity,
+      ai_enabled: patch.ai_enabled ?? current.ai_enabled,
+      extract_mode: patch.extract_mode ?? current.extract_mode,
+      json_path: patch.json_path !== undefined ? patch.json_path : current.json_path,
+      ignore_text: patch.ignore_text ?? current.ignore_text,
+      ignore_regex: patch.ignore_regex ?? current.ignore_regex,
+      ignore_whitespace: patch.ignore_whitespace ?? current.ignore_whitespace,
+      ignore_case: patch.ignore_case ?? current.ignore_case,
+      trigger_rules: patch.trigger_rules ?? current.trigger_rules,
+      retention_days:
+        patch.retention_days !== undefined ? patch.retention_days : current.retention_days,
+      retention_snapshots:
+        patch.retention_snapshots !== undefined
+          ? patch.retention_snapshots
+          : current.retention_snapshots,
+      ...(patch.request !== undefined
+        ? { request: mergeRequestView(current.request, patch.request) }
+        : {}),
+      ...(patch.schedule !== undefined ? { schedule: patch.schedule ?? {} } : {}),
       updated_at: new Date().toISOString(),
     };
     db.watches[idx] = updated;
@@ -1031,23 +1097,20 @@ export const handlers = [
       const id = crypto.randomUUID();
       if (!dryRun) {
         const now = new Date().toISOString();
-        db.watches.push({
-          id,
-          name: createdName,
-          url: watchUrl,
-          interval_secs: 3600,
-          enabled: true,
-          include_selectors: [],
-          exclude_selectors: [],
-          ignore_selectors: [],
-          last_checked_at: null,
-          next_check_at: now,
-          last_changed_at: null,
-          consecutive_failures: 0,
-          last_error: null,
-          created_at: now,
-          updated_at: now,
-        });
+        db.watches.push(
+          makeWatch({
+            id,
+            name: createdName,
+            url: watchUrl,
+            interval_secs: 3600,
+            enabled: true,
+            last_checked_at: null,
+            next_check_at: now,
+            last_changed_at: null,
+            created_at: now,
+            updated_at: now,
+          }),
+        );
       }
       return {
         kind: "watch",
@@ -1086,23 +1149,20 @@ export const handlers = [
     ];
     if (!dryRun) {
       const now = new Date().toISOString();
-      db.watches.push({
-        id: items[0]!.id!,
-        name: "Migrated shop",
-        url: "https://migrated.example/",
-        interval_secs: 3600,
-        enabled: true,
-        include_selectors: [],
-        exclude_selectors: [],
-        ignore_selectors: [],
-        last_checked_at: null,
-        next_check_at: now,
-        last_changed_at: null,
-        consecutive_failures: 0,
-        last_error: null,
-        created_at: now,
-        updated_at: now,
-      });
+      db.watches.push(
+        makeWatch({
+          id: items[0]!.id!,
+          name: "Migrated shop",
+          url: "https://migrated.example/",
+          interval_secs: 3600,
+          enabled: true,
+          last_checked_at: null,
+          next_check_at: now,
+          last_changed_at: null,
+          created_at: now,
+          updated_at: now,
+        }),
+      );
     }
     const job = makeImportJob("changedetection", dryRun, conflictPolicy, items);
     return json(job, dryRun ? 200 : 201);
@@ -1148,23 +1208,20 @@ export const handlers = [
       const id = crypto.randomUUID();
       if (!dryRun) {
         const now = new Date().toISOString();
-        db.watches.push({
-          id,
-          name: candidate,
-          url: candidate,
-          interval_secs: body.interval_secs ?? 3600,
-          enabled: true,
-          include_selectors: [],
-          exclude_selectors: [],
-          ignore_selectors: [],
-          last_checked_at: null,
-          next_check_at: now,
-          last_changed_at: null,
-          consecutive_failures: 0,
-          last_error: null,
-          created_at: now,
-          updated_at: now,
-        });
+        db.watches.push(
+          makeWatch({
+            id,
+            name: candidate,
+            url: candidate,
+            interval_secs: body.interval_secs ?? 3600,
+            enabled: true,
+            last_checked_at: null,
+            next_check_at: now,
+            last_changed_at: null,
+            created_at: now,
+            updated_at: now,
+          }),
+        );
       }
       return {
         kind: "watch",
@@ -1208,16 +1265,21 @@ export const handlers = [
   http.get(`${API}/channels`, () => json({ items: db.channels, total: db.channels.length })),
 
   http.post(`${API}/channels`, async ({ request }) => {
-    const body = (await request.json()) as ChannelInput;
-    const fields = validateChannel(body, true);
+    const body = (await request.json()) as ChannelCreateInput;
+    const fields = validateChannelCreate(body);
     if (fields) return apiError(400, "validation_failed", "Invalid channel", { fields });
     if (body.secret) db.secrets.push(body.secret);
     const now = new Date().toISOString();
+    const isEmail = body.kind === "email";
+    const recipients = body.to ?? [];
+    const defaultName = isEmail
+      ? `Email to ${recipients[0] ?? ""}`
+      : `Webhook to ${new URL(body.url ?? "").host}`;
     const channel: Channel = {
       id: crypto.randomUUID(),
-      kind: body.kind ?? "webhook",
-      name: body.name ?? `Webhook to ${new URL(body.url ?? "").host}`,
-      config: { url: body.url },
+      kind: body.kind,
+      name: body.name ?? defaultName,
+      config: isEmail ? { to: recipients } : { url: body.url },
       min_severity: body.min_severity ?? "none",
       enabled: body.enabled ?? true,
       secret_set: Boolean(body.secret),
@@ -1237,17 +1299,24 @@ export const handlers = [
     const idx = db.channels.findIndex((x) => x.id === params.id);
     const current = db.channels[idx];
     if (!current) return apiError(404, "not_found", "channel not found");
-    const body = (await request.json()) as ChannelInput;
-    const fields = validateChannel(body, false);
+    const body = (await request.json()) as ChannelUpdateInput;
+    const fields = validateChannelUpdate(current.kind, body);
     if (fields) return apiError(400, "validation_failed", "Invalid channel", { fields });
     if (body.secret) db.secrets.push(body.secret);
     const updated: Channel = {
       ...current,
-      ...(body.name !== undefined ? { name: body.name } : {}),
-      ...(body.url !== undefined ? { config: { url: body.url } } : {}),
-      ...(body.min_severity !== undefined ? { min_severity: body.min_severity } : {}),
-      ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
-      ...(body.secret ? { secret_set: true } : {}),
+      name: body.name ?? current.name,
+      config:
+        current.kind === "email"
+          ? body.to !== undefined && body.to !== null
+            ? { to: body.to }
+            : current.config
+          : body.url !== undefined && body.url !== null
+            ? { url: body.url }
+            : current.config,
+      min_severity: body.min_severity ?? current.min_severity,
+      enabled: body.enabled ?? current.enabled,
+      secret_set: body.secret ? true : current.secret_set,
       updated_at: new Date().toISOString(),
     };
     db.channels[idx] = updated;
@@ -1267,7 +1336,7 @@ export const handlers = [
   http.post(`${API}/channels/:id/test`, ({ params }) => {
     const c = db.channels.find((x) => x.id === params.id);
     if (!c) return apiError(404, "not_found", "channel not found");
-    const failing = (c.config.url ?? "").includes("fail");
+    const failing = (channelConfig(c).url ?? "").includes("fail");
     return json({
       ok: !failing,
       status_code: failing ? 500 : 204,
@@ -1308,14 +1377,17 @@ export const handlers = [
     if (body.url.includes("unreachable")) {
       return apiError(502, "fetch_failed", "could not fetch the page: connection refused");
     }
+    const include = body.include_selectors ?? [];
+    const exclude = body.exclude_selectors ?? [];
+    const ignore = body.ignore_selectors ?? [];
     const count = (sel: string) => (sel.startsWith(".missing") ? 0 : 1);
     const matches = {
-      include_selectors: body.include_selectors.map(count),
-      exclude_selectors: body.exclude_selectors.map(count),
-      ignore_selectors: body.ignore_selectors.map(count),
+      include_selectors: include.map(count),
+      exclude_selectors: exclude.map(count),
+      ignore_selectors: ignore.map(count),
     };
-    const warnings = (["include_selectors", "exclude_selectors", "ignore_selectors"] as const)
-      .flatMap((k) => body[k].filter((sel) => count(sel) === 0))
+    const warnings = [...include, ...exclude, ...ignore]
+      .filter((sel) => count(sel) === 0)
       .map((sel) => `Selector "${sel}" matched nothing.`);
     return json({
       text: `Example Domain\nThis domain is for use in examples.\n<script>not run</script>\n`,
@@ -1327,13 +1399,37 @@ export const handlers = [
   }),
 ];
 
-function validateChannel(body: ChannelInput, create: boolean): Record<string, string> | null {
+function validateChannelCreate(body: ChannelCreateInput): Record<string, string> | null {
   const fields: Record<string, string> = {};
-  if (create && body.kind !== "webhook") fields.kind = "must be webhook";
-  if ((create || body.url !== undefined) && !/^https?:\/\//.test(body.url ?? "")) {
+  if (body.kind === "email") {
+    if (!body.to || body.to.length === 0) fields.to = "at least one recipient is required";
+    return Object.keys(fields).length ? fields : null;
+  }
+  if (body.kind !== "webhook") fields.kind = "must be webhook or email";
+  if (!/^https?:\/\//.test(body.url ?? "")) {
     fields.url = "url must be http or https";
   }
-  if ((create || body.secret !== undefined) && (body.secret ?? "").length < 16) {
+  if ((body.secret ?? "").length < 16) {
+    fields.secret = "must be between 16 and 512 characters";
+  }
+  return Object.keys(fields).length ? fields : null;
+}
+
+function validateChannelUpdate(
+  kind: string,
+  body: ChannelUpdateInput,
+): Record<string, string> | null {
+  const fields: Record<string, string> = {};
+  if (kind === "email") {
+    if (body.to !== undefined && (!body.to || body.to.length === 0)) {
+      fields.to = "at least one recipient is required";
+    }
+    return Object.keys(fields).length ? fields : null;
+  }
+  if (body.url !== undefined && !/^https?:\/\//.test(body.url ?? "")) {
+    fields.url = "url must be http or https";
+  }
+  if (body.secret !== undefined && (body.secret ?? "").length < 16) {
     fields.secret = "must be between 16 and 512 characters";
   }
   return Object.keys(fields).length ? fields : null;

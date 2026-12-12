@@ -15,14 +15,20 @@ import {
   type ChannelErrors,
   type ChannelField,
   type ChannelFormValues,
+  type EditableChannelKind,
 } from "./validation";
+
+const KIND_OPTIONS: { value: EditableChannelKind; label: string }[] = [
+  { value: "webhook", label: "Webhook" },
+  { value: "email", label: "Email" },
+];
 
 const SEVERITY_OPTIONS = SEVERITIES.map((s) => ({
   value: s,
   label: s === "none" ? "Every change" : `${s[0]?.toUpperCase() ?? ""}${s.slice(1)} and above`,
 }));
 
-const ORDER: ChannelField[] = ["url", "name", "secret", "min_severity"];
+const ORDER: ChannelField[] = ["kind", "url", "to", "name", "secret", "min_severity"];
 
 export interface ChannelFormProps {
   channel?: Channel;
@@ -31,9 +37,9 @@ export interface ChannelFormProps {
 }
 
 /**
- * Add or edit a webhook channel. The signing secret is write-only: the API
- * only says whether one is set, so editing shows "set" with a replace
- * action and never a value.
+ * Add or edit an alert channel (webhook or email). Webhook signing secrets are
+ * write-only: the API only says whether one is set, so editing shows "set" with
+ * a replace action and never a value.
  */
 export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
   const ids = useId();
@@ -49,11 +55,12 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
     setValues((prev) => ({ ...prev, [k]: v }));
   };
 
+  const primaryField: ChannelField = values.kind === "email" ? "to" : "url";
   const summary: ErrorSummaryItem[] = ORDER.flatMap((f) => {
     const m = errors[f];
     return m ? [{ fieldId: fieldId(f), message: m }] : [];
   });
-  if (formError) summary.push({ fieldId: fieldId("url"), message: formError });
+  if (formError) summary.push({ fieldId: fieldId(primaryField), message: formError });
 
   return (
     <form
@@ -93,25 +100,60 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
       }}
     >
       <ErrorSummary errors={summary} focusKey={submits} />
-      <Input
-        id={fieldId("url")}
-        label="Webhook URL"
-        required
-        type="url"
-        inputMode="url"
-        spellCheck={false}
-        autoComplete="off"
-        hint="Lookout POSTs a signed JSON ChangeEvent here. Slack incoming webhooks work too."
-        error={errors.url}
-        value={values.url}
-        onChange={(e) => {
-          set("url", e.target.value);
-        }}
-      />
+      {!channel ? (
+        <Select
+          id={fieldId("kind")}
+          label="Channel type"
+          value={values.kind}
+          options={KIND_OPTIONS}
+          error={errors.kind}
+          onChange={(e) => {
+            set("kind", e.target.value as EditableChannelKind);
+            setErrors({});
+            setFormError(null);
+          }}
+        />
+      ) : null}
+      {values.kind === "email" ? (
+        <Input
+          id={fieldId("to")}
+          label="Recipients"
+          required
+          type="text"
+          spellCheck={false}
+          autoComplete="off"
+          hint="Comma-separated email addresses. Requires LOOKOUT_SMTP_URL on the server."
+          error={errors.to}
+          value={values.to}
+          onChange={(e) => {
+            set("to", e.target.value);
+          }}
+        />
+      ) : (
+        <Input
+          id={fieldId("url")}
+          label="Webhook URL"
+          required
+          type="url"
+          inputMode="url"
+          spellCheck={false}
+          autoComplete="off"
+          hint="Lookout POSTs a signed JSON ChangeEvent here. Slack incoming webhooks work too."
+          error={errors.url}
+          value={values.url}
+          onChange={(e) => {
+            set("url", e.target.value);
+          }}
+        />
+      )}
       <Input
         id={fieldId("name")}
         label="Name"
-        hint="Optional. Defaults to the webhook host."
+        hint={
+          values.kind === "email"
+            ? "Optional. Defaults to the first recipient."
+            : "Optional. Defaults to the webhook host."
+        }
         autoComplete="off"
         error={errors.name}
         value={values.name}
@@ -119,71 +161,73 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
           set("name", e.target.value);
         }}
       />
-      {replacing ? (
-        <div className="stack-sm">
-          <Input
-            id={fieldId("secret")}
-            label={channel ? "New signing secret" : "Signing secret"}
-            required
-            type="password"
-            autoComplete="new-password"
-            spellCheck={false}
-            hint="16 to 512 characters, no spaces. Used for the X-Lookout-Signature HMAC. It cannot be shown again after saving."
-            error={errors.secret}
-            value={values.secret}
-            onChange={(e) => {
-              set("secret", e.target.value);
-            }}
-          />
-          <div className="row">
-            <Button
-              size="sm"
-              onClick={() => {
-                set("secret", generateSecret());
+      {values.kind === "webhook" ? (
+        replacing ? (
+          <div className="stack-sm">
+            <Input
+              id={fieldId("secret")}
+              label={channel ? "New signing secret" : "Signing secret"}
+              required
+              type="password"
+              autoComplete="new-password"
+              spellCheck={false}
+              hint="16 to 512 characters, no spaces. Used for the X-Lookout-Signature HMAC. It cannot be shown again after saving."
+              error={errors.secret}
+              value={values.secret}
+              onChange={(e) => {
+                set("secret", e.target.value);
               }}
-            >
-              Generate a secret
-            </Button>
-            {channel ? (
+            />
+            <div className="row">
               <Button
                 size="sm"
-                variant="ghost"
                 onClick={() => {
-                  setReplacing(false);
-                  set("secret", "");
-                  setErrors((e) => ({ ...e, secret: undefined }));
+                  set("secret", generateSecret());
                 }}
               >
-                Keep the current secret
+                Generate a secret
               </Button>
+              {channel ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setReplacing(false);
+                    set("secret", "");
+                    setErrors((e) => ({ ...e, secret: undefined }));
+                  }}
+                >
+                  Keep the current secret
+                </Button>
+              ) : null}
+            </div>
+            {values.secret ? (
+              <p className="muted">
+                Copy the secret into your receiver before saving. Lookout never shows it again.
+              </p>
             ) : null}
           </div>
-          {values.secret ? (
-            <p className="muted">
-              Copy the secret into your receiver before saving. Lookout never shows it again.
-            </p>
-          ) : null}
-        </div>
-      ) : (
-        <div className="field">
-          <span className="field-label" id={fieldId("secret")}>
-            Signing secret
-          </span>
-          <div className="row">
-            <span className={`badge ${channel?.secret_set ? "badge-success" : "badge-warning"}`}>
-              {channel?.secret_set ? "set" : "not set"}
+        ) : (
+          <div className="field">
+            <span className="field-label" id={fieldId("secret")}>
+              Signing secret
             </span>
-            <Button
-              size="sm"
-              onClick={() => {
-                setReplacing(true);
-              }}
-            >
-              Replace secret
-            </Button>
+            <div className="row">
+              <span className={`badge ${channel?.secret_set ? "badge-success" : "badge-warning"}`}>
+                {channel?.secret_set ? "set" : "not set"}
+              </span>
+              <Button
+                size="sm"
+                onClick={() => {
+                  setReplacing(true);
+                }}
+              >
+                Replace secret
+              </Button>
+            </div>
           </div>
-        </div>
-      )}
+        )
+      ) : null}
       <Select
         id={fieldId("min_severity")}
         label="Minimum severity"

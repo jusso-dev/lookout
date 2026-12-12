@@ -195,8 +195,8 @@ export function WatchForm({
   const [tab, setTab] = useState<WatchTabId>(initialTab);
   const [customTzMode, setCustomTzMode] = useState<boolean>(
     () =>
-      Boolean(watch?.schedule?.timezone) &&
-      !COMMON_TIMEZONES.includes(watch?.schedule?.timezone as (typeof COMMON_TIMEZONES)[number]),
+      Boolean(watch?.schedule.timezone) &&
+      !COMMON_TIMEZONES.includes(watch?.schedule.timezone as (typeof COMMON_TIMEZONES)[number]),
   );
   const [errors, setErrors] = useState<WatchErrors>({});
   const [formError, setFormError] = useState<{ message: string; requestId: string | null } | null>(

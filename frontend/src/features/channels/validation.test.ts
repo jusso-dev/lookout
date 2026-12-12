@@ -40,6 +40,34 @@ describe("channel validation", () => {
     });
   });
 
+  it("validates and serialises email channels", () => {
+    const empty = { ...channelValues(), kind: "email" as const };
+    expect(validateChannel(empty, true).to).toMatch(/recipient/i);
+    expect(validateChannel({ ...empty, to: "not-an-email" }, true).to).toMatch(/valid email/i);
+    const valid = {
+      ...empty,
+      to: "ops@example.test, sec@example.test",
+      min_severity: "high" as const,
+    };
+    expect(validateChannel(valid, true)).toEqual({});
+    expect(toChannelInput(valid)).toEqual({
+      kind: "email",
+      to: ["ops@example.test", "sec@example.test"],
+      min_severity: "high",
+      enabled: true,
+    });
+    const existing = makeChannel({
+      kind: "email",
+      name: "Ops mail",
+      config: { to: ["ops@example.test"] },
+      secret_set: false,
+    });
+    const edited = { ...channelValues(existing), to: "ops@example.test, oncall@example.test" };
+    expect(toChannelInput(edited, existing)).toEqual({
+      to: ["ops@example.test", "oncall@example.test"],
+    });
+  });
+
   it("generates 64 hex characters", () => {
     const s = generateSecret();
     expect(s).toMatch(/^[0-9a-f]{64}$/);

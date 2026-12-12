@@ -82,7 +82,7 @@ const STEP_LABELS: { step: WizardStep; label: string }[] = [
   { step: 5, label: "5. Results" },
 ];
 
-function statusTone(status: ImportItemStatus): BadgeTone {
+function statusTone(status: string): BadgeTone {
   if (status === "mapped") return "success";
   if (status === "mapped_with_changes") return "warning";
   return "neutral";

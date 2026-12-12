@@ -4,8 +4,6 @@ import { keys } from "../../api/keys";
 import type { ChangeDetail, ChangeSummary, CursorPage } from "../../api/types";
 
 export const QUEUE_PAGE_SIZE = 50;
-/** Unreviewed changes scanned to compute per-watch counts on the watches list. */
-export const UNREVIEWED_SCAN = 200;
 
 export function useChangeQueue(reviewed: boolean | undefined) {
   const api = useApi();
@@ -15,29 +13,6 @@ export function useChangeQueue(reviewed: boolean | undefined) {
       api.listChanges({ cursor: pageParam, limit: QUEUE_PAGE_SIZE, reviewed }, signal),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next_cursor,
-  });
-}
-
-export interface UnreviewedCounts {
-  byWatch: Map<string, number>;
-  /** True when there were more unreviewed changes than were scanned. */
-  capped: boolean;
-}
-
-/**
- * Per-watch unreviewed counts, derived from the cross-watch queue because
- * the watch resource does not carry a count yet.
- */
-export function useUnreviewedCounts() {
-  const api = useApi();
-  return useQuery({
-    queryKey: [...keys.changeQueue(false), "counts"],
-    queryFn: ({ signal }) => api.listChanges({ limit: UNREVIEWED_SCAN, reviewed: false }, signal),
-    select: (page): UnreviewedCounts => {
-      const byWatch = new Map<string, number>();
-      for (const c of page.items) byWatch.set(c.watch_id, (byWatch.get(c.watch_id) ?? 0) + 1);
-      return { byWatch, capped: page.next_cursor !== null };
-    },
   });
 }
 
@@ -51,7 +26,11 @@ export function useChange(id: string) {
 
 type Pages = { pages: CursorPage<ChangeSummary>[]; pageParams: unknown[] };
 
-function patchReviewed<T extends ChangeSummary>(item: T, ids: Set<string>, at: string | null): T {
+function patchReviewed<T extends { id: string; reviewed_at?: string | null }>(
+  item: T,
+  ids: Set<string>,
+  at: string | null,
+): T {
   return ids.has(item.id) ? { ...item, reviewed_at: at } : item;
 }
 

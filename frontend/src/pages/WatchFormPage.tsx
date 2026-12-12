@@ -80,7 +80,7 @@ export function EditWatchPage() {
     );
   }
 
-  const initialTagIds = (watch.data.tags ?? []).map((t) => t.id);
+  const initialTagIds = watch.data.tags.map((t) => t.id);
 
   return (
     <>

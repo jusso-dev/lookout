@@ -13,7 +13,6 @@ import { Table, type Column } from "../components/Table";
 import { Time } from "../components/Time";
 import { WatchStatusBadge } from "../components/WatchStatusBadge";
 import { SessionContext } from "../features/auth/session-context";
-import { useUnreviewedCounts, type UnreviewedCounts } from "../features/changes/hooks";
 import { useTags } from "../features/tags/hooks";
 import { TagBadge } from "../features/tags/TagBadge";
 import { TagManagerDialog } from "../features/tags/TagManagerDialog";
@@ -24,15 +23,12 @@ import { watchLabel } from "../lib/watchStatus";
 
 const ALL_TAGS = "all";
 
-function unreviewedCell(w: Watch, counts: UnreviewedCounts | undefined) {
-  const n = w.unreviewed_count ?? counts?.byWatch.get(w.id);
-  if (n === undefined) return <span className="muted">-</span>;
+function unreviewedCell(w: Watch) {
+  const n = w.unreviewed_count;
   if (n === 0) return <span className="muted">0</span>;
-  const capped = w.unreviewed_count === undefined && counts?.capped;
   return (
     <Badge tone="warning">
       {n}
-      {capped ? "+" : ""}
       <span className="visually-hidden"> unreviewed</span>
     </Badge>
   );
@@ -47,7 +43,6 @@ export function WatchesPage() {
   const [manageTagsOpen, setManageTagsOpen] = useState(false);
 
   const list = useWatchList(offset, activeTag);
-  const counts = useUnreviewedCounts();
   const tagsQuery = useTags();
   const tags = tagsQuery.data?.items ?? [];
   const canEdit = session?.role !== "viewer";
@@ -71,7 +66,7 @@ export function WatchesPage() {
             ) : null}
           </div>
           {w.name ? <span className="truncate-url muted">{w.url}</span> : null}
-          {w.tags && w.tags.length > 0 ? (
+          {w.tags.length > 0 ? (
             <div className="tag-list" aria-label="Tags">
               {w.tags.map((t) => (
                 <TagBadge key={t.id} tag={t} />
@@ -92,7 +87,7 @@ export function WatchesPage() {
       label: "Interval",
       header: "Interval",
       cell: (w) =>
-        w.schedule?.kind === "cron" && w.schedule.cron
+        w.schedule.kind === "cron" && w.schedule.cron
           ? w.schedule.cron
           : formatInterval(w.interval_secs),
     },
@@ -113,7 +108,7 @@ export function WatchesPage() {
       label: "Unreviewed",
       header: "Unreviewed",
       className: "num",
-      cell: (w) => unreviewedCell(w, counts.data),
+      cell: (w) => unreviewedCell(w),
     },
   ];
 

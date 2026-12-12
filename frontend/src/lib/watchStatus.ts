@@ -20,5 +20,5 @@ export const STATUS_TONE: Record<WatchStatus, BadgeTone> = {
 };
 
 export function watchLabel(w: Pick<Watch, "name" | "url">): string {
-  return w.name?.trim() ? w.name : w.url;
+  return w.name.trim() ? w.name : w.url;
 }

@@ -86,6 +86,9 @@ export function AppShell() {
           <span className="muted"> (build {__BUILD_ID__})</span>
         </span>
         {config.version ? <span>Server {config.version}</span> : null}
+        <span>
+          API v1 · <a href="/api/docs">API docs</a>
+        </span>
         {session?.auth_mode === "none" ? (
           <span className="footer-warn">Authentication is off</span>
         ) : null}

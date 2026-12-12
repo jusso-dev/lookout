@@ -13,11 +13,10 @@ export interface ChangeTableProps {
 }
 
 function lineCounts(c: ChangeSummary) {
-  if (c.added_lines === undefined && c.removed_lines === undefined) return null;
   return (
     <span className="mono">
-      <span className="diff-count-add">+{c.added_lines ?? 0}</span>{" "}
-      <span className="diff-count-del">-{c.removed_lines ?? 0}</span>
+      <span className="diff-count-add">+{c.added_lines}</span>{" "}
+      <span className="diff-count-del">-{c.removed_lines}</span>
     </span>
   );
 }
@@ -42,7 +41,9 @@ export function ChangeTable({ caption, changes, showWatch = false }: ChangeTable
             label: "Watch",
             header: "Watch",
             cell: (c: ChangeSummary) => (
-              <Link to={`/watches/${c.watch_id}`}>{c.watch_name ?? c.watch_url ?? "Watch"}</Link>
+              <Link to={`/watches/${c.watch_id}`}>
+                {c.watch_name.trim() || c.watch_url || "Watch"}
+              </Link>
             ),
           },
         ]
@@ -57,7 +58,7 @@ export function ChangeTable({ caption, changes, showWatch = false }: ChangeTable
       key: "lines",
       label: "Lines",
       header: "Lines",
-      cell: (c) => lineCounts(c) ?? <span className="muted">-</span>,
+      cell: (c) => lineCounts(c),
     },
     {
       key: "review",

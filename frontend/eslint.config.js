@@ -26,7 +26,16 @@ const unsafeHtml = [
 
 export default tseslint.config(
   {
-    ignores: ["dist", "dist-e2e", "coverage", "node_modules", "test-results", "playwright-report"],
+    ignores: [
+      "dist",
+      "dist-e2e",
+      "coverage",
+      "node_modules",
+      "test-results",
+      "test-results-compose",
+      "playwright-report",
+      "playwright-report-compose",
+    ],
   },
   {
     files: ["**/*.{ts,tsx}"],
@@ -59,14 +68,14 @@ export default tseslint.config(
     },
   },
   {
-    files: ["src/**/*.test.{ts,tsx}", "src/test/**", "e2e/**"],
+    files: ["src/**/*.test.{ts,tsx}", "src/test/**", "e2e/**", "e2e-compose/**"],
     rules: {
       "react-refresh/only-export-components": "off",
       "@typescript-eslint/no-non-null-assertion": "off",
     },
   },
   {
-    files: ["e2e/**", "playwright.config.ts"],
+    files: ["e2e/**", "e2e-compose/**", "playwright.config.ts", "playwright.compose.config.ts"],
     languageOptions: { globals: globals.node },
   },
   {

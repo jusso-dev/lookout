@@ -59,13 +59,13 @@ function SelectorList({ items }: { items: string[] }) {
 function scheduleSummary(watch: Watch): string {
   const s = watch.schedule;
   const parts: string[] = [];
-  if (s?.kind === "cron" && s.cron) {
+  if (s.kind === "cron" && s.cron) {
     parts.push(`Cron: ${s.cron}`);
   } else {
     parts.push(formatInterval(watch.interval_secs));
   }
-  if (s?.timezone) parts.push(`(${s.timezone})`);
-  if (s?.active_hours) {
+  if (s.timezone) parts.push(`(${s.timezone})`);
+  if (s.active_hours) {
     parts.push(`active ${s.active_hours.start}–${s.active_hours.end}`);
   }
   return parts.join(" ");
@@ -92,7 +92,7 @@ function FailingBanner({ watch }: { watch: Watch }) {
 
 function SelectorWarningBanner({ watch }: { watch: Watch }) {
   if (!watch.selector_warning) return null;
-  const count = watch.include_empty_checks ?? 3;
+  const count = watch.include_empty_checks;
   return (
     <div className="banner banner-warning" role="status">
       <p>
@@ -153,9 +153,9 @@ function Settings({
   onToggleAi: (enabled: boolean) => void;
   aiPending: boolean;
 }) {
-  const overrides = Object.entries(watch.severity_overrides ?? {});
-  const allowlist = watch.script_allowlist ?? [];
-  const tags = watch.tags ?? [];
+  const overrides = Object.entries(watch.severity_overrides);
+  const allowlist = watch.script_allowlist;
+  const tags = watch.tags;
   return (
     <section className="card" aria-labelledby="settings-h">
       <h2 id="settings-h" className="section-title">
@@ -202,7 +202,7 @@ function Settings({
             <Switch
               id="detail-ai-enabled"
               label="AI analysis for this watch"
-              checked={Boolean(watch.ai_enabled)}
+              checked={watch.ai_enabled}
               disabled={aiPending}
               onChange={onToggleAi}
             />
@@ -254,7 +254,7 @@ function Settings({
 }
 
 function WatchTagsSection({ watch, canEdit }: { watch: Watch; canEdit: boolean }) {
-  const currentIds = (watch.tags ?? []).map((t) => t.id);
+  const currentIds = watch.tags.map((t) => t.id);
   const [draft, setDraft] = useState<string[] | null>(null);
   const setTags = useSetWatchTags(watch.id);
   const toast = useToast();
