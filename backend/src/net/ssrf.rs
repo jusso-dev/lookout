@@ -150,6 +150,14 @@ impl SsrfPolicy {
         Err(Blocked::Private(ip))
     }
 
+    /// Whether `host` is listed by name in `LOOKOUT_SSRF_ALLOW`.
+    pub fn allows_host(&self, host: &str) -> bool {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        self.allow
+            .iter()
+            .any(|entry| matches!(entry, AllowEntry::Host(h) if *h == host))
+    }
+
     fn allows(&self, host: Option<&str>, ip: IpAddr) -> bool {
         let host = host.map(|h| h.trim_end_matches('.').to_ascii_lowercase());
         self.allow.iter().any(|entry| match entry {

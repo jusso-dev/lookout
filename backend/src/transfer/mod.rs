@@ -51,7 +51,7 @@ pub fn check_url(policy: &SsrfPolicy, url: &str) -> Result<(), String> {
     if let Some(Host::Domain(host)) = parsed.host() {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         let local = host == "localhost" || host.ends_with(".localhost");
-        if local && !policy.allow_private {
+        if local && !policy.allow_private && !policy.allows_host(&host) {
             return Err(format!("blocked: {host} is a local name"));
         }
     }
@@ -77,5 +77,11 @@ mod tests {
             assert!(check_url(&p, bad).unwrap_err().contains("blocked"), "{bad}");
         }
         assert!(check_url(&SsrfPolicy::local(), "http://localhost/").is_ok());
+        let listed = SsrfPolicy {
+            allow: vec!["localhost".parse().unwrap()],
+            allow_private: false,
+        };
+        assert!(check_url(&listed, "http://localhost:9000/").is_ok());
+        assert!(check_url(&listed, "http://api.localhost/").is_err());
     }
 }

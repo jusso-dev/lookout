@@ -38,7 +38,8 @@ responses carry these fields as well as the MVP ones:
   nothing for three checks in a row; show it on the list and detail pages.
   `include_empty_checks` is the current run.
 - `request` never contains header values or the body. Show a "set"
-  indicator per name in `header_names` and for `body_set`.
+  indicator per name in `header_names` and for `body_set`. These two are
+  response-only: do not send them back in POST or PATCH.
 - `trigger_rules` and `schedule` are `{}` when unset.
 
 `POST` and `PATCH /api/v1/watches[/{id}]` accept every field above except
@@ -61,7 +62,12 @@ PATCH changes only the fields sent; `null` clears `json_path`,
 | `retention_snapshots` | 0 to 1000000, `null` to inherit |
 
 Request headers: a `null` value keeps the stored value for that name (the
-UI never has it); leaving `headers` out keeps all of them. Storing headers
+UI never has it); leaving `headers` out keeps all of them, and leaving
+`body` out keeps the body. Omitting `request` keeps the whole object, but
+sending it replaces `method`, `user_agent` and `timeout_secs`: any of those
+left out go back to their defaults (GET, none, none). Moving a watch's URL
+to another origin requires `request` in the same PATCH (with values, not
+`null` placeholders, or `request: null`). Storing headers
 or a body needs `LOOKOUT_SECRET_KEY`; without it the field error says so.
 
 Example field errors:
@@ -205,7 +211,7 @@ All three return an import report: 200 for a dry run, 201 otherwise.
     "warnings": [],
     "items": [
       {"kind": "watch", "index": 0, "name": "https://a.example/", "url": "https://a.example/",
-       "status": "mapped", "action": "create", "reasons": [], "id": "..."},
+       "status": "mapped", "action": "create", "reasons": []},
       {"kind": "watch", "index": 1, "name": "entry 2", "status": "skipped",
        "action": "none", "reasons": ["url: must be http or https"]}
     ]
@@ -215,7 +221,8 @@ All three return an import report: 200 for a dry run, 201 otherwise.
 
 - `kind`: `watch`, `channel`, `tag`, `settings`. `status`: `mapped`,
   `mapped_with_changes`, `skipped`. `action`: `create`, `overwrite`, `none`.
-- `id` is the created or updated row, absent for dry runs and skips.
+- `id` is the created or updated row (real imports only; absent for dry
+  runs and skips).
 - `report.warnings` are file-level notes (unknown sections, history not
   imported).
 

@@ -73,14 +73,14 @@ Read by `lookout serve` (api), `lookout worker` and `lookout migrate`. In compos
 | `LOOKOUT_DEFAULT_TZ` | `UTC` | api, worker | IANA time zone for watch schedules that do not name one. |
 | `LOOKOUT_ALLOWED_METHODS` | `GET,HEAD,POST` | api, worker | Request methods watches may use, comma separated (from GET, HEAD, POST). |
 | `LOOKOUT_ALLOW_POST_REQUESTS` | `true` | api, worker | Set false to stop watches sending POST requests, whatever LOOKOUT_ALLOWED_METHODS says. |
-| `LOOKOUT_RETENTION_DAYS` | `90` | api, worker | Keep successful snapshots and reviewed changes this many days (0 keeps them forever). The settings API and each watch can override it. |
-| `LOOKOUT_RETENTION_SNAPSHOTS` | `200` | api, worker | Keep at most this many successful snapshots per watch (0 for no limit). The latest snapshot and snapshots behind unreviewed changes are always kept. |
+| `LOOKOUT_RETENTION_DAYS` | `90` | api, worker | Keep successful snapshots and reviewed changes this many days. 0 turns off the age limit only; LOOKOUT_RETENTION_SNAPSHOTS still applies, so keeping everything needs both at 0. The settings API and each watch can override it. |
+| `LOOKOUT_RETENTION_SNAPSHOTS` | `200` | api, worker | Keep at most this many successful snapshots per watch (0 for no limit). The latest snapshot, the trusted baseline and snapshots behind unreviewed changes are always kept. |
 | `LOOKOUT_RETENTION_ERRORS_DAYS` | `30` | api, worker | Keep failed checks this many days (0 keeps them forever). |
-| `LOOKOUT_RETENTION_DELIVERIES_DAYS` | `90` | api, worker | Keep sent and dead alert deliveries this many days (0 keeps them forever). |
+| `LOOKOUT_RETENTION_DELIVERIES_DAYS` | `90` | api, worker | Keep sent and dead alert deliveries this many days (0 keeps them forever). A reviewed change is not pruned while it has a delivery inside this window or still being sent. |
 | `LOOKOUT_RETENTION_AUDIT_DAYS` | `365` | api, worker | Keep audit entries this many days (0 keeps them forever). |
 | `LOOKOUT_PRUNE_INTERVAL_SECS` | `3600` | api, worker | How often the worker prunes old data, in seconds (60 to 604800). |
 | `LOOKOUT_PRUNE_BATCH` | `500` | api, worker | Rows deleted per prune statement (1 to 100000). |
-| `LOOKOUT_MAX_IMPORT_BYTES` | `52428800` | api, worker | Largest import upload, in bytes (1024 to 1073741824). Zip archives may expand to four times this. |
+| `LOOKOUT_MAX_IMPORT_BYTES` | `52428800` | api, worker | Largest import upload, in bytes (1024 to 1073741824). Zip archives may expand to four times this. The bundled web proxy accepts import bodies up to 50 MiB; post larger ones to the API directly. |
 | `LOOKOUT_EXPORT_INCLUDE_HISTORY_DEFAULT` | `false` | api, worker | Include change history in exports when the request does not say. |
 
 ## Web container

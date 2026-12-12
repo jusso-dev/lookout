@@ -42,6 +42,8 @@ pub enum ArchiveError {
     NotZip,
     #[error("the archive has more than {0} entries")]
     TooManyEntries(usize),
+    #[error("the archive has several entries with the same name")]
+    DuplicateNames,
     #[error("entry {0:?} has an unsafe path")]
     UnsafePath(String),
     #[error("entry {0:?} is nested more than {1} levels deep")]
@@ -74,6 +76,11 @@ impl SafeArchive {
         let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(|_| ArchiveError::NotZip)?;
         if zip.len() > limits.max_entries {
             return Err(ArchiveError::TooManyEntries(limits.max_entries));
+        }
+        // The reader keeps one entry per name, so repeated names would hide
+        // entries from these checks; refuse them.
+        if zip.has_duplicate_names() {
+            return Err(ArchiveError::DuplicateNames);
         }
         let mut names = Vec::with_capacity(zip.len());
         let mut declared = 0u64;
@@ -256,6 +263,20 @@ pub(crate) mod tests {
             .err()
             .unwrap();
         assert_eq!(err, ArchiveError::TooLarge(1024));
+    }
+
+    #[test]
+    fn refuses_duplicate_names() {
+        // ZipWriter refuses duplicates, so patch a second name in place.
+        let mut bytes = build(&[("url-watches.json", b"{}"), ("url-watches.jsoo", b"{}")]);
+        let (from, to) = (b"url-watches.jsoo", b"url-watches.json");
+        let mut i = 0;
+        while let Some(pos) = bytes[i..].windows(from.len()).position(|w| w == from) {
+            bytes[i + pos..i + pos + to.len()].copy_from_slice(to);
+            i += pos + to.len();
+        }
+        let err = SafeArchive::open(bytes, Limits::default()).err().unwrap();
+        assert_eq!(err, ArchiveError::DuplicateNames);
     }
 
     #[test]

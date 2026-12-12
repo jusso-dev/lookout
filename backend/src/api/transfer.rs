@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use super::AppState;
 use super::error::{ApiError, FieldErrors};
-use super::extract::{Json, Path, Query, optional_bool};
+use super::extract::{Json, Path, Query, RawBody, optional_bool};
 use super::watches::{Rules, validate_interval};
 use crate::transfer::archive::Limits;
 use crate::transfer::bulk::{self, Defaults, Format};
@@ -121,7 +121,7 @@ async fn finish(
 pub async fn import_lookout(
     State(state): State<AppState>,
     Query(params): Query<ImportParams>,
-    body: Bytes,
+    RawBody(body): RawBody,
 ) -> Result<Response, ApiError> {
     let options = params.parse()?;
     check_size(&state, &body)?;
@@ -141,7 +141,7 @@ pub async fn import_lookout(
 pub async fn import_changedetection(
     State(state): State<AppState>,
     Query(params): Query<ImportParams>,
-    body: Bytes,
+    RawBody(body): RawBody,
 ) -> Result<Response, ApiError> {
     let options = params.parse()?;
     check_size(&state, &body)?;
@@ -212,13 +212,23 @@ pub async fn bulk(
             serde_json::from_value::<Vec<String>>(v.clone())
                 .map_err(|_| "must be an array of tag names".to_owned())
                 .and_then(|t| {
-                    if t.iter()
-                        .any(|n| n.trim().is_empty() || n.chars().count() > 50)
-                    {
-                        Err("tag names must be 1 to 50 characters".into())
-                    } else {
-                        Ok(t)
+                    let mut out: Vec<String> = Vec::new();
+                    for n in t.iter().map(|n| n.trim()) {
+                        if n.is_empty() || n.chars().count() > 50 || n.chars().any(char::is_control)
+                        {
+                            return Err("tag names must be 1 to 50 printable characters".into());
+                        }
+                        if !out.iter().any(|o| o.eq_ignore_ascii_case(n)) {
+                            out.push(n.to_owned());
+                        }
+                        if out.len() > super::watches::MAX_TAGS_PER_WATCH {
+                            return Err(format!(
+                                "must have at most {} tags",
+                                super::watches::MAX_TAGS_PER_WATCH
+                            ));
+                        }
                     }
+                    Ok(out)
                 }),
         ),
     };

@@ -278,6 +278,162 @@ async fn watch_options_round_trip_and_validate() {
 }
 
 #[tokio::test]
+async fn review_fixes_for_watch_validation() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    // `name: null` on create derives the name, as omitting it does.
+    let w = create(
+        &app,
+        json!({"url": "https://a.example/x", "interval_secs": 60, "name": null}),
+    )
+    .await;
+    assert_eq!(w["name"], "a.example");
+    let id = w["id"].as_str().unwrap();
+
+    // HEAD returns no body, so it cannot feed JSON extraction.
+    let r = send(
+        &app,
+        "PATCH",
+        &format!("/api/v1/watches/{id}"),
+        Some(json!({"extract_mode": "json", "request": {"method": "HEAD"}})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(
+        r.json["error"]["details"]["fields"]["request"]
+            .as_str()
+            .unwrap()
+            .contains("HEAD")
+    );
+
+    // Stored credentials never follow the watch to another origin.
+    let r = send(
+        &app,
+        "PATCH",
+        &format!("/api/v1/watches/{id}"),
+        Some(json!({"request": {"headers": {"Authorization": "Bearer t"}}})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+    let r = send(
+        &app,
+        "PATCH",
+        &format!("/api/v1/watches/{id}"),
+        Some(json!({"url": "https://other.example/"})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(
+        r.json["error"]["details"]["fields"]["request"]
+            .as_str()
+            .unwrap()
+            .contains("another site")
+    );
+    // Same origin keeps them; null placeholders cannot carry them across.
+    let r = send(
+        &app,
+        "PATCH",
+        &format!("/api/v1/watches/{id}"),
+        Some(json!({"url": "https://a.example/y"})),
+    )
+    .await;
+    assert_eq!(r.json["request"]["header_names"], json!(["authorization"]));
+    let r = send(
+        &app,
+        "PATCH",
+        &format!("/api/v1/watches/{id}"),
+        Some(json!({"url": "https://other.example/", "request": {"headers": {"Authorization": null}}})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.json);
+    let r = send(
+        &app,
+        "PATCH",
+        &format!("/api/v1/watches/{id}"),
+        Some(json!({"url": "https://other.example/", "request": {"headers": {"Authorization": "Bearer new"}}})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+
+    // The implicit GET is checked against the allowed methods on create.
+    let head_only = router(
+        AppState {
+            pool: db.pool.clone(),
+            max_page_size: 200,
+            previewer: Previewer::new(fetcher(), AnalysisConfig::default()),
+            alerting: support::alerting(support::loopback_only()),
+            ai: Default::default(),
+            data: DataConfig {
+                allowed_methods: vec!["HEAD".into()],
+                ..data()
+            },
+        },
+        Vec::new(),
+    );
+    let r = send(
+        &head_only,
+        "POST",
+        "/api/v1/watches",
+        Some(json!({"url": "https://h.example/", "interval_secs": 60})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r = send(
+        &head_only,
+        "POST",
+        "/api/v1/watches",
+        Some(json!({"url": "https://h.example/", "interval_secs": 60,
+                    "request": {"method": "HEAD"}})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.json);
+}
+
+#[tokio::test]
+async fn post_requests_are_never_retried() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let server = FixtureServer::start().await;
+    server.script("/submit", [Step::status(503)]);
+    let w = create(
+        &app,
+        json!({"url": server.url("/submit").as_str(), "interval_secs": 60,
+               "request": {"method": "POST", "body": "q=1"}}),
+    )
+    .await;
+    // The fetcher allows 1 attempt in these tests; use a retrying one.
+    let fetcher = Fetcher::new(
+        &FetchConfig {
+            timeout: Duration::from_secs(2),
+            max_body_bytes: 1024 * 1024,
+            max_redirects: 5,
+            attempts: 3,
+            user_agent: default_user_agent(),
+        },
+        support::loopback_only(),
+    )
+    .unwrap();
+    sqlx::query("UPDATE watches SET next_check_at = now()")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let claimed = watches::claim_due(&db.pool, 1, 300)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(claimed.id.to_string(), w["id"].as_str().unwrap());
+    let context = Context {
+        keys: Some(support::keyring()),
+        data: data(),
+        ..Context::default()
+    };
+    check::run(&db.pool, &fetcher, &context, &claimed)
+        .await
+        .unwrap();
+    assert_eq!(server.hits("/submit"), 1);
+}
+
+#[tokio::test]
 async fn request_options_reach_the_server() {
     let db = test_db!();
     let app = app(db.pool.clone());
@@ -683,15 +839,18 @@ async fn prune_protects_baselines_and_unreviewed_evidence() {
         .await
         .unwrap();
     assert_eq!(kept, 3);
-    // No change points at a missing snapshot (the FKs would cascade).
-    assert_eq!(
-        count(
-            &db.pool,
-            "SELECT count(*) FROM changes WHERE watch_id IS NULL"
-        )
-        .await,
-        0
-    );
+    // Only the change into the latest snapshot survives: the one into
+    // snapshot 4 (just over 2 days old) is pruned, and snapshot 4 stays
+    // because the surviving change starts from it.
+    let pairs: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT from_snapshot_id, to_snapshot_id FROM changes \
+         WHERE watch_id = $1 ORDER BY created_at",
+    )
+    .bind(rid)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(pairs, [(r_snaps[4], r_snaps[5])]);
     assert_eq!(
         count(
             &db.pool,
@@ -726,6 +885,96 @@ async fn prune_protects_baselines_and_unreviewed_evidence() {
 }
 
 #[tokio::test]
+async fn prune_keeps_live_deliveries_and_status_change_evidence() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let w = create(
+        &app,
+        json!({"url": "https://d.example/", "interval_secs": 60}),
+    )
+    .await;
+    let id: Uuid = w["id"].as_str().unwrap().parse().unwrap();
+    let snaps = seed_history(&db.pool, id, 4, true).await;
+    let ch = send(
+        &app,
+        "POST",
+        "/api/v1/channels",
+        Some(json!({"kind": "webhook", "url": "https://hooks.example/x",
+                    "secret": "0123456789abcdef0123"})),
+    )
+    .await;
+    // The oldest reviewed change still has a delivery waiting to retry.
+    sqlx::query(
+        "INSERT INTO alert_deliveries (id, change_id, channel_id, status) \
+         SELECT gen_random_uuid(), id, $2, 'failed' FROM changes WHERE to_snapshot_id = $1",
+    )
+    .bind(snaps[1])
+    .bind(ch.json["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    // A 200 -> 500 status change: an unreviewed change into an old error
+    // snapshot.
+    let err_snap = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO snapshots (id, watch_id, fetched_at, error, status_code) \
+         VALUES ($1, $2, now() - interval '400 days', 'HTTP 500', 500)",
+    )
+    .bind(err_snap)
+    .bind(id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO changes (id, watch_id, from_snapshot_id, to_snapshot_id, diff) \
+         VALUES (gen_random_uuid(), $1, $2, $3, '')",
+    )
+    .bind(id)
+    .bind(snaps[3])
+    .bind(err_snap)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    send(
+        &app,
+        "PUT",
+        "/api/v1/settings/retention",
+        Some(json!({"snapshots": 1})),
+    )
+    .await;
+    let dry = retention::prune(&db.pool, Policy::default(), 2, true)
+        .await
+        .unwrap();
+    let real = retention::prune(&db.pool, Policy::default(), 2, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        (dry.changes, dry.deliveries),
+        (real.changes, real.deliveries)
+    );
+    // The change with a pending delivery stays, with its delivery.
+    assert_eq!(
+        count(&db.pool, "SELECT count(*) FROM alert_deliveries").await,
+        1
+    );
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM changes WHERE to_snapshot_id = $1")
+        .bind(snaps[1])
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 1);
+    // The status change and its error snapshot stay.
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM snapshots WHERE id = $1")
+        .bind(err_snap)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 1);
+    assert_eq!(real.error_snapshots, 0);
+}
+
+#[tokio::test]
 async fn storage_usage_and_hard_delete() {
     let db = test_db!();
     let app = app(db.pool.clone());
@@ -736,6 +985,39 @@ async fn storage_usage_and_hard_delete() {
     .await;
     let id: Uuid = w["id"].as_str().unwrap().parse().unwrap();
     seed_history(&db.pool, id, 3, false).await;
+    // A channel mapping and a delivery, so their cascades are tested too.
+    let ch = send(
+        &app,
+        "POST",
+        "/api/v1/channels",
+        Some(json!({"kind": "webhook", "url": "https://hooks.example/x",
+                    "secret": "0123456789abcdef0123"})),
+    )
+    .await;
+    let channel: Uuid = ch.json["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query("INSERT INTO watch_channels (watch_id, channel_id) VALUES ($1, $2)")
+        .bind(id)
+        .bind(channel)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO alert_deliveries (id, change_id, channel_id) \
+         SELECT gen_random_uuid(), id, $2 FROM changes WHERE watch_id = $1 LIMIT 1",
+    )
+    .bind(id)
+    .bind(channel)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        count(&db.pool, "SELECT count(*) FROM watch_channels").await,
+        1
+    );
+    assert_eq!(
+        count(&db.pool, "SELECT count(*) FROM alert_deliveries").await,
+        1
+    );
     let tag = send(&app, "POST", "/api/v1/tags", Some(json!({"name": "t"}))).await;
     send(
         &app,
@@ -780,6 +1062,7 @@ async fn storage_usage_and_hard_delete() {
     .unwrap();
     assert_eq!(entry["removed"]["snapshots"], 3);
     assert_eq!(entry["removed"]["changes"], 2);
+    assert_eq!(entry["removed"]["deliveries"], 1);
     let r = send(&app, "GET", &format!("/api/v1/watches/{id}/storage"), None).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 }
@@ -1011,6 +1294,60 @@ async fn export_then_import_round_trip_without_secrets() {
         .unwrap();
     assert!(sealed.is_some());
 
+    // Overwrite replaces channel mappings and applies new timing now.
+    let other = send(
+        &app,
+        "POST",
+        "/api/v1/channels",
+        Some(
+            json!({"kind": "webhook", "url": "https://hooks.example/other",
+                    "name": "Other", "secret": "0123456789abcdef0123"}),
+        ),
+    )
+    .await;
+    send(
+        &app,
+        "PUT",
+        &format!("/api/v1/watches/{id}/channels"),
+        Some(json!({"channel_ids": [other.json["id"]]})),
+    )
+    .await;
+    sqlx::query(
+        "UPDATE watches SET last_checked_at = now(), next_check_at = now() + interval '1 day'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let mut faster = doc.clone();
+    faster["watches"][0]["interval_secs"] = json!(60);
+    let r = raw(
+        &app,
+        "POST",
+        "/api/v1/import?conflict_policy=overwrite",
+        "application/json",
+        serde_json::to_vec(&faster).unwrap(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.json);
+    let mapped: Vec<Uuid> =
+        sqlx::query_scalar("SELECT channel_id FROM watch_channels WHERE watch_id = $1::uuid")
+            .bind(id)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(mapped.len(), 1);
+    assert_ne!(mapped[0].to_string(), other.json["id"].as_str().unwrap());
+    let next: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT next_check_at FROM watches WHERE id = $1::uuid")
+            .bind(id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(
+        next < chrono::Utc::now() + chrono::Duration::minutes(2),
+        "{next}"
+    );
+
     // Reports are stored and downloadable.
     let jobs = send(&app2, "GET", "/api/v1/import/jobs", None).await;
     assert_eq!(jobs.json["items"].as_array().unwrap().len(), 5);
@@ -1110,6 +1447,8 @@ async fn import_rejects_bad_files_and_blocked_urls() {
     )
     .await;
     assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE);
+    // Well past the route limit too, the error is the documented JSON body.
+    assert_eq!(r.json["error"]["code"], "payload_too_large", "{}", r.text);
 }
 
 #[tokio::test]

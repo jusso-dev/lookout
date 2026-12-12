@@ -221,7 +221,7 @@ fn map_watch(
     let ignore: Vec<String> = list("ignore_text")
         .iter()
         .map(|line| match as_regex(line) {
-            Some(re) => format!(".*{re}.*"),
+            Some(re) => format!(".*(?:{re}).*"),
             None => format!("(?i).*{}.*", regex::escape(line)),
         })
         .collect();
@@ -528,7 +528,7 @@ mod tests {
         assert_eq!(a.fields["extract_mode"], "text");
         assert_eq!(
             a.fields["ignore_regex"],
-            json!(["(?i).*Last updated.*", ".*(?i)\\d+ views.*"])
+            json!(["(?i).*Last updated.*", ".*(?:(?i)\\d+ views).*"])
         );
         assert_eq!(a.fields["trigger_rules"], json!({"appears": ["In stock"]}));
         assert_eq!(a.fields["request"]["user_agent"], "Mozilla/5.0");

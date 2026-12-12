@@ -77,7 +77,10 @@ adds them. After an import:
 ## Importing
 
 `POST /api/v1/import` takes the file as the request body, up to
-`LOOKOUT_MAX_IMPORT_BYTES` (50 MiB).
+`LOOKOUT_MAX_IMPORT_BYTES` (50 MiB). The bundled web proxy accepts import
+bodies up to 50 MiB; if you raise the limit, post larger files to the API
+directly. Each import runs in one transaction with its report, and imports
+of the same URL take turns, so two concurrent imports never both create it.
 
 Every watch is validated exactly as `POST /api/v1/watches` validates it,
 and its URL is checked against the SSRF policy (private, loopback and
@@ -96,7 +99,12 @@ earlier entry in the same file has the same URL. `conflict_policy`:
 | `overwrite` | Its configuration is replaced; its history is kept. | Skipped. |
 
 Channels and tags match by name: an existing one is reused, never changed.
-The retention setting is only replaced with `overwrite`.
+A channel name used by more than one channel (in the file or on this
+instance) is ambiguous: it is skipped and watches are not mapped to it, so
+rename the channels and map those watches by hand. A watch's channel list
+in the file replaces its mappings. Overwriting a watch with new timing
+reschedules it, as a PATCH does. The retention setting is only replaced
+with `overwrite`.
 
 ### Dry run and the report
 
@@ -166,7 +174,7 @@ Zip uploads are never written to disk. Before anything is decompressed,
 the central directory is checked and the archive refused if any entry:
 
 - has an absolute path, a drive letter, a backslash, a NUL or a `..`
-  component (path traversal);
+  component (path traversal), or repeats another entry's name;
 - is nested more than 8 levels deep, is a symlink or is encrypted;
 - declares more than 200 times its compressed size (over 1 MiB);
 - takes the declared total past four times `LOOKOUT_MAX_IMPORT_BYTES`;

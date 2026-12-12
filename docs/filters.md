@@ -84,7 +84,7 @@ content: ...`).
 | Field | Effect |
 | --- | --- |
 | `ignore_text` | Exact strings removed from the compared text (at most 20, each up to 500 characters). Case-insensitive when `ignore_case` is set. |
-| `ignore_regex` | Regular expressions whose matches are removed (at most 20, each up to 500 characters). `.` does not cross lines, so `.*Updated.*` blanks a whole line. |
+| `ignore_regex` | Regular expressions whose matches are removed (at most 20, each up to 500 characters). `.` does not cross lines, so `.*Updated.*` blanks a whole line. Matches are removed line by line, and all ignore patterns of one check share a one-second budget; going over it fails the check with a message saying so. |
 | `ignore_whitespace` | Collapse runs of spaces and tabs within each line. |
 | `ignore_case` | Compare lowercased text. |
 
@@ -159,16 +159,27 @@ Examples:
   `null` value. Leaving `headers` out keeps them all; `{}` removes them all.
   `body: null` removes the body.
 - `Host`, `Content-Length`, `Connection`, `Transfer-Encoding` and other
-  hop-by-hop headers cannot be set. At most 20 headers of up to 4096 bytes
+  hop-by-hop headers cannot be set, nor can conditional headers
+  (`If-None-Match`, `If-Modified-Since`, ...), which belong to Lookout's
+  caching, or `User-Agent`, which has its own `user_agent` field. At most 20 headers of up to 4096 bytes
   each, and a body of up to 16 KiB.
 - The SSRF guard applies as for any fetch, on the URL, every redirect and
   every resolved address. A request with custom headers or a body only
   follows redirects within the same origin (scheme, host and port); a
   redirect elsewhere fails the check with `redirect to another site
   refused`, so credentials never reach another site.
-- `timeout_secs` can shorten the fetch timeout but never lengthen it past
-  `LOOKOUT_FETCH_TIMEOUT_SECS`, so a check always ends inside the worker's
-  lease.
+- `timeout_secs` can shorten the per-attempt fetch timeout but never
+  lengthen it past `LOOKOUT_FETCH_TIMEOUT_SECS`.
+- A POST is sent once per check: it is never retried after an error and a
+  304 answer to it is recorded as a failed check, because the server may
+  already have acted on it.
+- Changing a watch's URL to another origin (scheme, host or port) does not
+  carry its stored header values or body over: send `request` again with
+  the values (or `null` to clear it) in the same update.
+- `HEAD` returns no body, so it cannot be combined with `extract_mode:
+  "json"`.
+- robots.txt rules are matched against the watch's own `user_agent` when it
+  sets one.
 - Narrowing `LOOKOUT_ALLOWED_METHODS` later also stops existing watches
   that use a removed method: their checks fail with a message saying so.
 - If the key changes so the stored headers cannot be decrypted, checks fail
@@ -189,8 +200,11 @@ Examples:
 - `kind`: `interval` (default) or `cron`. Cron has five fields (minute,
   hour, day of month, month, day of week) and runs in the watch's time
   zone, so `0 9 * * *` stays at 09:00 local across daylight saving changes.
-  A time skipped by a spring-forward gap runs just after the gap; a time
-  repeated by a fall-back runs once.
+  For a fixed time of day, a time skipped by a spring-forward gap runs just
+  after the gap and a time repeated by a fall-back runs once. Schedules
+  with a wildcard or step in the minute or hour field (`*/30 1 * * *`) run
+  by the wall clock instead: they skip slots inside a gap and run in both
+  copies of a repeated hour.
 - `timezone`: an IANA name. Saving fills in `LOOKOUT_DEFAULT_TZ` (UTC) when
   left out.
 - A cron that can never match (`0 0 30 2 *`) is refused.

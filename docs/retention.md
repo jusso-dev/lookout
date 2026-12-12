@@ -16,7 +16,9 @@ content, set a short retention on the watch.
 | `deliveries_days` | 90 (`LOOKOUT_RETENTION_DELIVERIES_DAYS`) | Sent and dead alert deliveries |
 | `audit_days` | 365 (`LOOKOUT_RETENTION_AUDIT_DAYS`) | Audit entries |
 
-`0` means no limit. Values resolve in this order, per field:
+`0` turns off that one limit. `days: 0` stops pruning by age, but the
+snapshot count still applies; to keep every successful snapshot set both
+`days` and `snapshots` to 0. Values resolve in this order, per field:
 
 1. the watch's `retention_days` / `retention_snapshots` (set through
    `PATCH /api/v1/watches/{id}`, `null` to inherit);
@@ -32,10 +34,16 @@ came from and a plain-language summary.
 - The latest successful snapshot of each watch: the baseline the next
   check compares against.
 - Any snapshot a remaining change refers to.
+- The trusted baseline a watch compares against.
 - Unreviewed changes, so the evidence for something not yet looked at is
-  kept however old it is. A reviewed change is pruned once its newer
-  snapshot is outside the policy; its older snapshot then goes too unless
-  another change needs it.
+  kept however old it is.
+- A reviewed change while one of its alert deliveries is still pending or
+  retrying, or was sent within `deliveries_days`.
+- A failed check that a change refers to (a status change such as a page
+  that started answering 500).
+
+A reviewed change is pruned once its newer snapshot is outside the policy;
+its older snapshot then goes too unless another change needs it.
 
 A snapshot is outside the policy when it is older than `days` or beyond the
 newest `snapshots` for its watch.

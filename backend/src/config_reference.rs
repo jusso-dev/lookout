@@ -474,14 +474,14 @@ pub const ENV_VARS: &[EnvVar] = &[
         Backend,
         AW,
         Value("90"),
-        "Keep successful snapshots and reviewed changes this many days (0 keeps them forever). The settings API and each watch can override it.",
+        "Keep successful snapshots and reviewed changes this many days. 0 turns off the age limit only; LOOKOUT_RETENTION_SNAPSHOTS still applies, so keeping everything needs both at 0. The settings API and each watch can override it.",
     ),
     var(
         "LOOKOUT_RETENTION_SNAPSHOTS",
         Backend,
         AW,
         Value("200"),
-        "Keep at most this many successful snapshots per watch (0 for no limit). The latest snapshot and snapshots behind unreviewed changes are always kept.",
+        "Keep at most this many successful snapshots per watch (0 for no limit). The latest snapshot, the trusted baseline and snapshots behind unreviewed changes are always kept.",
     ),
     var(
         "LOOKOUT_RETENTION_ERRORS_DAYS",
@@ -495,7 +495,7 @@ pub const ENV_VARS: &[EnvVar] = &[
         Backend,
         AW,
         Value("90"),
-        "Keep sent and dead alert deliveries this many days (0 keeps them forever).",
+        "Keep sent and dead alert deliveries this many days (0 keeps them forever). A reviewed change is not pruned while it has a delivery inside this window or still being sent.",
     ),
     var(
         "LOOKOUT_RETENTION_AUDIT_DAYS",
@@ -523,7 +523,7 @@ pub const ENV_VARS: &[EnvVar] = &[
         Backend,
         AW,
         Value("52428800"),
-        "Largest import upload, in bytes (1024 to 1073741824). Zip archives may expand to four times this.",
+        "Largest import upload, in bytes (1024 to 1073741824). Zip archives may expand to four times this. The bundled web proxy accepts import bodies up to 50 MiB; post larger ones to the API directly.",
     ),
     var(
         "LOOKOUT_EXPORT_INCLUDE_HISTORY_DEFAULT",

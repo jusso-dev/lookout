@@ -228,7 +228,15 @@ fn opml(input: &str) -> Result<Vec<Row>, String> {
                             "OPML outlines are nested more than {MAX_DEPTH} deep"
                         ));
                     }
-                    folders.push(if url.is_none() { title } else { None });
+                    // Only a usable tag name becomes a folder tag; anything
+                    // else is dropped here rather than copied into every row.
+                    let folder = title.filter(|t| {
+                        let t = t.trim();
+                        !t.is_empty()
+                            && t.chars().count() <= crate::api::tags::MAX_NAME_LEN
+                            && !t.chars().any(char::is_control)
+                    });
+                    folders.push(if url.is_none() { folder } else { None });
                 }
             }
             Event::End(e) if e.name().as_ref() == "outline" => {

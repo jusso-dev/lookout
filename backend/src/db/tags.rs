@@ -51,19 +51,15 @@ pub async fn get(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<Tag>> {
 
 /// Create a tag, or `None` if one with the same name (any case) exists.
 pub async fn create(pool: &PgPool, name: &str, colour: &str) -> sqlx::Result<Option<Tag>> {
-    let id = Uuid::new_v4();
-    let inserted = sqlx::query(
-        "INSERT INTO tags (id, name, colour) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+    sqlx::query_as(
+        "INSERT INTO tags (id, name, colour) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING \
+         RETURNING id, name, colour, created_at, 0::bigint AS watch_count",
     )
-    .bind(id)
+    .bind(Uuid::new_v4())
     .bind(name)
     .bind(colour)
-    .execute(pool)
-    .await?;
-    if inserted.rows_affected() == 0 {
-        return Ok(None);
-    }
-    get(pool, id).await
+    .fetch_optional(pool)
+    .await
 }
 
 /// Rename or recolour. `Err(())` when the new name is taken.
@@ -73,19 +69,22 @@ pub async fn update(
     name: Option<&str>,
     colour: Option<&str>,
 ) -> sqlx::Result<Result<Option<Tag>, ()>> {
-    let result = sqlx::query(
-        "UPDATE tags SET name = COALESCE($2, name), colour = COALESCE($3, colour) WHERE id = $1",
+    // The updated row comes back from the update itself, so a concurrent
+    // rename or delete cannot change what this caller sees.
+    let result = sqlx::query_as(
+        "UPDATE tags t SET name = COALESCE($2, name), colour = COALESCE($3, colour) \
+         WHERE id = $1 RETURNING t.id, t.name, t.colour, t.created_at, \
+             (SELECT count(*) FROM watch_tags wt WHERE wt.tag_id = t.id) AS watch_count",
     )
     .bind(id)
     .bind(name)
     .bind(colour)
-    .execute(pool)
+    .fetch_optional(pool)
     .await;
     match result {
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => Ok(Err(())),
         Err(e) => Err(e),
-        Ok(r) if r.rows_affected() == 0 => Ok(Ok(None)),
-        Ok(_) => get(pool, id).await.map(Ok),
+        Ok(tag) => Ok(Ok(tag)),
     }
 }
 
@@ -120,13 +119,18 @@ pub async fn set_for_watch(
     if !exists {
         return Ok(Err(SetTagsError::WatchNotFound));
     }
-    let unknown: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT u.id FROM unnest($1::uuid[]) AS u(id) \
-         WHERE NOT EXISTS (SELECT 1 FROM tags t WHERE t.id = u.id)",
-    )
-    .bind(tag_ids)
-    .fetch_all(&mut *tx)
-    .await?;
+    // Lock the tags that exist so none is deleted before the assignment
+    // commits; any missing one is reported as unknown.
+    let found: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tags WHERE id = ANY($1) FOR KEY SHARE")
+            .bind(tag_ids)
+            .fetch_all(&mut *tx)
+            .await?;
+    let unknown: Vec<Uuid> = tag_ids
+        .iter()
+        .filter(|id| !found.contains(id))
+        .copied()
+        .collect();
     if !unknown.is_empty() {
         return Ok(Err(SetTagsError::UnknownTags(unknown)));
     }

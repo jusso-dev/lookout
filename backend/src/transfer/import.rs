@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use super::{ExportedChannel, ExportedTag, check_url};
 use crate::api::watches::{Rules, WatchBody, first_run, validate_new, validate_url};
-use crate::db::{audit, settings, tags, watches};
+use crate::db::{audit, tags, watches};
 use crate::retention;
 
 /// What to do when an imported watch's URL is already watched.
@@ -183,8 +183,13 @@ pub async fn run(
             item.id = None;
         }
     }
-    if dry_run {
+    let body = ReportBody {
+        warnings: parsed.warnings.iter().map(|w| storable(w)).collect(),
+        items,
+    };
+    let report = if dry_run {
         tx.rollback().await?;
+        insert_report(pool, source, true, policy, &summary, &body).await?
     } else {
         audit::record(
             &mut *tx,
@@ -194,8 +199,12 @@ pub async fn run(
             &json!({ "source": source, "conflict_policy": policy.as_str(), "summary": summary }),
         )
         .await?;
+        // The report commits with the import, so a stored import always has
+        // its report and a failed report write leaves nothing behind.
+        let report = insert_report(&mut *tx, source, false, policy, &summary, &body).await?;
         tx.commit().await?;
-    }
+        report
+    };
     tracing::info!(
         source,
         dry_run,
@@ -204,10 +213,17 @@ pub async fn run(
         skipped = summary.skipped,
         "import finished"
     );
-    let body = ReportBody {
-        warnings: parsed.warnings,
-        items,
-    };
+    Ok(report)
+}
+
+async fn insert_report(
+    db: impl sqlx::PgExecutor<'_>,
+    source: &str,
+    dry_run: bool,
+    policy: ConflictPolicy,
+    summary: &Summary,
+    body: &ReportBody,
+) -> sqlx::Result<Report> {
     sqlx::query_as(
         "INSERT INTO import_jobs (id, source, dry_run, conflict_policy, summary, report) \
          VALUES ($1, $2, $3, $4, $5, $6) \
@@ -217,17 +233,31 @@ pub async fn run(
     .bind(source)
     .bind(dry_run)
     .bind(policy.as_str())
-    .bind(Json(&summary))
-    .bind(Json(&body))
-    .fetch_one(pool)
+    .bind(Json(summary))
+    .bind(Json(body))
+    .fetch_one(db)
     .await
+}
+
+/// Text from an uploaded file made safe to store: Postgres text and jsonb
+/// cannot hold NUL, and other control characters are shown escaped.
+pub fn storable(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            if c.is_control() && !matches!(c, '\n' | '\t') {
+                c.escape_unicode().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
 }
 
 fn item(kind: &str, index: usize, name: &str) -> Item {
     Item {
         kind: kind.into(),
         index,
-        name: name.into(),
+        name: storable(name),
         url: None,
         status: Status::Mapped,
         action: Action::None,
@@ -238,7 +268,7 @@ fn item(kind: &str, index: usize, name: &str) -> Item {
 
 fn skipped(mut item: Item, reasons: Vec<String>) -> Item {
     item.status = Status::Skipped;
-    item.reasons = reasons;
+    item.reasons = reasons.iter().map(|r| storable(r)).collect();
     item
 }
 
@@ -268,6 +298,14 @@ async fn import_watches(
         if let Some(reason) = &candidate.skip {
             items.push(skipped(it, vec![reason.clone()]));
             continue;
+        }
+        if let Some(url) = &url {
+            // Concurrent imports of the same URL take turns, so each sees
+            // the other's watch and applies its conflict policy.
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 7))")
+                .bind(url)
+                .execute(&mut *tx)
+                .await?;
         }
         let existing: Option<Uuid> = match &url {
             Some(url) => {
@@ -303,7 +341,9 @@ async fn import_watches(
             (Some(id), false, ConflictPolicy::Overwrite) => Some(id),
             (None, false, _) => None,
             (_, _, ConflictPolicy::Rename) => {
-                let name: String = format!("{label} (imported)").chars().take(200).collect();
+                const SUFFIX: &str = " (imported)";
+                let base: String = label.chars().take(200 - SUFFIX.len()).collect();
+                let name = format!("{base}{SUFFIX}");
                 notes.push(format!(
                     "renamed to \"{name}\" because the URL is already watched"
                 ));
@@ -336,19 +376,41 @@ async fn import_watches(
         };
         match target {
             Some(id) => {
+                let Some(stored) = watches::lock_config(tx, id).await? else {
+                    items.push(skipped(
+                        it,
+                        vec!["the existing watch was deleted during the import".into()],
+                    ));
+                    continue;
+                };
                 // Exports never carry header values or bodies, so keep the
-                // stored ones unless the import set new ones.
-                if config.request_secret.is_none()
-                    && let Some(stored) = watches::lock_config(tx, id).await?
-                    && stored.config.request_secret.is_some()
-                {
+                // stored ones unless the import set new ones, and only when
+                // they still fit the imported request.
+                if config.request_secret.is_none() && stored.config.request_secret.is_some() {
+                    let keeps_body = stored.config.request.body_set;
+                    if keeps_body && config.request.method != "POST" {
+                        items.push(skipped(
+                            it,
+                            vec![format!(
+                                "the existing watch sends a request body, which {} cannot carry; \
+                                 clear its request first",
+                                config.request.method
+                            )],
+                        ));
+                        continue;
+                    }
                     config.request.header_names = stored.config.request.header_names.clone();
-                    config.request.body_set = stored.config.request.body_set;
-                    config.request_secret = stored.config.request_secret;
+                    config.request.body_set = keeps_body;
+                    config.request_secret = stored.config.request_secret.clone();
                     notes.retain(|n| !n.contains("re-enter"));
                     notes.push("kept the existing watch's request headers and body".into());
                 }
-                watches::write_config(&mut *tx, id, &config, None).await?;
+                // New timing applies now, as it does for a PATCH.
+                let rescheduled = config.interval_secs != stored.config.interval_secs
+                    || config.schedule != stored.config.schedule;
+                let next = rescheduled
+                    .then(|| first_run(&config, &rules.data.default_tz, stored.last_checked_at));
+                watches::write_config(&mut *tx, id, &config, next).await?;
                 notes.push(
                     "replaced the existing watch's configuration; its history is kept".into(),
                 );
@@ -373,8 +435,13 @@ async fn import_watches(
         .bind(&tag_ids)
         .execute(&mut *tx)
         .await?;
+        // The imported list replaces the watch's channels (also on overwrite).
+        sqlx::query("DELETE FROM watch_channels WHERE watch_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         for name in &candidate.channels {
-            match channel_ids.get(name) {
+            match channel_ids.get(name.trim()) {
                 Some(channel) => {
                     sqlx::query(
                         "INSERT INTO watch_channels (watch_id, channel_id) VALUES ($1, $2) \
@@ -385,7 +452,10 @@ async fn import_watches(
                     .execute(&mut *tx)
                     .await?;
                 }
-                None => notes.push(format!("alert channel \"{name}\" was not found")),
+                None => notes.push(format!(
+                    "alert channel \"{}\" was not found or is ambiguous",
+                    storable(name)
+                )),
             }
         }
         seen.extend(url);
@@ -394,7 +464,7 @@ async fn import_watches(
         } else {
             Status::MappedWithChanges
         };
-        it.reasons = notes;
+        it.reasons = notes.iter().map(|n| storable(n)).collect();
         it.id = Some(id);
         items.push(it);
     }
@@ -412,14 +482,14 @@ fn clean_tags(names: &[String]) -> Result<Vec<String>, String> {
             ));
         }
         if !out.iter().any(|t| t.eq_ignore_ascii_case(name)) {
+            if out.len() == crate::api::watches::MAX_TAGS_PER_WATCH {
+                return Err(format!(
+                    "a watch can have at most {} tags",
+                    crate::api::watches::MAX_TAGS_PER_WATCH
+                ));
+            }
             out.push(name.to_owned());
         }
-    }
-    if out.len() > crate::api::watches::MAX_TAGS_PER_WATCH {
-        return Err(format!(
-            "a watch can have at most {} tags",
-            crate::api::watches::MAX_TAGS_PER_WATCH
-        ));
     }
     Ok(out)
 }
@@ -433,16 +503,41 @@ async fn import_channels(
     channels: &[ExportedChannel],
     items: &mut Vec<Item>,
 ) -> sqlx::Result<HashMap<String, Uuid>> {
-    let mut ids: HashMap<String, Uuid> = sqlx::query_as::<_, (String, Uuid)>(
-        "SELECT name, id FROM alert_channels ORDER BY created_at DESC",
-    )
-    .fetch_all(&mut *tx)
-    .await?
-    .into_iter()
-    .collect();
+    // Names map watches to channels. A name used by more than one channel
+    // (here or in the file) is ambiguous and maps nothing.
+    let mut ids: HashMap<String, Uuid> = HashMap::new();
+    let mut ambiguous: HashSet<String> = HashSet::new();
+    let existing: Vec<(String, Uuid)> =
+        sqlx::query_as("SELECT name, id FROM alert_channels ORDER BY created_at")
+            .fetch_all(&mut *tx)
+            .await?;
+    for (name, id) in existing {
+        if ids.insert(name.clone(), id).is_some() {
+            ambiguous.insert(name);
+        }
+    }
+    let mut in_file: HashSet<String> = HashSet::new();
+    for channel in channels {
+        let name = channel.name.trim().to_owned();
+        if !in_file.insert(name.clone()) {
+            ambiguous.insert(name);
+        }
+    }
     for (index, channel) in channels.iter().enumerate() {
         let mut it = item("channel", index, &channel.name);
-        if let Some(id) = ids.get(&channel.name) {
+        let key = channel.name.trim();
+        if ambiguous.contains(key) {
+            items.push(skipped(
+                it,
+                vec![
+                    "more than one channel has this name, so watches cannot be mapped to it; \
+                      rename them and map watches by hand"
+                        .into(),
+                ],
+            ));
+            continue;
+        }
+        if let Some(id) = ids.get(key) {
             it.reasons = vec!["a channel with this name exists; watches are mapped to it".into()];
             it.id = Some(*id);
             items.push(it);
@@ -465,8 +560,8 @@ async fn import_channels(
                 continue;
             }
         };
-        let name: String = channel.name.trim().chars().take(200).collect();
-        if name.is_empty() {
+        let name: String = key.chars().take(200).collect();
+        if name.is_empty() || name.chars().any(char::is_control) {
             items.push(skipped(it, vec!["name is empty".into()]));
             continue;
         }
@@ -483,7 +578,7 @@ async fn import_channels(
         .bind(severity.as_str())
         .execute(&mut *tx)
         .await?;
-        ids.insert(channel.name.clone(), id);
+        ids.insert(key.to_owned(), id);
         it.status = Status::MappedWithChanges;
         it.action = Action::Create;
         it.reasons = vec![
@@ -491,6 +586,9 @@ async fn import_channels(
         ];
         it.id = Some(id);
         items.push(it);
+    }
+    for name in &ambiguous {
+        ids.remove(name);
     }
     Ok(ids)
 }
@@ -503,8 +601,14 @@ async fn import_tags(
     for (index, tag) in exported.iter().enumerate() {
         let mut it = item("tag", index, &tag.name);
         let name = tag.name.trim();
-        if name.is_empty() || name.chars().count() > crate::api::tags::MAX_NAME_LEN {
-            items.push(skipped(it, vec!["name must be 1 to 50 characters".into()]));
+        if name.is_empty()
+            || name.chars().count() > crate::api::tags::MAX_NAME_LEN
+            || name.chars().any(char::is_control)
+        {
+            items.push(skipped(
+                it,
+                vec!["name must be 1 to 50 printable characters".into()],
+            ));
             continue;
         }
         let colour = tags::PALETTE
@@ -557,28 +661,34 @@ async fn import_settings(
                 continue;
             }
         };
-        let current = settings::get(&mut *tx, key).await?;
-        if current.is_some() && policy != ConflictPolicy::Overwrite {
-            items.push(skipped(
+        let value = serde_json::to_value(overrides).expect("json");
+        // Decided by the write itself, so a setting saved meanwhile is kept
+        // unless the policy is overwrite.
+        let inserted: Option<bool> = sqlx::query_scalar(
+            "INSERT INTO settings (key, value) VALUES ($1, $2) \
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now() \
+                 WHERE $3 \
+             RETURNING (xmax = 0)",
+        )
+        .bind(key)
+        .bind(&value)
+        .bind(policy == ConflictPolicy::Overwrite)
+        .fetch_optional(&mut *tx)
+        .await?;
+        match inserted {
+            None => items.push(skipped(
                 it,
                 vec!["kept this instance's setting; import with conflict_policy=overwrite to replace it".into()],
-            ));
-            continue;
+            )),
+            Some(created) => items.push(Item {
+                action: if created {
+                    Action::Create
+                } else {
+                    Action::Overwrite
+                },
+                ..it
+            }),
         }
-        settings::put(
-            &mut *tx,
-            key,
-            &serde_json::to_value(overrides).expect("json"),
-        )
-        .await?;
-        items.push(Item {
-            action: if current.is_some() {
-                Action::Overwrite
-            } else {
-                Action::Create
-            },
-            ..it
-        });
     }
     Ok(())
 }
@@ -666,6 +776,7 @@ pub fn parse_lookout(doc: Value) -> Result<Parsed, FormatError> {
     let version = doc
         .get("schema_version")
         .and_then(Value::as_u64)
+        .filter(|v| *v >= 1)
         .ok_or_else(|| FormatError::Invalid("schema_version must be a positive integer".into()))?;
     if version > u64::from(super::SCHEMA_VERSION) {
         return Err(FormatError::TooNew(version));
@@ -742,12 +853,18 @@ fn lookout_watch(value: Value) -> Result<Candidate, String> {
         return Err("must be an object".into());
     };
     let mut candidate = Candidate::default();
-    let strings = |v: Option<Value>| -> Vec<String> {
-        v.and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default()
+    // An omitted list is empty; a list of the wrong shape is an error, not
+    // silently dropped.
+    let strings = |key: &str, v: Option<Value>| -> Result<Vec<String>, String> {
+        match v {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(v) => {
+                serde_json::from_value(v).map_err(|_| format!("{key} must be an array of names"))
+            }
+        }
     };
-    candidate.tags = strings(fields.remove("tags"));
-    candidate.channels = strings(fields.remove("channels"));
+    candidate.tags = strings("tags", fields.remove("tags"))?;
+    candidate.channels = strings("channels", fields.remove("channels"))?;
     let unknown: Vec<String> = fields
         .keys()
         .filter(|k| !WATCH_FIELDS.contains(&k.as_str()))
@@ -762,7 +879,8 @@ fn lookout_watch(value: Value) -> Result<Candidate, String> {
     // Header values and bodies are never exported: keep the method,
     // user agent and timeout, and list what must be re-entered.
     if let Some(Value::Object(request)) = fields.get_mut("request") {
-        let names: Vec<String> = strings(request.remove("header_names"));
+        let names: Vec<String> =
+            strings("header_names", request.remove("header_names")).unwrap_or_default();
         if !names.is_empty() {
             candidate.notes.push(format!(
                 "header values are not exported; re-enter: {}",

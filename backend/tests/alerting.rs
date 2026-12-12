@@ -566,11 +566,41 @@ async fn reencrypt_moves_secrets_to_the_new_key() {
         current: new_key.clone(),
         previous: Some(keyring().current),
     };
+    // A watch with sealed request headers rotates in the same pass.
+    let watch = uuid::Uuid::new_v4();
+    let request = lookout::request::RequestSecret {
+        headers: [("x-api-key".to_owned(), "k".to_owned())].into(),
+        body: None,
+    };
+    sqlx::query(
+        "INSERT INTO watches (id, name, url, interval_secs, request_secret) \
+         VALUES ($1, 'w', 'https://e.example/', 60, $2)",
+    )
+    .bind(watch)
+    .bind(request.seal(&keyring(), watch))
+    .execute(&db.pool)
+    .await
+    .unwrap();
     assert_eq!(
         channels::reencrypt_secrets(&db.pool, &rotating)
             .await
             .unwrap(),
-        1
+        2
+    );
+    let sealed_watch: Vec<u8> =
+        sqlx::query_scalar("SELECT request_secret FROM watches WHERE id = $1")
+            .bind(watch)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        lookout::request::RequestSecret::open(
+            &lookout::crypto::Keyring::new(new_key.clone()),
+            &sealed_watch,
+            watch
+        )
+        .unwrap(),
+        request
     );
     let sealed: Vec<u8> =
         sqlx::query_scalar("SELECT secret_ciphertext FROM alert_channels WHERE id = $1")
