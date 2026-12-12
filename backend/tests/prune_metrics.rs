@@ -199,7 +199,66 @@ async fn prune_metrics_record_real_runs_and_ignore_dry_runs() {
     let ts: i64 = ts_line.split_whitespace().nth(1).unwrap().parse().unwrap();
     assert!(ts >= before_ts, "ts={ts} < before_ts={before_ts}");
 
-    // 3. Scheduled prune failure increments lookout_prune_failures_total.
+    // 2b. Committed deletion batches are still counted even when a later
+    //     step (`settings::put`) fails, while last_success and duration stay unchanged.
+    sqlx::query(
+        "INSERT INTO snapshots (id, watch_id, fetched_at, error) \
+         VALUES (gen_random_uuid(), $1, now() - interval '40 days', 'err-after-batch')",
+    )
+    .bind(watch_id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE OR REPLACE FUNCTION fail_prune_last_run() RETURNS trigger AS $$ \
+         BEGIN \
+           IF NEW.key = 'prune.last_run' THEN \
+             RAISE EXCEPTION 'simulated settings::put failure'; \
+           END IF; \
+           RETURN NEW; \
+         END; \
+         $$ LANGUAGE plpgsql",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_prune_last_run_trg BEFORE INSERT OR UPDATE ON settings \
+         FOR EACH ROW EXECUTE FUNCTION fail_prune_last_run()",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let failed_prune = retention::prune(&db.pool, policy, 100, false, Actor::INSTANCE).await;
+    assert!(
+        failed_prune.is_err(),
+        "expected simulated settings::put error"
+    );
+    let after_partial = METRICS.render();
+    assert!(
+        after_partial.contains("lookout_prune_rows_total{kind=\"error_snapshots\"} 2"),
+        "committed error_snapshot deletion must be counted despite later failure:\n{after_partial}"
+    );
+    assert!(
+        after_partial.contains("lookout_prune_duration_seconds_count 1"),
+        "duration must not record failed prune:\n{after_partial}"
+    );
+    let ts_after_fail: i64 = after_partial
+        .lines()
+        .find(|l| l.starts_with("lookout_prune_last_success_timestamp_seconds "))
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        ts_after_fail, ts,
+        "last_success must not advance on failed prune"
+    );
+
+    // 3. Scheduled prune failure increments lookout_prune_failures_total and
+    //    sets lookout_worker_start_timestamp_seconds on pruner startup.
     let closed_pool = db.pool.clone();
     closed_pool.close().await;
     let data = DataConfig {
@@ -221,9 +280,22 @@ async fn prune_metrics_record_real_runs_and_ignore_dry_runs() {
     }
     let _ = stop.send(());
     let _ = tokio::time::timeout(Duration::from_secs(2), pruner).await;
+    let final_render = METRICS.render();
     assert!(
         failed,
-        "expected lookout_prune_failures_total 1 in:\n{}",
-        METRICS.render()
+        "expected lookout_prune_failures_total 1 in:\n{final_render}"
+    );
+    let start_ts: i64 = final_render
+        .lines()
+        .find(|l| l.starts_with("lookout_worker_start_timestamp_seconds "))
+        .expect("worker_start_timestamp_seconds present")
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        start_ts >= before_ts,
+        "worker_start_timestamp_seconds={start_ts} < {before_ts}"
     );
 }

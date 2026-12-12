@@ -104,9 +104,11 @@ chunks using `GET /api/v1/export?offset=&limit=` (watches are ordered
 deterministically by `id`) and import each chunk in order:
 
 ```bash
-# 1. Export the first chunk together with channels, tags and settings.
+# 1. Export the first chunk together with channels, tags and settings (explicitly
+#    excluding history so LOOKOUT_EXPORT_INCLUDE_HISTORY_DEFAULT=true cannot
+#    bloat chunk-0 past the upload limit).
 curl -fsS -H "Authorization: Bearer $TOKEN" \
-  "$LOOKOUT_URL/api/v1/export?offset=0&limit=10000" -o chunk-0.json
+  "$LOOKOUT_URL/api/v1/export?include=watches,channels,tags,settings&offset=0&limit=10000" -o chunk-0.json
 
 # 2. Export subsequent watch chunks until `watches` has fewer than `limit` items.
 curl -fsS -H "Authorization: Bearer $TOKEN" \
@@ -115,16 +117,24 @@ curl -fsS -H "Authorization: Bearer $TOKEN" \
   "$LOOKOUT_URL/api/v1/export?include=watches&offset=20000&limit=10000" -o chunk-2.json
 
 # 3. Import each chunk in order; channels and tags created in chunk-0 are
-#    reused by name when later chunks map watches to them.
+#    reused by name when later chunks map watches to them. Stop immediately if
+#    any chunk fails so later chunks are not posted without chunk-0's channels
+#    and tags.
 for f in chunk-*.json; do
   curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
     -H "Content-Type: application/json" --data-binary "@$f" \
-    "$LOOKOUT_URL/api/v1/import"
+    "$LOOKOUT_URL/api/v1/import" \
+    || { echo "import failed at $f; fix the error and resume from $f" >&2; break; }
 done
 ```
 
-Keep the workspace idle (or avoid deleting watches) between chunked export
-requests so offsets do not shift across pages.
+Keep the workspace idle — stop creating as well as deleting watches — between
+chunked export requests so offsets do not shift across pages. Deleting a watch
+between requests shifts later rows backward and can skip a watch; creating a
+watch (whose random UUIDv4 `id` can sort before already-exported rows) shifts
+later rows forward and can duplicate a watch across chunks (the default `skip`
+import policy discards the duplicate, while `rename` imports it as a second
+copy).
 
 ### Conflict policies
 

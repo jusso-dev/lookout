@@ -158,6 +158,11 @@ pub async fn run(
 ) -> sqlx::Result<Report> {
     let ws = actor.workspace.ok_or(sqlx::Error::RowNotFound)?;
     let mut tx = pool.begin().await?;
+    // Acquire all sorted URL-bucket advisory locks before any tag or watch
+    // writes so concurrent imports with disjoint URLs in the same bucket and
+    // overlapping tags cannot deadlock.
+    let candidate_urls = collect_candidate_urls(&parsed.watches);
+    lock_url_buckets(&mut tx, &candidate_urls).await?;
     let mut items = Vec::new();
     let channel_ids = import_channels(&mut tx, ws, rules, &parsed.channels, &mut items).await?;
     import_tags(&mut tx, ws, &parsed.tags, &mut items).await?;
@@ -167,6 +172,7 @@ pub async fn run(
         ws,
         rules,
         &parsed.watches,
+        &candidate_urls,
         &channel_ids,
         policy,
         &mut items,
@@ -312,18 +318,7 @@ fn url_lock_bucket(url: &str) -> i32 {
     (hash & 511) as i32
 }
 
-async fn import_watches(
-    tx: &mut PgConnection,
-    ws: WorkspaceId,
-    rules: Rules<'_>,
-    candidates: &[Candidate],
-    channel_ids: &HashMap<String, Uuid>,
-    policy: ConflictPolicy,
-    items: &mut Vec<Item>,
-) -> sqlx::Result<()> {
-    // Take every URL-bucket lock up front in ascending order, so two imports
-    // that share URLs in a different order cannot deadlock and large imports
-    // never exhaust PostgreSQL's shared lock table.
+fn collect_candidate_urls(candidates: &[Candidate]) -> Vec<String> {
     let mut urls: Vec<String> = candidates
         .iter()
         .filter(|c| c.skip.is_none())
@@ -331,22 +326,40 @@ async fn import_watches(
         .collect();
     urls.sort();
     urls.dedup();
-    if !urls.is_empty() {
-        let mut buckets: Vec<i32> = urls.iter().map(|u| url_lock_bucket(u)).collect();
-        buckets.sort_unstable();
-        buckets.dedup();
-        // `unnest` scans the sorted array in order and `pg_advisory_xact_lock`
-        // is parallel-unsafe, so locks are always acquired in ascending order.
-        sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM ( \
-                 SELECT pg_advisory_xact_lock(7, b) FROM unnest($1::int4[]) AS b \
-             ) s",
-        )
-        .bind(&buckets)
-        .fetch_one(&mut *tx)
-        .await?;
-    }
+    urls
+}
 
+async fn lock_url_buckets(tx: &mut PgConnection, urls: &[String]) -> sqlx::Result<()> {
+    if urls.is_empty() {
+        return Ok(());
+    }
+    let mut buckets: Vec<i32> = urls.iter().map(|u| url_lock_bucket(u)).collect();
+    buckets.sort_unstable();
+    buckets.dedup();
+    // `unnest` scans the sorted array in order and `pg_advisory_xact_lock`
+    // is parallel-unsafe, so locks are always acquired in ascending order.
+    sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM ( \
+             SELECT pg_advisory_xact_lock(7, b) FROM unnest($1::int4[]) AS b \
+         ) s",
+    )
+    .bind(&buckets)
+    .fetch_one(&mut *tx)
+    .await?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn import_watches(
+    tx: &mut PgConnection,
+    ws: WorkspaceId,
+    rules: Rules<'_>,
+    candidates: &[Candidate],
+    urls: &[String],
+    channel_ids: &HashMap<String, Uuid>,
+    policy: ConflictPolicy,
+    items: &mut Vec<Item>,
+) -> sqlx::Result<()> {
     // Look up existing watches for all candidate URLs in one query rather than
     // scanning per watch.
     let existing_by_url: HashMap<String, Uuid> = if urls.is_empty() {
@@ -359,28 +372,16 @@ async fn import_watches(
              ORDER BY url, created_at",
         )
         .bind(ws)
-        .bind(&urls)
+        .bind(urls)
         .fetch_all(&mut *tx)
         .await?;
         rows.into_iter().collect()
     };
 
-    // Cache existing workspace tags so creating thousands of watches avoids
-    // per-watch tag lookups.
-    let mut tag_ids_by_lower: HashMap<String, Uuid> = sqlx::query_as::<_, (String, Uuid)>(
-        "SELECT lower(name), id FROM tags WHERE workspace_id = $1",
-    )
-    .bind(ws)
-    .fetch_all(&mut *tx)
-    .await?
-    .into_iter()
-    .collect();
-
     let mut seen = HashSet::with_capacity(urls.len());
     let mut new_watches: Vec<(Uuid, watches::WatchConfig, DateTime<Utc>)> = Vec::new();
     let mut new_watch_tags: Vec<(Uuid, String)> = Vec::new();
     let mut new_watch_channels: Vec<(Uuid, Uuid)> = Vec::new();
-    let mut missing_tags: HashMap<String, String> = HashMap::new();
 
     for (index, candidate) in candidates.iter().enumerate() {
         let url = candidate
@@ -400,10 +401,28 @@ async fn import_watches(
             items.push(skipped(it, vec![reason.clone()]));
             continue;
         }
-        let existing = url.as_ref().and_then(|u| existing_by_url.get(u).copied());
+        let cached_existing = url.as_ref().and_then(|u| existing_by_url.get(u).copied());
         // Only entries that import count, so an invalid first entry does
         // not block a valid one for the same URL.
         let duplicate_in_file = url.as_ref().is_some_and(|u| seen.contains(u));
+        // Under READ COMMITTED a concurrent DELETE (or URL change) may have
+        // removed the cached watch after the bulk lookup; recheck before
+        // skipping or renaming so a deleted row falls through to create.
+        let existing = match (cached_existing, duplicate_in_file, policy) {
+            (Some(_), false, ConflictPolicy::Skip | ConflictPolicy::Rename) => {
+                let u = url.as_deref().expect("existing requires url");
+                sqlx::query_scalar(
+                    "SELECT id FROM watches \
+                     WHERE workspace_id = $1 AND url = $2 \
+                     ORDER BY created_at LIMIT 1 FOR SHARE",
+                )
+                .bind(ws)
+                .bind(u)
+                .fetch_optional(&mut *tx)
+                .await?
+            }
+            (existing, _, _) => existing,
+        };
         let mut fields = candidate.fields.clone();
         let mut notes = candidate.notes.clone();
         let target = match (existing, duplicate_in_file, policy) {
@@ -457,11 +476,13 @@ async fn import_watches(
                 continue;
             }
         };
-        let mut resolved_channels: Vec<Uuid> = Vec::with_capacity(candidate.channels.len());
+        let cap = candidate.channels.len().min(channel_ids.len());
+        let mut resolved_channels: Vec<Uuid> = Vec::with_capacity(cap);
+        let mut seen_channels: HashSet<Uuid> = HashSet::with_capacity(cap);
         for name in &candidate.channels {
             match channel_ids.get(name.trim()) {
                 Some(channel) => {
-                    if !resolved_channels.contains(channel) {
+                    if seen_channels.insert(*channel) {
                         resolved_channels.push(*channel);
                     }
                 }
@@ -521,7 +542,17 @@ async fn import_watches(
                 );
                 it.action = Action::Overwrite;
 
-                let tag_ids = ensure_cached_tags(tx, ws, &tag_names, &mut tag_ids_by_lower).await?;
+                let resolved_tags =
+                    resolve_and_lock_tags(tx, ws, tag_names.iter().map(String::as_str)).await?;
+                let mut tag_ids = Vec::with_capacity(tag_names.len());
+                let mut seen_tag_ids = HashSet::with_capacity(tag_names.len());
+                for name in &tag_names {
+                    if let Some(tid) = resolved_tags.get(name)
+                        && seen_tag_ids.insert(*tid)
+                    {
+                        tag_ids.push(*tid);
+                    }
+                }
                 sqlx::query("DELETE FROM watch_tags WHERE watch_id = $1")
                     .bind(id)
                     .execute(&mut *tx)
@@ -556,13 +587,7 @@ async fn import_watches(
                 let next = first_run(&config, &rules.data.default_tz, None);
                 new_watches.push((id, config, next));
                 for name in tag_names {
-                    let lower = name.to_lowercase();
-                    if !tag_ids_by_lower.contains_key(&lower) {
-                        missing_tags
-                            .entry(lower.clone())
-                            .or_insert_with(|| name.clone());
-                    }
-                    new_watch_tags.push((id, lower));
+                    new_watch_tags.push((id, name));
                 }
                 for channel in resolved_channels {
                     new_watch_channels.push((id, channel));
@@ -585,17 +610,15 @@ async fn import_watches(
     if !new_watches.is_empty() {
         watches::create_batch(tx, ws, &new_watches).await?;
     }
-    if !missing_tags.is_empty() {
-        let names: Vec<String> = missing_tags.into_values().collect();
-        ensure_cached_tags(tx, ws, &names, &mut tag_ids_by_lower).await?;
-    }
     if !new_watch_tags.is_empty() {
+        let resolved_tags =
+            resolve_and_lock_tags(tx, ws, new_watch_tags.iter().map(|(_, n)| n.as_str())).await?;
         const PAIR_CHUNK: usize = 5000;
         for chunk in new_watch_tags.chunks(PAIR_CHUNK) {
             let mut w_ids = Vec::with_capacity(chunk.len());
             let mut t_ids = Vec::with_capacity(chunk.len());
-            for (wid, lower) in chunk {
-                if let Some(tid) = tag_ids_by_lower.get(lower) {
+            for (wid, name) in chunk {
+                if let Some(tid) = resolved_tags.get(name) {
                     w_ids.push(*wid);
                     t_ids.push(*tid);
                 }
@@ -632,54 +655,68 @@ async fn import_watches(
     Ok(())
 }
 
-/// Resolve `names` against the cached workspace tag map, creating any missing
-/// tags in bulk.
-async fn ensure_cached_tags(
+/// Bulk-resolve requested tag names in `ws`, creating any missing ones and
+/// locking all resolved `tags` rows `FOR SHARE` until commit so concurrent
+/// renames or deletions cannot mis-map or trigger FK violations. Uses
+/// PostgreSQL's `lower()` exclusively so matching is always consistent with
+/// `tags_workspace_name_idx` under any database collation (including `C`).
+async fn resolve_and_lock_tags<'a>(
     tx: &mut PgConnection,
     ws: WorkspaceId,
-    names: &[String],
-    cache: &mut HashMap<String, Uuid>,
-) -> sqlx::Result<Vec<Uuid>> {
-    let missing: Vec<&String> = names
-        .iter()
-        .filter(|n| !cache.contains_key(&n.to_lowercase()))
-        .collect();
-    if !missing.is_empty() {
+    names: impl IntoIterator<Item = &'a str>,
+) -> sqlx::Result<HashMap<String, Uuid>> {
+    let mut unique: Vec<&str> = names.into_iter().collect();
+    unique.sort_unstable();
+    unique.dedup();
+    if unique.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let mut resolved: HashMap<String, Uuid> = HashMap::with_capacity(unique.len());
+    for _ in 0..8 {
+        let remaining: Vec<&str> = unique
+            .iter()
+            .copied()
+            .filter(|n| !resolved.contains_key(*n))
+            .collect();
+        if remaining.is_empty() {
+            break;
+        }
+        let rows: Vec<(String, Uuid)> = sqlx::query_as(
+            "SELECT req.name, t.id \
+             FROM unnest($2::text[]) AS req(name) \
+             JOIN tags t ON t.workspace_id = $1 AND lower(t.name) = lower(req.name) \
+             ORDER BY t.id \
+             FOR SHARE OF t",
+        )
+        .bind(ws)
+        .bind(&remaining)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (name, id) in rows {
+            resolved.insert(name, id);
+        }
+        let missing: Vec<&str> = remaining
+            .into_iter()
+            .filter(|n| !resolved.contains_key(*n))
+            .collect();
+        if missing.is_empty() {
+            break;
+        }
         let ids: Vec<Uuid> = (0..missing.len()).map(|_| Uuid::new_v4()).collect();
-        let raw_names: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
         sqlx::query(
             "INSERT INTO tags (id, name, colour, workspace_id) \
              SELECT id, name, $3, $4 FROM unnest($1::uuid[], $2::text[]) AS t(id, name) \
              ON CONFLICT DO NOTHING",
         )
         .bind(&ids)
-        .bind(&raw_names)
+        .bind(&missing)
         .bind(tags::PALETTE[0].1)
         .bind(ws)
         .execute(&mut *tx)
         .await?;
-        let lowers: Vec<String> = missing.iter().map(|s| s.to_lowercase()).collect();
-        let found: Vec<(String, Uuid)> = sqlx::query_as(
-            "SELECT lower(name), id FROM tags \
-             WHERE workspace_id = $1 AND lower(name) = ANY($2)",
-        )
-        .bind(ws)
-        .bind(&lowers)
-        .fetch_all(&mut *tx)
-        .await?;
-        for (lower, id) in found {
-            cache.insert(lower, id);
-        }
     }
-    let mut out = Vec::with_capacity(names.len());
-    for name in names {
-        if let Some(id) = cache.get(&name.to_lowercase())
-            && !out.contains(id)
-        {
-            out.push(*id);
-        }
-    }
-    Ok(out)
+    Ok(resolved)
 }
 
 /// Trimmed, de-duplicated tag names, or why they cannot be used.

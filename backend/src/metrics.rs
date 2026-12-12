@@ -47,6 +47,7 @@ pub struct Metrics {
     pub prune_duration: Histogram,
     pub prune_last_success: Gauge,
     pub prune_failures: Counter,
+    pub worker_start: Gauge,
     registry: Registry,
 }
 
@@ -165,6 +166,12 @@ impl Metrics {
             "Scheduled retention prune passes that failed",
             prune_failures.clone(),
         );
+        let worker_start = Gauge::default();
+        registry.register(
+            "worker_start_timestamp_seconds",
+            "Unix timestamp when the worker's retention pruner started (worker only)",
+            worker_start.clone(),
+        );
         Self {
             checks,
             check_duration,
@@ -184,6 +191,7 @@ impl Metrics {
             prune_duration,
             prune_last_success,
             prune_failures,
+            worker_start,
             registry,
         }
     }
@@ -193,25 +201,32 @@ impl Metrics {
         self.check_duration.observe(seconds);
     }
 
-    /// Record a completed non-dry retention prune pass.
-    pub fn record_prune(
-        &self,
-        report: &crate::retention::Report,
-        duration_secs: f64,
-        finished_at_unix: i64,
-    ) {
-        for (kind, count) in [
-            ("changes", report.changes),
-            ("snapshots", report.snapshots),
-            ("error_snapshots", report.error_snapshots),
-            ("deliveries", report.deliveries),
-            ("audit_entries", report.audit_entries),
-        ] {
-            let n = u64::try_from(count).unwrap_or(0);
-            self.prune_rows.get_or_create(&[("kind", kind)]).inc_by(n);
+    /// Record rows and bytes freed by one committed non-dry deletion batch.
+    pub fn record_prune_batch(&self, kind: &'static str, rows: i64, bytes: i64) {
+        let rows = u64::try_from(rows).unwrap_or(0);
+        if rows > 0 {
+            self.prune_rows
+                .get_or_create(&[("kind", kind)])
+                .inc_by(rows);
         }
-        self.prune_bytes_freed
-            .inc_by(u64::try_from(report.bytes).unwrap_or(0));
+        let bytes = u64::try_from(bytes).unwrap_or(0);
+        if bytes > 0 {
+            self.prune_bytes_freed.inc_by(bytes);
+        }
+    }
+
+    /// Record completion of a full non-dry retention prune pass (duration and
+    /// last-success timestamp; row/byte deltas are already recorded per batch).
+    pub fn record_prune_success(&self, duration_secs: f64, finished_at_unix: i64) {
+        for kind in [
+            "changes",
+            "snapshots",
+            "error_snapshots",
+            "deliveries",
+            "audit_entries",
+        ] {
+            self.prune_rows.get_or_create(&[("kind", kind)]).inc_by(0);
+        }
         self.prune_duration.observe(duration_secs);
         self.prune_last_success.set(finished_at_unix);
     }
@@ -319,19 +334,14 @@ mod tests {
     #[test]
     fn renders_prune_metrics() {
         let m = Metrics::new();
-        let report = crate::retention::Report {
-            dry_run: false,
-            changes: 3,
-            snapshots: 5,
-            error_snapshots: 2,
-            deliveries: 4,
-            audit_entries: 7,
-            bytes: 4096,
-            started_at: None,
-            duration_ms: 120,
-        };
-        m.record_prune(&report, 0.12, 1_700_000_000);
+        m.record_prune_batch("changes", 3, 1024);
+        m.record_prune_batch("snapshots", 5, 2048);
+        m.record_prune_batch("error_snapshots", 2, 1024);
+        m.record_prune_batch("deliveries", 4, 0);
+        m.record_prune_batch("audit_entries", 7, 0);
+        m.record_prune_success(0.12, 1_700_000_000);
         m.prune_failures.inc();
+        m.worker_start.set(1_699_999_000);
         let text = m.render();
         assert!(
             text.contains("lookout_prune_rows_total{kind=\"changes\"} 3"),
@@ -367,5 +377,9 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("lookout_prune_failures_total 1"), "{text}");
+        assert!(
+            text.contains("lookout_worker_start_timestamp_seconds 1699999000"),
+            "{text}"
+        );
     }
 }

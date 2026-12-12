@@ -2064,3 +2064,265 @@ async fn export_then_import_round_trip_ten_thousand_watches() {
     let bad = send(&app, "GET", "/api/v1/export?offset=-1", None).await;
     assert_eq!(bad.status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn import_maps_existing_non_ascii_tag_under_c_locale() {
+    let Some(db) = support::db::TestDb::new_c_locale().await else {
+        return;
+    };
+    let folded: String = sqlx::query_scalar("SELECT lower('É')")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(folded, "É", "test DB must use C collation");
+
+    let app = app(db.pool.clone());
+    let created_tag = send(
+        &app,
+        "POST",
+        "/api/v1/tags",
+        Some(json!({"name": "É", "colour": "blue"})),
+    )
+    .await;
+    assert_eq!(
+        created_tag.status,
+        StatusCode::CREATED,
+        "{}",
+        created_tag.text
+    );
+    let tag_id: Uuid = created_tag.json["id"].as_str().unwrap().parse().unwrap();
+
+    // 1. New watch referencing existing non-ASCII tag `É`.
+    let doc = json!({
+        "format": "lookout-export",
+        "schema_version": 1,
+        "watches": [{
+            "name": "Accent",
+            "url": "https://accent.example/",
+            "interval_secs": 60,
+            "tags": ["É"]
+        }]
+    });
+    let r = raw(
+        &app,
+        "POST",
+        "/api/v1/import",
+        "application/json",
+        doc.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let watch_id: Uuid = r.json["report"]["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mapped: Vec<Uuid> = sqlx::query_scalar("SELECT tag_id FROM watch_tags WHERE watch_id = $1")
+        .bind(watch_id)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(mapped, vec![tag_id], "new watch must map to existing tag É");
+
+    // 2. Overwrite path referencing existing non-ASCII tag `É`.
+    let ow = raw(
+        &app,
+        "POST",
+        "/api/v1/import?conflict_policy=overwrite",
+        "application/json",
+        doc.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(ow.status, StatusCode::CREATED, "{}", ow.text);
+    let mapped_after: Vec<Uuid> =
+        sqlx::query_scalar("SELECT tag_id FROM watch_tags WHERE watch_id = $1")
+            .bind(watch_id)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        mapped_after,
+        vec![tag_id],
+        "overwritten watch must keep mapping to existing tag É"
+    );
+    assert_eq!(count(&db.pool, "SELECT count(*) FROM tags").await, 1);
+}
+
+#[tokio::test]
+async fn import_does_not_skip_watch_deleted_mid_import_and_resolves_renamed_tags() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let w1 = create(
+        &app,
+        json!({"url": "https://lock-first.example/", "interval_secs": 60}),
+    )
+    .await;
+    let w2 = create(
+        &app,
+        json!({"url": "https://deleted-mid.example/", "interval_secs": 60}),
+    )
+    .await;
+    let ops = send(
+        &app,
+        "POST",
+        "/api/v1/tags",
+        Some(json!({"name": "Ops", "colour": "green"})),
+    )
+    .await;
+    assert_eq!(ops.status, StatusCode::CREATED, "{}", ops.text);
+    let w1_id: Uuid = w1["id"].as_str().unwrap().parse().unwrap();
+    let w2_id: Uuid = w2["id"].as_str().unwrap().parse().unwrap();
+    let ops_id: Uuid = ops.json["id"].as_str().unwrap().parse().unwrap();
+
+    // Hold FOR UPDATE on w1 so the import blocks on w1's recheck AFTER its
+    // initial bulk lookup has already cached both w1 and w2.
+    let mut blocker = db.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM watches WHERE id = $1 FOR UPDATE")
+        .bind(w1_id)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+
+    let doc = json!({
+        "format": "lookout-export",
+        "schema_version": 1,
+        "watches": [
+            {"name": "First", "url": "https://lock-first.example/", "interval_secs": 60},
+            {"name": "Recreated", "url": "https://deleted-mid.example/", "interval_secs": 60, "tags": ["Ops"]}
+        ]
+    });
+    let import = tokio::spawn({
+        let app = app.clone();
+        async move {
+            raw(
+                &app,
+                "POST",
+                "/api/v1/import?conflict_policy=skip",
+                "application/json",
+                doc.to_string().into_bytes(),
+            )
+            .await
+        }
+    });
+
+    for _ in 0..100 {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' \
+               AND datname = current_database()",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        if waiting > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // While import is mid-transaction (after bulk lookup), delete w2 and rename Ops -> Archive.
+    let del = send(&app, "DELETE", &format!("/api/v1/watches/{w2_id}"), None).await;
+    assert_eq!(del.status, StatusCode::NO_CONTENT);
+    let ren = send(
+        &app,
+        "PATCH",
+        &format!("/api/v1/tags/{ops_id}"),
+        Some(json!({"name": "Archive"})),
+    )
+    .await;
+    assert_eq!(ren.status, StatusCode::OK, "{}", ren.text);
+
+    blocker.rollback().await.unwrap();
+
+    let r = import.await.unwrap();
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    // w1 skipped (still exists), w2 created (was deleted mid-import).
+    assert_eq!(r.json["summary"]["skipped"], 1, "{}", r.json);
+    assert_eq!(r.json["summary"]["created"], 1, "{}", r.json);
+
+    let recreated_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM watches WHERE url = 'https://deleted-mid.example/'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    let tag_names: Vec<String> = sqlx::query_scalar(
+        "SELECT t.name FROM watch_tags wt JOIN tags t ON t.id = wt.tag_id WHERE wt.watch_id = $1",
+    )
+    .bind(recreated_id)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        tag_names,
+        vec!["Ops"],
+        "watch must map to a fresh 'Ops' tag, not the renamed 'Archive' tag"
+    );
+}
+
+#[tokio::test]
+async fn import_deduplicates_channel_ids_and_avoids_bucket_tag_deadlock() {
+    let db = test_db!();
+    let app = app(db.pool.clone());
+    let ch = send(
+        &app,
+        "POST",
+        "/api/v1/channels",
+        Some(json!({
+            "kind": "webhook",
+            "name": "DupHook",
+            "url": "https://hooks.example/dup",
+            "secret": "0123456789abcdef0123"
+        })),
+    )
+    .await;
+    assert_eq!(ch.status, StatusCode::CREATED, "{}", ch.text);
+
+    // Concurrent imports with disjoint URLs in the same bucket (example.com/7 and /50)
+    // and overlapping top-level & watch tags must serialize cleanly without deadlocking.
+    let doc_a = json!({
+        "format": "lookout-export",
+        "schema_version": 1,
+        "tags": [{"name": "SharedTag", "colour": "#15803D"}],
+        "watches": [{
+            "name": "W7",
+            "url": "https://example.com/7",
+            "interval_secs": 60,
+            "tags": ["SharedTag"],
+            "channels": ["DupHook", "DupHook", "MissingHook"]
+        }]
+    });
+    let doc_b = json!({
+        "format": "lookout-export",
+        "schema_version": 1,
+        "tags": [{"name": "SharedTag", "colour": "#15803D"}],
+        "watches": [{
+            "name": "W50",
+            "url": "https://example.com/50",
+            "interval_secs": 60,
+            "tags": ["SharedTag"]
+        }]
+    });
+    let (ra, rb) = tokio::join!(
+        raw(
+            &app,
+            "POST",
+            "/api/v1/import",
+            "application/json",
+            doc_a.to_string().into_bytes()
+        ),
+        raw(
+            &app,
+            "POST",
+            "/api/v1/import",
+            "application/json",
+            doc_b.to_string().into_bytes()
+        ),
+    );
+    assert_eq!(ra.status, StatusCode::CREATED, "{}", ra.text);
+    assert_eq!(rb.status, StatusCode::CREATED, "{}", rb.text);
+    assert_eq!(count(&db.pool, "SELECT count(*) FROM watches").await, 2);
+    assert_eq!(
+        count(&db.pool, "SELECT count(*) FROM watch_channels").await,
+        1
+    );
+    assert_eq!(count(&db.pool, "SELECT count(*) FROM watch_tags").await, 2);
+}

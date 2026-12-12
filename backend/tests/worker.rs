@@ -468,3 +468,224 @@ async fn stale_claim_refuses_write_back_without_duplicates() {
     assert_eq!(deliveries, 1);
     assert_eq!(latest_etag.as_deref(), Some("\"v2\""));
 }
+
+#[tokio::test]
+async fn host_permit_wait_does_not_consume_check_deadline_and_renews_lease() {
+    let db = test_db!();
+    let server = FixtureServer::start().await;
+    let mut watch_ids = Vec::new();
+    for i in 0..4 {
+        let path = format!("/queued-{i}");
+        server.script(
+            &path,
+            [Step::html(&format!("<p>page {i}</p>")).delay(Duration::from_millis(180))],
+        );
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO watches (workspace_id, id, name, url, interval_secs) \
+             VALUES ('00000000-0000-0000-0000-000000000001', $1, $2, $3, 3600)",
+        )
+        .bind(id)
+        .bind(format!("queued-{i}"))
+        .bind(server.url(&path).as_str())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        watch_ids.push((id, path));
+    }
+
+    let make_fetcher = || {
+        Fetcher::new(
+            &FetchConfig {
+                timeout: Duration::from_secs(2),
+                max_body_bytes: 1024 * 1024,
+                max_redirects: 5,
+                attempts: 1,
+                user_agent: default_user_agent(),
+            },
+            SsrfPolicy {
+                allow: vec!["127.0.0.1/32".parse().unwrap()],
+                allow_private: false,
+            },
+        )
+        .unwrap()
+    };
+
+    // Four 180 ms checks share one host permit (per_host_concurrency = 1).
+    // The 4th check waits ~540 ms for the permit and finishes at ~720 ms —
+    // well past both the 250 ms lease and the 350 ms active execution deadline.
+    let config = WorkerConfig {
+        tick: Duration::from_millis(50),
+        batch: 10,
+        concurrency: 4,
+        per_host_concurrency: 1,
+        lease: Duration::from_millis(250),
+        respect_robots: false,
+        host_min_gap: Duration::ZERO,
+        ..WorkerConfig::default()
+    };
+    let (stop1, stopped1) = tokio::sync::oneshot::channel::<()>();
+    let w1 = tokio::spawn(
+        Worker::new(
+            db.pool.clone(),
+            make_fetcher(),
+            config.clone(),
+            Context::default(),
+        )
+        .with_deadline(Duration::from_millis(350))
+        .run(async {
+            let _ = stopped1.await;
+        }),
+    );
+
+    // Wait until Worker 1 has claimed all 4 watches, then start Worker 2 to
+    // verify leases stay renewed while watches wait for the host permit.
+    for _ in 0..40 {
+        let claimed: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM watches WHERE lease_until IS NOT NULL")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        if claimed == 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    let (stop2, stopped2) = tokio::sync::oneshot::channel::<()>();
+    let w2 = tokio::spawn(
+        Worker::new(db.pool.clone(), make_fetcher(), config, Context::default())
+            .with_deadline(Duration::from_millis(350))
+            .run(async {
+                let _ = stopped2.await;
+            }),
+    );
+
+    let mut done = false;
+    for _ in 0..80 {
+        let snaps: i64 = sqlx::query_scalar("SELECT count(*) FROM snapshots WHERE error IS NULL")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        if snaps == 4 {
+            done = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        done,
+        "all 4 watches queued on one host permit should finish"
+    );
+
+    stop1.send(()).unwrap();
+    stop2.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), w1)
+        .await
+        .expect("worker 1 stops")
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), w2)
+        .await
+        .expect("worker 2 stops")
+        .unwrap();
+
+    for (_, path) in &watch_ids {
+        assert_eq!(
+            server.hits(path),
+            1,
+            "{path} should be fetched exactly once (no timeout or lease steal)"
+        );
+    }
+}
+
+#[tokio::test]
+async fn queued_host_pacing_wait_extends_check_deadline() {
+    let db = test_db!();
+    let server = FixtureServer::start().await;
+    let mut paths = Vec::new();
+    for i in 0..4 {
+        let path = format!("/paced-{i}");
+        server.script(&path, [Step::html(&format!("<p>paced {i}</p>"))]);
+        sqlx::query(
+            "INSERT INTO watches (workspace_id, id, name, url, interval_secs) \
+             VALUES ('00000000-0000-0000-0000-000000000001', $1, $2, $3, 3600)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(format!("paced-{i}"))
+        .bind(server.url(&path).as_str())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        paths.push(path);
+    }
+
+    let fetcher = Fetcher::new(
+        &FetchConfig {
+            timeout: Duration::from_secs(2),
+            max_body_bytes: 1024 * 1024,
+            max_redirects: 5,
+            attempts: 1,
+            user_agent: default_user_agent(),
+        },
+        SsrfPolicy {
+            allow: vec!["127.0.0.1/32".parse().unwrap()],
+            allow_private: false,
+        },
+    )
+    .unwrap();
+
+    // All 4 checks acquire a host permit immediately (per_host_concurrency = 4)
+    // and reserve 180 ms slots on the same origin. The 4th check waits ~540 ms,
+    // exceeding both the 250 ms lease and the 280 ms active execution budget.
+    let config = WorkerConfig {
+        tick: Duration::from_millis(50),
+        batch: 10,
+        concurrency: 4,
+        per_host_concurrency: 4,
+        lease: Duration::from_millis(250),
+        respect_robots: false,
+        host_min_gap: Duration::from_millis(180),
+        ..WorkerConfig::default()
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let started = std::time::Instant::now();
+    let worker = tokio::spawn(
+        Worker::new(db.pool.clone(), fetcher, config, Context::default())
+            .with_deadline(Duration::from_millis(280))
+            .run(async {
+                let _ = stopped.await;
+            }),
+    );
+
+    let mut done = false;
+    for _ in 0..80 {
+        let snaps: i64 = sqlx::query_scalar("SELECT count(*) FROM snapshots WHERE error IS NULL")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        if snaps == 4 {
+            done = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        done,
+        "all 4 paced watches should finish without cancelling their reserved slots"
+    );
+    // 4 requests separated by 180 ms take at least 3 * 180 ms = 540 ms.
+    assert!(
+        elapsed >= Duration::from_millis(450),
+        "configured spacing should be preserved (elapsed: {elapsed:?})"
+    );
+
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), worker)
+        .await
+        .expect("worker stops")
+        .unwrap();
+
+    for path in &paths {
+        assert_eq!(server.hits(path), 1, "{path} should be fetched once");
+    }
+}

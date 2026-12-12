@@ -182,13 +182,18 @@ impl Fetcher {
         self
     }
 
-    /// Upper bound on how long one check's fetch (including retries, backoff,
-    /// inconsistent-304 recovery, robots.txt and per-host pacing) may run.
-    pub fn max_check_duration(&self, host_min_gap: Duration) -> Duration {
-        let attempts = self.retry.attempts.saturating_mul(2).saturating_add(1);
-        let per_attempt = self.timeout.saturating_add(host_min_gap);
-        per_attempt
-            .saturating_mul(attempts)
+    /// Maximum number of HTTP requests one check may make (initial attempts,
+    /// inconsistent-304 recovery attempts, plus one `/robots.txt` fetch).
+    pub fn max_requests_per_check(&self) -> u32 {
+        self.retry.attempts.saturating_mul(2).saturating_add(1)
+    }
+
+    /// Upper bound on how long one check's active work (HTTP attempts, retries,
+    /// backoff, inconsistent-304 recovery, robots.txt and write-back) may run,
+    /// excluding queued host-concurrency and per-origin pacing waits.
+    pub fn max_check_duration(&self) -> Duration {
+        self.timeout
+            .saturating_mul(self.max_requests_per_check())
             .saturating_add(self.retry.budget.saturating_mul(2))
             .saturating_add(Duration::from_secs(30))
     }

@@ -289,6 +289,8 @@ pub async fn prune(
         let (n, b) = drain(
             pool,
             batch,
+            "changes",
+            Some("deliveries"),
             |limit| {
                 format!(
                     "{ctes}, gone AS (SELECT id FROM prunable_changes LIMIT {limit}), \
@@ -309,6 +311,8 @@ pub async fn prune(
         let (n, b) = drain(
             pool,
             batch,
+            "snapshots",
+            None,
             |limit| {
                 format!(
                     "{ctes}, d AS (DELETE FROM snapshots WHERE id IN \
@@ -348,6 +352,7 @@ pub async fn prune(
             dry_run,
             batch,
             policy.errors_days,
+            "error_snapshots",
             "snapshots s",
             "s.error IS NOT NULL AND NOT EXISTS (SELECT 1 FROM changes c \
                  WHERE c.to_snapshot_id = s.id OR c.from_snapshot_id = s.id) \
@@ -382,6 +387,7 @@ pub async fn prune(
             dry_run,
             batch,
             policy.deliveries_days,
+            "deliveries",
             "alert_deliveries d",
             &finished,
             "0",
@@ -394,6 +400,7 @@ pub async fn prune(
         dry_run,
         batch,
         policy.audit_days,
+        "audit_entries",
         "audit_entries",
         "created_at",
         "0",
@@ -427,11 +434,7 @@ pub async fn prune(
         if removed > 0 {
             audit::record(pool, actor, "retention.pruned", "instance", None, &details).await?;
         }
-        crate::metrics::METRICS.record_prune(
-            &report,
-            elapsed.as_secs_f64(),
-            Utc::now().timestamp(),
-        );
+        crate::metrics::METRICS.record_prune_success(elapsed.as_secs_f64(), Utc::now().timestamp());
     }
     Ok(report)
 }
@@ -445,9 +448,13 @@ pub async fn last_run(pool: &PgPool) -> sqlx::Result<Option<Report>> {
 
 /// Run a batched delete until a batch comes back short. Each statement
 /// returns `(rows, bytes)` and optionally a third count (cascaded rows).
+/// Metrics are recorded per committed batch so a later failure cannot lose
+/// already-committed deletion counts.
 async fn drain(
     pool: &PgPool,
     batch: i64,
+    kind: &'static str,
+    extra_kind: Option<&'static str>,
     sql: impl Fn(i64) -> String,
     (days, keep, deliveries_days, errors_days): (i32, i32, i32, i32),
 ) -> sqlx::Result<((i64, i64), i64)> {
@@ -462,11 +469,19 @@ async fn drain(
             .fetch_one(pool)
             .await?;
         let n: i64 = row.try_get(0)?;
-        rows += n;
-        bytes += row.try_get::<i64, _>(1)?;
-        if row.len() > 2 {
-            extra += row.try_get::<Option<i64>, _>(2)?.unwrap_or(0);
+        let b: i64 = row.try_get(1)?;
+        let cascaded = if row.len() > 2 {
+            row.try_get::<Option<i64>, _>(2)?.unwrap_or(0)
+        } else {
+            0
+        };
+        crate::metrics::METRICS.record_prune_batch(kind, n, b);
+        if let Some(ek) = extra_kind {
+            crate::metrics::METRICS.record_prune_batch(ek, cascaded, 0);
         }
+        rows += n;
+        bytes += b;
+        extra += cascaded;
         if n < batch {
             return Ok(((rows, extra), bytes));
         }
@@ -475,11 +490,13 @@ async fn drain(
 
 /// Count or delete rows of `table` where `column < now() - days`.
 /// `predicate` ends with the timestamp column; `size` is a size expression.
+#[allow(clippy::too_many_arguments)]
 async fn by_age(
     pool: &PgPool,
     dry_run: bool,
     batch: i64,
     days: u32,
+    kind: &'static str,
     table: &str,
     predicate: &str,
     size: &str,
@@ -509,6 +526,7 @@ async fn by_age(
         .bind(days as i32)
         .fetch_one(pool)
         .await?;
+        crate::metrics::METRICS.record_prune_batch(kind, n, b);
         rows += n;
         bytes += b;
         if n < batch {

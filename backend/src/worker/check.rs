@@ -113,6 +113,20 @@ pub async fn run_with(
     politeness: &Politeness,
     watch: &Claimed,
 ) -> sqlx::Result<Outcome> {
+    run_with_on_pace(pool, fetcher, context, politeness, watch, &|_| {}).await
+}
+
+/// Like [`run_with`], invoking `on_pace` with each admitted per-origin pacing
+/// wait right before sleeping so the caller can extend its check deadline and
+/// lease heartbeat to cover queued reservations.
+pub(crate) async fn run_with_on_pace(
+    pool: &PgPool,
+    fetcher: &Fetcher,
+    context: &Context,
+    politeness: &Politeness,
+    watch: &Claimed,
+    on_pace: &(dyn Fn(Duration) + Sync),
+) -> sqlx::Result<Outcome> {
     let analysis = &context.analysis;
     let url = Url::parse(&watch.config.url);
     let host = url
@@ -139,14 +153,16 @@ pub async fn run_with(
     let mut fetched = match (&url, request) {
         (Err(e), _) => failed(FetchError::invalid_url(*e)),
         (_, Err(message)) => failed(FetchError::not_sent(message)),
-        (Ok(url), _) if !robots_allow(pool, fetcher, politeness, watch, url).await? => {
+        (Ok(url), _) if !robots_allow(pool, fetcher, politeness, watch, url, on_pace).await? => {
             failed(FetchError::new(FetchErrorKind::DisallowedByRobots))
         }
         (Ok(url), Ok(request)) => {
             let origin = url.origin().ascii_serialization();
             let (origin, gap) = (origin.as_str(), politeness.min_gap);
             fetcher
-                .fetch_request(url, &request, &validators, move || pace(pool, origin, gap))
+                .fetch_request(url, &request, &validators, move || {
+                    pace(pool, origin, gap, on_pace)
+                })
                 .await
         }
     };
@@ -327,12 +343,17 @@ fn failed(err: FetchError) -> FetchResult {
 
 /// Wait for this worker's turn on `origin`, `gap` after the previous request
 /// from any worker. A database hiccup never blocks the check.
-async fn pace(pool: &PgPool, origin: &str, gap: Duration) {
+async fn pace(pool: &PgPool, origin: &str, gap: Duration, on_pace: &(dyn Fn(Duration) + Sync)) {
     if gap.is_zero() {
         return;
     }
     match hosts::reserve_slot(pool, origin, gap).await {
-        Ok(wait) => tokio::time::sleep(wait).await,
+        Ok(wait) => {
+            if !wait.is_zero() {
+                on_pace(wait);
+                tokio::time::sleep(wait).await;
+            }
+        }
         Err(e) => tracing::warn!(error = %e, "could not reserve a request slot; fetching anyway"),
     }
 }
@@ -347,6 +368,7 @@ async fn robots_allow(
     politeness: &Politeness,
     watch: &Claimed,
     url: &Url,
+    on_pace: &(dyn Fn(Duration) + Sync),
 ) -> sqlx::Result<bool> {
     if !politeness.respect_robots || watch.config.ignore_robots {
         return Ok(true);
@@ -362,7 +384,7 @@ async fn robots_allow(
     let text = match fresh {
         Some(cached) => cached.robots_txt,
         None => {
-            pace(pool, &origin, politeness.min_gap).await;
+            pace(pool, &origin, politeness.min_gap, on_pace).await;
             let (status, text) = match fetcher.robots(url).await {
                 Some((status, body)) => {
                     (Some(status), (200..300).contains(&status).then_some(body))

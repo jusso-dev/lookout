@@ -31,6 +31,7 @@ When to use which:
 - **Commands:** `cargo test --locked` from `backend/` (or `make test-backend`). CI also runs `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, and Rust coverage reporting (`cargo llvm-cov`).
 - **Coverage locally:** install `llvm-tools-preview` (`rustup component add llvm-tools-preview`) and `cargo-llvm-cov`, then run from `backend/` with `DATABASE_URL` set:
   ```bash
+  mkdir -p coverage
   cargo llvm-cov --locked --lcov --output-path coverage/lcov.info
   cargo llvm-cov report --summary-only
   ```

@@ -5,11 +5,12 @@ pub mod check;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sqlx::PgPool;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::Instant;
 
 use crate::config::{DataConfig, WorkerConfig};
 use crate::db::watches::{self, Claimed};
@@ -58,6 +59,8 @@ pub struct Worker {
     /// Watches claimed and not yet finished (`watch_id -> lease_token`),
     /// released on shutdown.
     in_flight: Mutex<HashMap<Uuid, Uuid>>,
+    /// Optional override for the per-check active execution budget (used by tests).
+    deadline_override: Option<Duration>,
 }
 
 impl Worker {
@@ -75,7 +78,14 @@ impl Worker {
             config,
             context: context.into(),
             in_flight: Mutex::default(),
+            deadline_override: None,
         }
+    }
+
+    /// Override the per-check active execution deadline (tests use a short budget).
+    pub fn with_deadline(mut self, deadline: Duration) -> Self {
+        self.deadline_override = Some(deadline);
+        self
     }
 
     /// Prune old data every `data.prune_interval` until `shutdown`.
@@ -84,6 +94,7 @@ impl Worker {
         data: DataConfig,
         shutdown: impl std::future::Future<Output = ()>,
     ) {
+        METRICS.worker_start.set(chrono::Utc::now().timestamp());
         let mut ticker = tokio::time::interval(data.prune_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         tokio::pin!(shutdown);
@@ -206,66 +217,112 @@ impl Worker {
     }
 
     fn check_deadline(&self) -> Duration {
-        self.fetcher
-            .max_check_duration(self.config.host_min_gap)
-            .max(self.config.lease)
+        self.deadline_override
+            .unwrap_or_else(|| self.fetcher.max_check_duration().max(self.config.lease))
+    }
+
+    /// Upper bound on waiting for a per-host concurrency permit before giving
+    /// up and releasing the claim. Sized for all local concurrency waves on
+    /// one host so normal queueing never aborts admission.
+    fn host_permit_wait_cap(&self, exec_budget: Duration) -> Duration {
+        let per_host = self.config.per_host_concurrency.max(1);
+        let waves = self.config.concurrency.div_ceil(per_host).max(1) as u32;
+        let pacing_per_wave = self
+            .config
+            .host_min_gap
+            .saturating_mul(self.fetcher.max_requests_per_check())
+            .saturating_mul(self.config.concurrency.max(1) as u32);
+        exec_budget
+            .saturating_add(pacing_per_wave)
+            .saturating_mul(waves)
     }
 
     async fn check(&self, watch: Claimed) {
-        let deadline = self.check_deadline();
+        let exec_budget = self.check_deadline();
+        let permit_wait_cap = self.host_permit_wait_cap(exec_budget);
+        let (deadline_tx, deadline_rx) = watch::channel(Instant::now() + permit_wait_cap);
         let heartbeat = spawn_lease_heartbeat(
             self.pool.clone(),
             watch.id,
             watch.lease_token,
             self.config.lease,
-            deadline,
+            deadline_rx.clone(),
         );
-        let run = async {
-            let host = url::Url::parse(&watch.config.url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_owned))
-                .unwrap_or_default();
-            let _host_permit = self.hosts.acquire(&host).await;
-            let politeness = Politeness {
-                min_gap: self.config.host_min_gap,
-                respect_robots: self.config.respect_robots,
-            };
-            check::run_with(
-                &self.pool,
-                &self.fetcher,
-                &self.context,
-                &politeness,
-                &watch,
-            )
-            .await
-        };
-        match tokio::time::timeout(deadline, run).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => {
-                // The lease expires and another tick retries the watch.
-                tracing::error!(watch_id = %watch.id, error = %e, "check could not be recorded");
-            }
-            Err(_) => {
-                drop(heartbeat);
-                tracing::warn!(
-                    watch_id = %watch.id,
-                    deadline_secs = deadline.as_secs(),
-                    "check exceeded overall deadline; releasing claim"
-                );
-                if let Err(e) =
-                    watches::release_claims(&self.pool, &[(watch.id, watch.lease_token)]).await
-                {
-                    tracing::error!(
+        let host = url::Url::parse(&watch.config.url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_default();
+        // Acquire the per-host permit BEFORE starting the execution budget,
+        // keeping the lease renewed while waiting in the host queue.
+        let host_permit =
+            match tokio::time::timeout(permit_wait_cap, self.hosts.acquire(&host)).await {
+                Ok(permit) => permit,
+                Err(_) => {
+                    drop(heartbeat);
+                    tracing::warn!(
                         watch_id = %watch.id,
-                        error = %e,
-                        "could not release timed-out claim; it will expire with the lease"
+                        wait_cap_secs = permit_wait_cap.as_secs(),
+                        "check timed out waiting for host permit; releasing claim"
                     );
+                    self.release_timed_out_claim(&watch).await;
+                    return;
                 }
-                self.remove_in_flight(watch.id, watch.lease_token);
-                return;
+            };
+
+        // Start the active execution budget now that the host permit is held,
+        // and extend both the deadline and heartbeat stop bound whenever a
+        // queued per-origin pacing reservation requires waiting.
+        let _ = deadline_tx.send(Instant::now() + exec_budget);
+        let politeness = Politeness {
+            min_gap: self.config.host_min_gap,
+            respect_robots: self.config.respect_robots,
+        };
+        let on_pace = |wait: Duration| {
+            deadline_tx.send_modify(|deadline| {
+                *deadline += wait;
+            });
+        };
+        let run = check::run_with_on_pace(
+            &self.pool,
+            &self.fetcher,
+            &self.context,
+            &politeness,
+            &watch,
+            &on_pace,
+        );
+        let timed_out = tokio::select! {
+            result = run => {
+                if let Err(e) = result {
+                    // The lease expires and another tick retries the watch.
+                    tracing::error!(watch_id = %watch.id, error = %e, "check could not be recorded");
+                }
+                false
             }
-        }
+            () = wait_for_deadline(deadline_rx) => true,
+        };
         drop(heartbeat);
+        drop(host_permit);
+        if timed_out {
+            tracing::warn!(
+                watch_id = %watch.id,
+                deadline_secs = exec_budget.as_secs(),
+                "check exceeded execution deadline; releasing claim"
+            );
+            self.release_timed_out_claim(&watch).await;
+            return;
+        }
+        self.remove_in_flight(watch.id, watch.lease_token);
+    }
+
+    async fn release_timed_out_claim(&self, watch: &Claimed) {
+        if let Err(e) = watches::release_claims(&self.pool, &[(watch.id, watch.lease_token)]).await
+        {
+            tracing::error!(
+                watch_id = %watch.id,
+                error = %e,
+                "could not release timed-out claim; it will expire with the lease"
+            );
+        }
         self.remove_in_flight(watch.id, watch.lease_token);
     }
 
@@ -273,6 +330,28 @@ impl Worker {
         let mut in_flight = self.in_flight.lock().expect("in flight");
         if in_flight.get(&id) == Some(&lease_token) {
             in_flight.remove(&id);
+        }
+    }
+}
+
+/// Wait until the current deadline in `rx` elapses, re-arming whenever the
+/// deadline is updated (for example after host-permit admission or a queued
+/// per-origin pacing reservation).
+async fn wait_for_deadline(mut rx: watch::Receiver<Instant>) {
+    loop {
+        let target = *rx.borrow_and_update();
+        tokio::select! {
+            () = tokio::time::sleep_until(target) => {
+                if *rx.borrow() <= target {
+                    return;
+                }
+            }
+            changed = rx.changed() => {
+                if changed.is_err() {
+                    tokio::time::sleep_until(target).await;
+                    return;
+                }
+            }
         }
     }
 }
@@ -287,16 +366,16 @@ impl Drop for AbortOnDrop {
 }
 
 /// Renew a watch's lease at a third of the lease period while a check is in
-/// flight, bounded by `deadline`. Stops immediately if the claim is lost.
+/// flight, bounded by the dynamic deadline in `stop_at`. Stops immediately if
+/// the claim is lost.
 fn spawn_lease_heartbeat(
     pool: PgPool,
     watch_id: Uuid,
     lease_token: Uuid,
     lease: Duration,
-    deadline: Duration,
+    stop_at: watch::Receiver<Instant>,
 ) -> AbortOnDrop {
     let renew_every = (lease / 3).max(Duration::from_millis(50));
-    let stop_at = Instant::now() + deadline;
     AbortOnDrop(tokio::spawn(async move {
         let mut ticker = tokio::time::interval(renew_every);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -304,7 +383,7 @@ fn spawn_lease_heartbeat(
         ticker.tick().await;
         loop {
             ticker.tick().await;
-            if Instant::now() >= stop_at {
+            if Instant::now() >= *stop_at.borrow() {
                 break;
             }
             match watches::renew_lease(&pool, watch_id, lease_token, lease).await {

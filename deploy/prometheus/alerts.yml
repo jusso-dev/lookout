@@ -32,7 +32,17 @@ groups:
         annotations:
           summary: No checks have run for 30 minutes; is the worker up?
       - alert: LookoutPruneStale
-        expr: lookout_prune_last_success_timestamp_seconds > 0 and (time() - lookout_prune_last_success_timestamp_seconds) > 86400
+        # Requires worker targets to be scraped with job="lookout-worker" (see docs/metrics.md).
+        expr: >-
+          (
+            lookout_prune_last_success_timestamp_seconds{job="lookout-worker"} > 0
+            and (time() - lookout_prune_last_success_timestamp_seconds{job="lookout-worker"}) > 86400
+          )
+          or (
+            lookout_prune_last_success_timestamp_seconds{job="lookout-worker"} == 0
+            and lookout_worker_start_timestamp_seconds{job="lookout-worker"} > 0
+            and (time() - lookout_worker_start_timestamp_seconds{job="lookout-worker"}) > 86400
+          )
         for: 1h
         labels: { severity: warning }
         annotations:

@@ -46,8 +46,26 @@ impl TestDb {
         Some(db)
     }
 
+    /// A fresh migrated database initialised with C collation (`LC_COLLATE = 'C'`,
+    /// `LC_CTYPE = 'C'`), for testing locale-sensitive SQL such as `lower()`.
+    #[allow(dead_code)]
+    pub async fn new_c_locale() -> Option<Self> {
+        let db = Self::create_with_clause(
+            "TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'",
+        )
+        .await?;
+        lookout::db::migrate(&db.pool)
+            .await
+            .expect("apply migrations");
+        Some(db)
+    }
+
     /// A fresh database with no migrations applied.
     pub async fn unmigrated() -> Option<Self> {
+        Self::create_with_clause("").await
+    }
+
+    async fn create_with_clause(clause: &str) -> Option<Self> {
         let Some(url) = server_url() else {
             if std::env::var_os("CI").is_some() {
                 panic!("DATABASE_URL or TEST_DATABASE_URL must be set in CI");
@@ -61,7 +79,12 @@ impl TestDb {
             .connect()
             .await
             .expect("connect to test Postgres server");
-        conn.execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+        let ddl = if clause.is_empty() {
+            format!("CREATE DATABASE {name}")
+        } else {
+            format!("CREATE DATABASE {name} {clause}")
+        };
+        conn.execute(sqlx::AssertSqlSafe(ddl))
             .await
             .expect("create test database");
         conn.close().await.ok();
