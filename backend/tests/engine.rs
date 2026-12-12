@@ -251,7 +251,11 @@ async fn robots_txt_is_cached_and_respected_with_an_override() {
 #[tokio::test]
 async fn host_slots_are_spaced_across_workers() {
     let db = test_db!();
-    let gap = Duration::from_millis(100);
+    // A wide gap: nothing sleeps (reserve_slot only returns the wait), and
+    // it keeps a lost reservation (one gap short) far outside the drift a
+    // slow runner adds between the batch's first and last statement. With
+    // 100 ms gaps that drift alone failed CI.
+    let gap = Duration::from_secs(10);
     // Fifty concurrent reservations (as from many workers) each take their
     // own slot: none is lost, so the next free slot ends up 50 gaps out and
     // the longest wait is about 49 gaps.
@@ -269,9 +273,12 @@ async fn host_slots_are_spaced_across_workers() {
     .fetch_one(&db.pool)
     .await
     .unwrap();
-    assert!(ahead > 4.5 && ahead <= 5.0, "next slot {ahead}s ahead");
+    assert!(ahead > 495.0 && ahead <= 500.0, "next slot {ahead}s ahead");
     let longest = waits.iter().max().unwrap();
-    assert!(*longest > gap * 45 && *longest <= gap * 49, "{longest:?}");
+    assert!(
+        *longest > Duration::from_secs(485) && *longest <= gap * 49,
+        "{longest:?}"
+    );
     // Another origin is independent.
     let other = hosts::reserve_slot(&db.pool, "https://two.example", gap)
         .await
