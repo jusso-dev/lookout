@@ -519,10 +519,10 @@
           "min_severity": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Severity"
               },
               {
-                "$ref": "#/components/schemas/Severity"
+                "type": "null"
               }
             ]
           },
@@ -625,10 +625,10 @@
           "min_severity": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Severity"
               },
               {
-                "$ref": "#/components/schemas/Severity"
+                "type": "null"
               }
             ]
           },
@@ -685,10 +685,10 @@
           "role": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Role"
               },
               {
-                "$ref": "#/components/schemas/Role"
+                "type": "null"
               }
             ]
           }
@@ -1185,10 +1185,10 @@
           "user": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/User"
               },
               {
-                "$ref": "#/components/schemas/User"
+                "type": "null"
               }
             ]
           },
@@ -1583,10 +1583,10 @@
           "last_prune": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/PruneReport"
               },
               {
-                "$ref": "#/components/schemas/PruneReport"
+                "type": "null"
               }
             ]
           },
@@ -1678,10 +1678,10 @@
           "schedule": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ScheduleSpec"
               },
               {
-                "$ref": "#/components/schemas/ScheduleSpec"
+                "type": "null"
               }
             ]
           }
@@ -1718,10 +1718,10 @@
           "active_hours": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ActiveHours"
               },
               {
-                "$ref": "#/components/schemas/ActiveHours"
+                "type": "null"
               }
             ]
           },
@@ -1826,10 +1826,10 @@
           "role": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Role"
               },
               {
-                "$ref": "#/components/schemas/Role"
+                "type": "null"
               }
             ]
           },
@@ -1839,20 +1839,20 @@
           "user": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/User"
               },
               {
-                "$ref": "#/components/schemas/User"
+                "type": "null"
               }
             ]
           },
           "workspace": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/WorkspaceRef"
               },
               {
-                "$ref": "#/components/schemas/WorkspaceRef"
+                "type": "null"
               }
             ]
           }
@@ -2316,10 +2316,10 @@
           "alert_min_severity": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Severity"
               },
               {
-                "$ref": "#/components/schemas/Severity"
+                "type": "null"
               }
             ]
           },
@@ -2545,10 +2545,10 @@
           "alert_min_severity": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Severity"
               },
               {
-                "$ref": "#/components/schemas/Severity"
+                "type": "null"
               }
             ]
           },
@@ -2646,10 +2646,10 @@
           "request": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/RequestInput"
               },
               {
-                "$ref": "#/components/schemas/RequestInput"
+                "type": "null"
               }
             ]
           },
@@ -2670,10 +2670,10 @@
           "schedule": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ScheduleSpec"
               },
               {
-                "$ref": "#/components/schemas/ScheduleSpec"
+                "type": "null"
               }
             ]
           },
@@ -2701,10 +2701,10 @@
           "trigger_rules": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/TriggerRules"
               },
               {
-                "$ref": "#/components/schemas/TriggerRules"
+                "type": "null"
               }
             ]
           },
@@ -2827,10 +2827,10 @@
           "alert_min_severity": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Severity"
               },
               {
-                "$ref": "#/components/schemas/Severity"
+                "type": "null"
               }
             ]
           },
@@ -2931,10 +2931,10 @@
           "request": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/RequestInput"
               },
               {
-                "$ref": "#/components/schemas/RequestInput"
+                "type": "null"
               }
             ]
           },
@@ -2955,10 +2955,10 @@
           "schedule": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/ScheduleSpec"
               },
               {
-                "$ref": "#/components/schemas/ScheduleSpec"
+                "type": "null"
               }
             ]
           },
@@ -2986,10 +2986,10 @@
           "trigger_rules": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/TriggerRules"
               },
               {
-                "$ref": "#/components/schemas/TriggerRules"
+                "type": "null"
               }
             ]
           },
