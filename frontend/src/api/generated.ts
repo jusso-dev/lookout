@@ -1001,7 +1001,7 @@ export interface components {
     ChannelCreateRequest: {
       enabled?: boolean | null;
       kind: string;
-      min_severity?: null | components["schemas"]["Severity"];
+      min_severity?: components["schemas"]["Severity"] | null;
       name?: string | null;
       secret?: string | null;
       to?: string[] | null;
@@ -1023,7 +1023,7 @@ export interface components {
     };
     ChannelUpdateRequest: {
       enabled?: boolean | null;
-      min_severity?: null | components["schemas"]["Severity"];
+      min_severity?: components["schemas"]["Severity"] | null;
       name?: string | null;
       secret?: string | null;
       to?: string[] | null;
@@ -1035,7 +1035,7 @@ export interface components {
       /** Format: int32 */
       expires_in_days?: number | null;
       name: string;
-      role?: null | components["schemas"]["Role"];
+      role?: components["schemas"]["Role"] | null;
     };
     CreateWorkspaceRequest: {
       name: string;
@@ -1159,7 +1159,7 @@ export interface components {
     Me: {
       auth_mode: components["schemas"]["AuthMode"];
       role: components["schemas"]["Role"];
-      user?: null | components["schemas"]["User"];
+      user?: components["schemas"]["User"] | null;
       workspace: components["schemas"]["WorkspaceRef"];
       workspaces: components["schemas"]["Workspace"][];
     };
@@ -1289,7 +1289,7 @@ export interface components {
     RetentionSettings: {
       defaults: components["schemas"]["RetentionPolicy"];
       effective: components["schemas"]["RetentionPolicy"];
-      last_prune?: null | components["schemas"]["PruneReport"];
+      last_prune?: components["schemas"]["PruneReport"] | null;
       overrides: components["schemas"]["RetentionOverrides"];
     };
     /** @enum {string} */
@@ -1311,7 +1311,7 @@ export interface components {
     SchedulePreviewRequest: {
       /** Format: int32 */
       interval_secs?: number | null;
-      schedule?: null | components["schemas"]["ScheduleSpec"];
+      schedule?: components["schemas"]["ScheduleSpec"] | null;
     };
     SchedulePreviewResponse: {
       description?: string | null;
@@ -1319,7 +1319,7 @@ export interface components {
       schedule: components["schemas"]["ScheduleSpec"];
     };
     ScheduleSpec: {
-      active_hours?: null | components["schemas"]["ActiveHours"];
+      active_hours?: components["schemas"]["ActiveHours"] | null;
       cron?: string | null;
       kind?: string | null;
       timezone?: string | null;
@@ -1345,10 +1345,10 @@ export interface components {
       auth_mode: components["schemas"]["AuthMode"];
       authenticated: boolean;
       csrf_token?: string | null;
-      role?: null | components["schemas"]["Role"];
+      role?: components["schemas"]["Role"] | null;
       setup_required: boolean;
-      user?: null | components["schemas"]["User"];
-      workspace?: null | components["schemas"]["WorkspaceRef"];
+      user?: components["schemas"]["User"] | null;
+      workspace?: components["schemas"]["WorkspaceRef"] | null;
     };
     SetBaselineRequest: {
       /** Format: uuid */
@@ -1467,7 +1467,7 @@ export interface components {
     };
     Watch: {
       ai_enabled: boolean;
-      alert_min_severity?: null | components["schemas"]["Severity"];
+      alert_min_severity?: components["schemas"]["Severity"] | null;
       /** Format: uuid */
       baseline_snapshot_id?: string | null;
       /** Format: int32 */
@@ -1523,7 +1523,7 @@ export interface components {
     };
     WatchCreateRequest: {
       ai_enabled?: boolean | null;
-      alert_min_severity?: null | components["schemas"]["Severity"];
+      alert_min_severity?: components["schemas"]["Severity"] | null;
       enabled?: boolean | null;
       exclude_selectors?: string[] | null;
       extract_mode?: string | null;
@@ -1538,17 +1538,17 @@ export interface components {
       interval_secs: number;
       json_path?: string | null;
       name?: string | null;
-      request?: null | components["schemas"]["RequestInput"];
+      request?: components["schemas"]["RequestInput"] | null;
       /** Format: int32 */
       retention_days?: number | null;
       /** Format: int32 */
       retention_snapshots?: number | null;
-      schedule?: null | components["schemas"]["ScheduleSpec"];
+      schedule?: components["schemas"]["ScheduleSpec"] | null;
       script_allowlist?: string[] | null;
       severity_overrides?: {
         [key: string]: components["schemas"]["Severity"];
       } | null;
-      trigger_rules?: null | components["schemas"]["TriggerRules"];
+      trigger_rules?: components["schemas"]["TriggerRules"] | null;
       url: string;
     };
     WatchList: {
@@ -1583,7 +1583,7 @@ export interface components {
     };
     WatchUpdateRequest: {
       ai_enabled?: boolean | null;
-      alert_min_severity?: null | components["schemas"]["Severity"];
+      alert_min_severity?: components["schemas"]["Severity"] | null;
       enabled?: boolean | null;
       exclude_selectors?: string[] | null;
       extract_mode?: string | null;
@@ -1598,17 +1598,17 @@ export interface components {
       interval_secs?: number | null;
       json_path?: string | null;
       name?: string | null;
-      request?: null | components["schemas"]["RequestInput"];
+      request?: components["schemas"]["RequestInput"] | null;
       /** Format: int32 */
       retention_days?: number | null;
       /** Format: int32 */
       retention_snapshots?: number | null;
-      schedule?: null | components["schemas"]["ScheduleSpec"];
+      schedule?: components["schemas"]["ScheduleSpec"] | null;
       script_allowlist?: string[] | null;
       severity_overrides?: {
         [key: string]: components["schemas"]["Severity"];
       } | null;
-      trigger_rules?: null | components["schemas"]["TriggerRules"];
+      trigger_rules?: components["schemas"]["TriggerRules"] | null;
       url?: string | null;
     };
     Workspace: {
