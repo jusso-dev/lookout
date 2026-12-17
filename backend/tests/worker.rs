@@ -478,7 +478,7 @@ async fn host_permit_wait_does_not_consume_check_deadline_and_renews_lease() {
         let path = format!("/queued-{i}");
         server.script(
             &path,
-            [Step::html(&format!("<p>page {i}</p>")).delay(Duration::from_millis(180))],
+            [Step::html(&format!("<p>page {i}</p>")).delay(Duration::from_millis(250))],
         );
         let id = Uuid::new_v4();
         sqlx::query(
@@ -511,15 +511,15 @@ async fn host_permit_wait_does_not_consume_check_deadline_and_renews_lease() {
         .unwrap()
     };
 
-    // Four 180 ms checks share one host permit (per_host_concurrency = 1).
-    // The 4th check waits ~540 ms for the permit and finishes at ~720 ms —
-    // well past both the 250 ms lease and the 350 ms active execution deadline.
+    // Four 250 ms checks share one host permit (per_host_concurrency = 1).
+    // The 4th check waits ~750 ms for the permit and finishes at ~1000 ms —
+    // well past both the 400 ms lease and the 550 ms active execution deadline.
     let config = WorkerConfig {
         tick: Duration::from_millis(50),
         batch: 10,
         concurrency: 4,
         per_host_concurrency: 1,
-        lease: Duration::from_millis(250),
+        lease: Duration::from_millis(400),
         respect_robots: false,
         host_min_gap: Duration::ZERO,
         ..WorkerConfig::default()
@@ -532,7 +532,7 @@ async fn host_permit_wait_does_not_consume_check_deadline_and_renews_lease() {
             config.clone(),
             Context::default(),
         )
-        .with_deadline(Duration::from_millis(350))
+        .with_deadline(Duration::from_millis(550))
         .run(async {
             let _ = stopped1.await;
         }),
@@ -554,7 +554,7 @@ async fn host_permit_wait_does_not_consume_check_deadline_and_renews_lease() {
     let (stop2, stopped2) = tokio::sync::oneshot::channel::<()>();
     let w2 = tokio::spawn(
         Worker::new(db.pool.clone(), make_fetcher(), config, Context::default())
-            .with_deadline(Duration::from_millis(350))
+            .with_deadline(Duration::from_millis(550))
             .run(async {
                 let _ = stopped2.await;
             }),
@@ -634,23 +634,23 @@ async fn queued_host_pacing_wait_extends_check_deadline() {
     .unwrap();
 
     // All 4 checks acquire a host permit immediately (per_host_concurrency = 4)
-    // and reserve 180 ms slots on the same origin. The 4th check waits ~540 ms,
-    // exceeding both the 250 ms lease and the 280 ms active execution budget.
+    // and reserve 250 ms slots on the same origin. The 4th check waits ~750 ms,
+    // exceeding both the 400 ms lease and the 450 ms active execution budget.
     let config = WorkerConfig {
         tick: Duration::from_millis(50),
         batch: 10,
         concurrency: 4,
         per_host_concurrency: 4,
-        lease: Duration::from_millis(250),
+        lease: Duration::from_millis(400),
         respect_robots: false,
-        host_min_gap: Duration::from_millis(180),
+        host_min_gap: Duration::from_millis(250),
         ..WorkerConfig::default()
     };
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let started = std::time::Instant::now();
     let worker = tokio::spawn(
         Worker::new(db.pool.clone(), fetcher, config, Context::default())
-            .with_deadline(Duration::from_millis(280))
+            .with_deadline(Duration::from_millis(450))
             .run(async {
                 let _ = stopped.await;
             }),
@@ -673,9 +673,9 @@ async fn queued_host_pacing_wait_extends_check_deadline() {
         done,
         "all 4 paced watches should finish without cancelling their reserved slots"
     );
-    // 4 requests separated by 180 ms take at least 3 * 180 ms = 540 ms.
+    // 4 requests separated by 250 ms take at least 3 * 250 ms = 750 ms.
     assert!(
-        elapsed >= Duration::from_millis(450),
+        elapsed >= Duration::from_millis(650),
         "configured spacing should be preserved (elapsed: {elapsed:?})"
     );
 
