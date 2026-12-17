@@ -1,3 +1,5 @@
+import { t } from "../i18n";
+
 export interface SpinnerProps {
   size?: "sm" | "md";
   label?: string;
@@ -5,7 +7,11 @@ export interface SpinnerProps {
   decorative?: boolean;
 }
 
-export function Spinner({ size = "md", label = "Loading", decorative = false }: SpinnerProps) {
+export function Spinner({
+  size = "md",
+  label = t("common.loading"),
+  decorative = false,
+}: SpinnerProps) {
   if (decorative) return <span className={`spinner spinner-${size}`} aria-hidden="true" />;
   return (
     <span role="status" className="spinner-wrap">

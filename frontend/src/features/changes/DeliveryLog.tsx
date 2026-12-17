@@ -5,6 +5,7 @@ import { Link } from "../../components/Link";
 import { Skeleton } from "../../components/Skeleton";
 import { Table, type Column } from "../../components/Table";
 import { Time } from "../../components/Time";
+import { channelKindLabel, formatNumber, t, type MessageKey } from "../../i18n";
 import { useChangeDeliveries } from "./hooks";
 
 const STATUS_TONE: Record<string, BadgeTone> = {
@@ -14,16 +15,24 @@ const STATUS_TONE: Record<string, BadgeTone> = {
   dead: "danger",
 };
 
-const STATUS_HELP: Record<string, string> = {
-  pending: "waiting to send",
-  failed: "will retry",
-  dead: "gave up",
+const STATUS_LABEL_KEY: Record<string, MessageKey> = {
+  sent: "delivery.status.sent",
+  pending: "delivery.status.pending",
+  failed: "delivery.status.failed",
+  dead: "delivery.status.dead",
+};
+
+const STATUS_HELP_KEY: Record<string, MessageKey> = {
+  pending: "delivery.help.pending",
+  failed: "delivery.help.failed",
+  dead: "delivery.help.dead",
 };
 
 export function DeliveryStatusBadge({ status }: { status: string }) {
+  const labelKey = STATUS_LABEL_KEY[status];
   return (
-    <Badge tone={STATUS_TONE[status] ?? "neutral"} srPrefix="Delivery:">
-      {status}
+    <Badge tone={STATUS_TONE[status] ?? "neutral"} srPrefix={t("delivery.statusPrefix")}>
+      {labelKey ? t(labelKey) : status}
     </Badge>
   );
 }
@@ -31,64 +40,70 @@ export function DeliveryStatusBadge({ status }: { status: string }) {
 const COLUMNS: Column<Delivery>[] = [
   {
     key: "channel",
-    label: "Channel",
-    header: "Channel",
+    label: t("delivery.colChannel"),
+    header: t("delivery.colChannel"),
     rowHeader: true,
     cell: (d) => (
       <span className="watch-cell">
         <Link to="/channels">{d.channel_name}</Link>
-        <span className="muted">{d.channel_kind}</span>
+        <span className="muted">{channelKindLabel(d.channel_kind)}</span>
       </span>
     ),
   },
   {
     key: "status",
-    label: "Status",
-    header: "Status",
-    cell: (d) => (
-      <span className="row">
-        <DeliveryStatusBadge status={d.status} />
-        {STATUS_HELP[d.status] ? <span className="muted">{STATUS_HELP[d.status]}</span> : null}
-      </span>
-    ),
+    label: t("common.status"),
+    header: t("common.status"),
+    cell: (d) => {
+      const helpKey = STATUS_HELP_KEY[d.status];
+      return (
+        <span className="row">
+          <DeliveryStatusBadge status={d.status} />
+          {helpKey ? <span className="muted">{t(helpKey)}</span> : null}
+        </span>
+      );
+    },
   },
   {
     key: "attempts",
-    label: "Attempts",
-    header: "Attempts",
+    label: t("delivery.colAttempts"),
+    header: t("delivery.colAttempts"),
     className: "num",
-    cell: (d) => d.attempts,
+    cell: (d) => formatNumber(d.attempts),
   },
   {
     key: "result",
-    label: "Last result",
-    header: "Last result",
+    label: t("delivery.colLastResult"),
+    header: t("delivery.colLastResult"),
     cell: (d) =>
       d.last_error || d.last_status_code ? (
         <span className="stack-sm">
-          {d.last_status_code ? <span className="mono">HTTP {d.last_status_code}</span> : null}
+          {d.last_status_code ? (
+            <span className="mono">{t("common.httpStatus", { code: d.last_status_code })}</span>
+          ) : null}
           {d.last_error ? <code className="delivery-error">{d.last_error}</code> : null}
         </span>
       ) : (
-        <span className="muted">-</span>
+        <span className="muted">{t("common.dash")}</span>
       ),
   },
   {
     key: "when",
-    label: "When",
-    header: "When",
+    label: t("delivery.colWhen"),
+    header: t("delivery.colWhen"),
     cell: (d) =>
       d.sent_at ? (
         <>
-          Sent <Time value={d.sent_at} />
+          {t("delivery.sentPrefix")} <Time value={d.sent_at} />
         </>
       ) : d.status === "pending" || d.status === "failed" ? (
         <>
-          Next try <Time value={d.next_attempt_at} empty="soon" />
+          {t("delivery.nextTryPrefix")}{" "}
+          <Time value={d.next_attempt_at} empty={t("delivery.soon")} />
         </>
       ) : (
         <>
-          Queued <Time value={d.created_at} />
+          {t("delivery.queuedPrefix")} <Time value={d.created_at} />
         </>
       ),
   },
@@ -100,25 +115,24 @@ export function DeliveryLog({ changeId }: { changeId: string }) {
   return (
     <section className="stack-sm" aria-labelledby="deliveries-h">
       <h2 id="deliveries-h" className="section-title">
-        Alerts
+        {t("delivery.heading")}
       </h2>
       {deliveries.isPending ? (
-        <Skeleton rows={2} label="Loading alerts" />
+        <Skeleton rows={2} label={t("delivery.loading")} />
       ) : deliveries.isError ? (
         <ErrorState
-          title="Could not load alerts"
+          title={t("delivery.errorTitle")}
           error={deliveries.error}
           onRetry={() => void deliveries.refetch()}
           retrying={deliveries.isFetching}
         />
       ) : deliveries.data.length === 0 ? (
         <p className="muted">
-          No alerts for this change. Alerts go to channels mapped to the watch when the change meets
-          their minimum severity. <Link to="/channels">Manage channels</Link>
+          {t("delivery.emptyPrefix")} <Link to="/channels">{t("delivery.manageChannels")}</Link>
         </p>
       ) : (
         <Table
-          caption="Alert deliveries"
+          caption={t("delivery.tableCaption")}
           captionHidden
           columns={COLUMNS}
           rows={deliveries.data}

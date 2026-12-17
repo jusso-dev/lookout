@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { isApiError } from "../../api/client";
 import type { ErrorSummaryItem } from "../../components/ErrorSummary";
+import { formatNumber, t } from "../../i18n";
 import { describeError } from "../../lib/errors";
 
 export const MIN_PASSWORD = 12;
@@ -53,15 +54,13 @@ function label(field: string): string {
 }
 
 export function validateEmail(value: string): string | undefined {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())
-    ? undefined
-    : "Enter an email address, like name@example.com";
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()) ? undefined : t("auth.emailInvalid");
 }
 
 export function validateNewPassword(value: string): string | undefined {
   return value.length >= MIN_PASSWORD
     ? undefined
-    : `Password must be at least ${MIN_PASSWORD} characters`;
+    : t("auth.passwordTooShort", { min: formatNumber(MIN_PASSWORD) });
 }
 
 /** Only same-app paths, so `?next=` cannot send people to another site. */

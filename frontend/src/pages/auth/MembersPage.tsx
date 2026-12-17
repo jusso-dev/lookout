@@ -26,34 +26,43 @@ import {
   validateNewPassword,
 } from "../../features/auth/form";
 import { isOwner, useCurrentSession } from "../../features/auth/session-context";
+import { formatNumber, roleLabel, t, type MessageKey } from "../../i18n";
 import { describeError } from "../../lib/errors";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
 
+const ROLE_KEY: Record<Role, MessageKey> = {
+  owner: "role.owner",
+  editor: "role.editor",
+  viewer: "role.viewer",
+};
+
 const ROLE_OPTIONS = ROLES.map((r) => ({
   value: r,
-  label: r.charAt(0).toUpperCase() + r.slice(1),
+  label: t(ROLE_KEY[r]),
 }));
 
 export function MembersPage() {
-  useDocumentTitle("Members");
+  useDocumentTitle(t("members.title"));
   const session = useCurrentSession();
   const members = useMembers();
   const owner = isOwner(session);
   return (
     <>
       <PageHeader
-        title="Members"
-        description={`People with access to ${session.workspace?.name ?? "this workspace"}. Owners manage members; editors change watches, channels and reviews; viewers can only read.`}
-        back={<Link to="/account">Back to account</Link>}
+        title={t("members.title")}
+        description={t("members.description", {
+          workspace: session.workspace?.name ?? t("members.thisWorkspace"),
+        })}
+        back={<Link to="/account">{t("members.backToAccount")}</Link>}
       />
       <div className="stack">
         {owner ? <AddMemberForm /> : null}
         <section aria-labelledby="members-h" className="stack-sm">
           <h2 id="members-h" className="section-title">
-            Current members
+            {t("members.currentHeading")}
           </h2>
           {members.isPending ? (
-            <Skeleton rows={3} label="Loading members" />
+            <Skeleton rows={3} label={t("members.loading")} />
           ) : members.isError ? (
             <ErrorState
               error={members.error}
@@ -61,7 +70,7 @@ export function MembersPage() {
               retrying={members.isFetching}
             />
           ) : members.data.items.length === 0 ? (
-            <EmptyState title="No members yet" headingLevel={3} />
+            <EmptyState title={t("members.emptyTitle")} headingLevel={3} />
           ) : (
             <MemberTable members={members.data.items} canManage={owner} selfId={session.user?.id} />
           )}
@@ -103,7 +112,10 @@ function AddMemberForm() {
       {
         onSuccess: (m) => {
           setValues({ email: "", display_name: "", role: "viewer", password: "" });
-          toast.push({ tone: "success", message: `Added ${m.email} as ${m.role}.` });
+          toast.push({
+            tone: "success",
+            message: t("members.addedToast", { email: m.email, role: roleLabel(m.role) }),
+          });
         },
         onError: form.fail,
       },
@@ -112,13 +124,13 @@ function AddMemberForm() {
   return (
     <section className="card stack-sm" aria-labelledby="add-member-h">
       <h2 id="add-member-h" className="section-title">
-        Add a member
+        {t("members.addHeading")}
       </h2>
       <ErrorSummary errors={form.summary} focusKey={form.focusKey} />
       <form className="stack" noValidate onSubmit={onSubmit}>
         <Input
           id="member-email"
-          label="Email"
+          label={t("auth.emailLabel")}
           type="email"
           autoComplete="off"
           required
@@ -130,7 +142,7 @@ function AddMemberForm() {
         />
         <Input
           id="member-name"
-          label="Name"
+          label={t("account.nameLabel")}
           value={values.display_name}
           error={form.errors.display_name}
           onChange={(e) => {
@@ -139,7 +151,7 @@ function AddMemberForm() {
         />
         <Select
           id="member-role"
-          label="Role"
+          label={t("account.roleLabel")}
           value={values.role}
           options={ROLE_OPTIONS}
           error={form.errors.role}
@@ -149,10 +161,10 @@ function AddMemberForm() {
         />
         <Input
           id="member-password"
-          label="Initial password"
+          label={t("members.initialPasswordLabel")}
           type="password"
           autoComplete="new-password"
-          hint={`Needed only for someone without an account. At least ${MIN_PASSWORD} characters; share it privately and ask them to change it.`}
+          hint={t("members.initialPasswordHint", { min: formatNumber(MIN_PASSWORD) })}
           value={values.password}
           error={form.errors.password}
           onChange={(e) => {
@@ -161,7 +173,7 @@ function AddMemberForm() {
         />
         <div>
           <Button type="submit" variant="primary" loading={add.isPending}>
-            Add member
+            {t("members.addButton")}
           </Button>
         </div>
       </form>
@@ -188,32 +200,38 @@ function MemberTable({
   return (
     <>
       <Table<Member>
-        caption="Workspace members"
+        caption={t("members.tableCaption")}
         captionHidden
         rows={members}
         rowKey={(m) => m.user_id}
         columns={[
           {
             key: "who",
-            header: "Member",
-            label: "Member",
+            header: t("members.colMember"),
+            label: t("members.colMember"),
             rowHeader: true,
             cell: (m) => (
               <span>
                 {m.display_name || m.email}
                 {m.display_name ? <span className="muted"> ({m.email})</span> : null}
-                {m.user_id === selfId ? <span className="muted"> (you)</span> : null}
+                {m.user_id === selfId ? (
+                  <span className="muted"> {t("members.youSuffix")}</span>
+                ) : null}
               </span>
             ),
           },
           {
             key: "role",
-            header: "Role",
-            label: "Role",
+            header: t("account.roleLabel"),
+            label: t("account.roleLabel"),
             cell: (m) =>
               canManage ? (
                 <Select
-                  label={<span className="visually-hidden">Role for {m.email}</span>}
+                  label={
+                    <span className="visually-hidden">
+                      {t("members.roleForAria", { email: m.email })}
+                    </span>
+                  }
                   value={m.role}
                   options={ROLE_OPTIONS}
                   disabled={update.isPending}
@@ -222,7 +240,13 @@ function MemberTable({
                       { userId: m.user_id, role: e.target.value as Role },
                       {
                         onSuccess: (u) => {
-                          toast.push({ tone: "success", message: `${u.email} is now ${u.role}.` });
+                          toast.push({
+                            tone: "success",
+                            message: t("members.roleUpdatedToast", {
+                              email: u.email,
+                              role: roleLabel(u.role),
+                            }),
+                          });
                         },
                         onError,
                       },
@@ -230,31 +254,31 @@ function MemberTable({
                   }}
                 />
               ) : (
-                m.role
+                roleLabel(m.role)
               ),
           },
           {
             key: "joined",
-            header: "Added",
-            label: "Added",
+            header: t("members.colAdded"),
+            label: t("members.colAdded"),
             cell: (m) => <Time value={m.joined_at} />,
           },
           ...(canManage
             ? [
                 {
                   key: "actions",
-                  header: <span className="visually-hidden">Actions</span>,
-                  label: "Actions",
+                  header: <span className="visually-hidden">{t("common.actions")}</span>,
+                  label: t("common.actions"),
                   cell: (m: Member) => (
                     <Button
                       size="sm"
                       variant="danger"
-                      aria-label={`Remove ${m.email}`}
+                      aria-label={t("members.removeAria", { email: m.email })}
                       onClick={() => {
                         setConfirm(m);
                       }}
                     >
-                      Remove
+                      {t("common.remove")}
                     </Button>
                   ),
                 },
@@ -264,9 +288,9 @@ function MemberTable({
       />
       <ConfirmDialog
         open={confirm !== null}
-        title={`Remove ${confirm?.email ?? "member"}?`}
-        description="They are signed out of this workspace and their API tokens for it are revoked."
-        confirmLabel="Remove member"
+        title={t("members.removeTitle", { target: confirm?.email ?? t("members.memberFallback") })}
+        description={t("members.removeDescription")}
+        confirmLabel={t("members.removeConfirm")}
         destructive
         pending={remove.isPending}
         onCancel={() => {
@@ -276,7 +300,10 @@ function MemberTable({
           if (!confirm) return;
           remove.mutate(confirm.user_id, {
             onSuccess: () => {
-              toast.push({ tone: "success", message: `Removed ${confirm.email}.` });
+              toast.push({
+                tone: "success",
+                message: t("members.removedToast", { email: confirm.email }),
+              });
               setConfirm(null);
             },
             onError: (err) => {

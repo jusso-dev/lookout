@@ -42,7 +42,8 @@ When to use which:
 - **HTTP fixtures:** a small in-process axum (or wiremock) server serves scripted sequences: content A then B, 5xx then 200, redirect chains (including to private addresses), slow responses, oversized bodies, gzip and bad charsets. Bind to `127.0.0.1:0` and read the assigned port to avoid collisions.
 - **Clock:** scheduling code takes a clock or uses database time (`now()`), so tests move time forward instead of sleeping.
 - **Property tests (proptest):** normalise and diff invariants, for example "normalising twice equals normalising once" and "applying a diff to A yields B".
-- **Fuzzing (cargo-fuzz):** HTML parsing and the signals module, run on a schedule in an isolated job without secrets.
+- **Fuzzing (cargo-fuzz):** `backend/fuzz/` defines `html_parse`, `html_filter`, and `signals_evaluate` targets with committed synthetic seed corpora in `backend/fuzz/corpus/` (#151). `.github/workflows/fuzz.yml` runs them weekly in an isolated read-only job with no secrets and files an issue if a crash is found. Locally from `backend/`: `cargo +nightly fuzz run <target> -- -max_total_time=60`.
+- **Load testing:** `backend/examples/load_test.rs` (`make load-test`) schedules 10,000 watches against PostgreSQL 17 and an in-process fixture server and verifies queue lag stays within target (#152). See [load-testing.md](load-testing.md) for methodology and recorded results.
 
 ## Frontend (TypeScript)
 
@@ -77,6 +78,7 @@ When to use which:
 | CodeQL | `codeql.yml` | Required |
 | Frontend coverage (Vitest v8): statements 88, branches 80, functions 83, lines 90 | `frontend.yml` (floors in `vite.config.ts`, totals in the job summary, report artefact) | Enforced |
 | Backend coverage (`cargo llvm-cov`) | `backend.yml` `coverage` job (totals in the job summary, `lcov.info` report artefact) | Advisory for v0.2 and v0.3; floor enforced after two releases (#149) |
+| Scheduled fuzzing (`cargo-fuzz`) | `fuzz.yml` (weekly + `workflow_dispatch`, isolated job without secrets; crashes open an issue) | Scheduled (#151) |
 
 ## Flaky tests
 

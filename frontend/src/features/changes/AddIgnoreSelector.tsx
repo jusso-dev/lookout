@@ -7,6 +7,7 @@ import { Input } from "../../components/Input";
 import { Skeleton } from "../../components/Skeleton";
 import { ErrorState } from "../../components/ErrorState";
 import { useToast } from "../../components/toast-context";
+import { t } from "../../i18n";
 import { FilterPreviewPanel } from "../watches/FilterPreviewPanel";
 import { useUpdateWatch, useWatch } from "../watches/hooks";
 import { validateSelectorField } from "../watches/validation";
@@ -32,20 +33,15 @@ export function AddIgnoreSelector({ watchId, hint = "" }: AddIgnoreSelectorProps
           setOpen(true);
         }}
       >
-        Ignore a region
+        {t("ignoreDialog.trigger")}
       </Button>
       <Dialog
         open={open}
         onClose={() => {
           setOpen(false);
         }}
-        title="Ignore a region on this page"
-        description={
-          <p>
-            Changes inside elements matching this CSS selector will no longer count. The watch uses
-            it from its next check; past changes stay as they are.
-          </p>
-        }
+        title={t("ignoreDialog.title")}
+        description={<p>{t("ignoreDialog.description")}</p>}
       >
         {open ? (
           <IgnoreForm
@@ -76,11 +72,11 @@ function IgnoreForm({
   const [selector, setSelector] = useState(initial);
   const [error, setError] = useState<string | undefined>();
 
-  if (watch.isPending) return <Skeleton rows={2} label="Loading watch" />;
+  if (watch.isPending) return <Skeleton rows={2} label={t("watchDetail.loading")} />;
   if (watch.isError) {
     return (
       <ErrorState
-        title="Could not load the watch"
+        title={t("ignoreDialog.watchError")}
         error={watch.error}
         onRetry={() => void watch.refetch()}
       />
@@ -89,8 +85,8 @@ function IgnoreForm({
   const w: Watch = watch.data;
   const trimmed = selector.trim();
   const check = (): string | undefined => {
-    if (!trimmed) return "Enter a CSS selector";
-    if (w.ignore_selectors.includes(trimmed)) return "This watch already ignores that selector";
+    if (!trimmed) return t("ignoreDialog.enterSelector");
+    if (w.ignore_selectors.includes(trimmed)) return t("ignoreDialog.alreadyIgnored");
     return validateSelectorField([trimmed]);
   };
 
@@ -109,7 +105,7 @@ function IgnoreForm({
             onSuccess: () => {
               toast.push({
                 tone: "success",
-                message: `Added ignore selector ${trimmed}. It applies from the next check.`,
+                message: t("ignoreDialog.addedToast", { selector: trimmed }),
               });
               onDone();
             },
@@ -122,15 +118,15 @@ function IgnoreForm({
       }}
     >
       <Input
-        label="CSS selector"
+        label={t("ignoreDialog.selectorLabel")}
         required
         spellCheck={false}
         autoComplete="off"
         placeholder=".timestamp, #ad-slot"
         hint={
           w.ignore_selectors.length > 0
-            ? `Already ignored: ${w.ignore_selectors.join(", ")}`
-            : "For example a clock, view counter or rotating banner."
+            ? t("ignoreDialog.alreadyIgnoredHint", { selectors: w.ignore_selectors.join(", ") })
+            : t("ignoreDialog.defaultHint")
         }
         error={error}
         value={selector}
@@ -150,12 +146,12 @@ function IgnoreForm({
           setError(msg);
           return msg ?? null;
         }}
-        buttonLabel="Preview with this selector"
+        buttonLabel={t("ignoreDialog.previewButton")}
       />
       <div className="dialog-footer">
-        <Button onClick={onDone}>Cancel</Button>
+        <Button onClick={onDone}>{t("common.cancel")}</Button>
         <Button type="submit" variant="primary" loading={update.isPending}>
-          Add ignore selector
+          {t("ignoreDialog.submitButton")}
         </Button>
       </div>
     </form>

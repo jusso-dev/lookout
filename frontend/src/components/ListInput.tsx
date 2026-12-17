@@ -1,4 +1,5 @@
 import { useId, useRef, type ReactNode } from "react";
+import { t } from "../i18n";
 import { Button } from "./Button";
 
 export interface ListInputProps {
@@ -28,7 +29,7 @@ export function ListInput({
   values,
   onChange,
   placeholder,
-  addLabel = "Add",
+  addLabel = t("common.add"),
 }: ListInputProps) {
   const groupId = useId();
   const refs = useRef<(HTMLInputElement | null)[]>([]);
@@ -55,12 +56,12 @@ export function ListInput({
       ) : null}
       {error ? (
         <p className="field-error" id={errorId}>
-          <span className="visually-hidden">Error:</span> {error}
+          <span className="visually-hidden">{t("common.errorPrefix")}</span> {error}
         </p>
       ) : null}
       {values.length === 0 ? (
         <p className="muted list-input-empty" id={id} tabIndex={-1}>
-          None
+          {t("common.none")}
         </p>
       ) : (
         <ul className="list-input-items">
@@ -73,7 +74,7 @@ export function ListInput({
                 }}
                 id={i === 0 ? id : `${id}-${i}`}
                 className="input mono"
-                aria-label={`${itemLabel} ${i + 1}`}
+                aria-label={t("common.listItemAria", { itemLabel, index: i + 1 })}
                 aria-invalid={error ? true : undefined}
                 aria-describedby={describedBy}
                 value={value}
@@ -90,13 +91,13 @@ export function ListInput({
               <Button
                 size="sm"
                 variant="ghost"
-                aria-label={`Remove ${itemLabel} ${i + 1}`}
+                aria-label={t("common.listRemoveAria", { itemLabel, index: i + 1 })}
                 onClick={() => {
                   onChange(values.filter((_, k) => k !== i));
                   focusAt(Math.max(0, i - 1));
                 }}
               >
-                Remove
+                {t("common.remove")}
               </Button>
             </li>
           ))}

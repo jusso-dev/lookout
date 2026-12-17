@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { t } from "../i18n";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 
@@ -36,7 +37,7 @@ export function ConfirmDialog({
       role="alertdialog"
       footer={
         <>
-          <Button onClick={onCancel}>Cancel</Button>
+          <Button onClick={onCancel}>{t("common.cancel")}</Button>
           <Button
             variant={destructive ? "danger" : "primary"}
             onClick={onConfirm}

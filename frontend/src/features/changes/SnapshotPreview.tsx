@@ -5,6 +5,7 @@ import { ErrorState } from "../../components/ErrorState";
 import { Skeleton } from "../../components/Skeleton";
 import { Tabs } from "../../components/Tabs";
 import { Time } from "../../components/Time";
+import { formatNumber, t } from "../../i18n";
 import { useSnapshotBody } from "./hooks";
 import { previewDocument } from "./preview";
 
@@ -17,11 +18,11 @@ type View = "text" | "rendered";
 function SnapshotBody({ id, view, label }: { id: string; view: View; label: string }) {
   const body = useSnapshotBody(id, true);
   const [showAll, setShowAll] = useState(false);
-  if (body.isPending) return <Skeleton rows={4} label={`Loading ${label}`} />;
+  if (body.isPending) return <Skeleton rows={4} label={t("snapshot.loading", { label })} />;
   if (body.isError) {
     return (
       <ErrorState
-        title="Could not load the snapshot"
+        title={t("snapshot.errorTitle")}
         error={body.error}
         onRetry={() => void body.refetch()}
         retrying={body.isFetching}
@@ -29,12 +30,12 @@ function SnapshotBody({ id, view, label }: { id: string; view: View; label: stri
     );
   }
   const text = body.data;
-  if (!text) return <p className="muted">This snapshot is empty.</p>;
+  if (!text) return <p className="muted">{t("snapshot.empty")}</p>;
   if (view === "rendered") {
     return (
       <iframe
         className="snapshot-frame"
-        title={`${label}, rendered without scripts`}
+        title={t("snapshot.renderedTitle", { label })}
         sandbox=""
         referrerPolicy="no-referrer"
         srcDoc={previewDocument(text)}
@@ -56,7 +57,7 @@ function SnapshotBody({ id, view, label }: { id: string; view: View; label: stri
               setShowAll(true);
             }}
           >
-            Show all {text.length.toLocaleString()} characters
+            {t("filterPreview.showAllChars", { count: formatNumber(text.length) })}
           </Button>
         </div>
       ) : null}
@@ -79,7 +80,7 @@ export function SnapshotPreview({ change }: { change: ChangeDetail }) {
     <section className="stack-sm" aria-labelledby="snapshots-h">
       <div className="row section-head">
         <h2 id="snapshots-h" className="section-title">
-          Snapshots
+          {t("snapshot.heading")}
         </h2>
         {!open && (before || after) ? (
           <Button
@@ -88,21 +89,18 @@ export function SnapshotPreview({ change }: { change: ChangeDetail }) {
               setOpen(true);
             }}
           >
-            Show snapshots
+            {t("snapshot.showButton")}
           </Button>
         ) : null}
       </div>
       {!before && !after ? (
-        <p className="muted">No snapshot ids for this change.</p>
+        <p className="muted">{t("snapshot.noIds")}</p>
       ) : !open ? (
-        <p className="muted">
-          The text Lookout compared, after filters. Shown as plain text, or rendered in a sandboxed
-          frame with no scripts or network access.
-        </p>
+        <p className="muted">{t("snapshot.intro")}</p>
       ) : (
         <>
           <fieldset className="segmented">
-            <legend className="visually-hidden">Snapshot view</legend>
+            <legend className="visually-hidden">{t("snapshot.viewLegend")}</legend>
             {(["text", "rendered"] as const).map((v) => (
               <label key={v} className="segmented-option">
                 <input
@@ -114,12 +112,12 @@ export function SnapshotPreview({ change }: { change: ChangeDetail }) {
                     setView(v);
                   }}
                 />
-                <span>{v === "text" ? "Text" : "Rendered (no scripts)"}</span>
+                <span>{v === "text" ? t("snapshot.viewText") : t("snapshot.viewRendered")}</span>
               </label>
             ))}
           </fieldset>
           <Tabs
-            label="Snapshot"
+            label={t("snapshot.tabsAria")}
             value={side}
             onChange={(v) => {
               setSide(v as Side);
@@ -129,24 +127,24 @@ export function SnapshotPreview({ change }: { change: ChangeDetail }) {
                 id: "after",
                 label: (
                   <>
-                    After <Time value={change.to_fetched_at} empty="" />
+                    {t("snapshot.afterTab")} <Time value={change.to_fetched_at} empty="" />
                   </>
                 ),
                 disabled: !after,
                 panel: after ? (
-                  <SnapshotBody id={after} view={view} label="Snapshot after the change" />
+                  <SnapshotBody id={after} view={view} label={t("snapshot.afterLabel")} />
                 ) : null,
               },
               {
                 id: "before",
                 label: (
                   <>
-                    Before <Time value={change.from_fetched_at} empty="" />
+                    {t("snapshot.beforeTab")} <Time value={change.from_fetched_at} empty="" />
                   </>
                 ),
                 disabled: !before,
                 panel: before ? (
-                  <SnapshotBody id={before} view={view} label="Snapshot before the change" />
+                  <SnapshotBody id={before} view={view} label={t("snapshot.beforeLabel")} />
                 ) : null,
               },
             ]}

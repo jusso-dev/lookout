@@ -5,6 +5,7 @@ import { useApi } from "../../api/context";
 import type { SchedulePreviewInput } from "../../api/types";
 import { Button } from "../../components/Button";
 import { Spinner } from "../../components/Spinner";
+import { t } from "../../i18n";
 import { formatDateTimeInZone } from "../../lib/format";
 
 export interface SchedulePreviewPanelProps {
@@ -51,7 +52,7 @@ export function SchedulePreviewPanel({ input, validate }: SchedulePreviewPanelPr
       const fields = preview.error.fieldErrors();
       serverError = Object.values(fields)[0] ?? preview.error.message;
     } else {
-      serverError = "Could not preview schedule.";
+      serverError = t("schedulePreview.errorFallback");
     }
   }
 
@@ -59,7 +60,7 @@ export function SchedulePreviewPanel({ input, validate }: SchedulePreviewPanelPr
     <section className="card stack-sm" aria-labelledby="schedule-preview-h">
       <div className="row section-head">
         <h3 id="schedule-preview-h" className="section-title">
-          Schedule preview
+          {t("schedulePreview.heading")}
         </h3>
         <Button
           size="sm"
@@ -67,7 +68,7 @@ export function SchedulePreviewPanel({ input, validate }: SchedulePreviewPanelPr
           disabled={Boolean(clientError)}
           onClick={runPreview}
         >
-          Preview next 5 runs
+          {t("schedulePreview.button")}
         </Button>
       </div>
       <div aria-live="polite" className="stack-sm">
@@ -77,7 +78,7 @@ export function SchedulePreviewPanel({ input, validate }: SchedulePreviewPanelPr
           </p>
         ) : preview.isPending ? (
           <p className="row">
-            <Spinner size="sm" decorative /> Calculating upcoming runs...
+            <Spinner size="sm" decorative /> {t("schedulePreview.calculating")}
           </p>
         ) : serverError ? (
           <p className="field-error" role="alert">
@@ -87,7 +88,7 @@ export function SchedulePreviewPanel({ input, validate }: SchedulePreviewPanelPr
           <>
             {preview.data.description ? <p>{preview.data.description}</p> : null}
             <p className="muted">
-              Next 5 runs in <code>{tz}</code>:
+              {t("schedulePreview.nextRunsPrefix")} <code>{tz}</code>:
             </p>
             <ol className="schedule-runs">
               {preview.data.next_runs.map((iso, i) => (
@@ -98,10 +99,7 @@ export function SchedulePreviewPanel({ input, validate }: SchedulePreviewPanelPr
             </ol>
           </>
         ) : (
-          <p className="muted">
-            Preview the schedule to verify the cron expression, time zone, and active hours before
-            saving.
-          </p>
+          <p className="muted">{t("schedulePreview.idleHint")}</p>
         )}
       </div>
     </section>

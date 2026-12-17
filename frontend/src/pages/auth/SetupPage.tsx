@@ -10,12 +10,13 @@ import {
   validateEmail,
   validateNewPassword,
 } from "../../features/auth/form";
+import { formatNumber, t } from "../../i18n";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
 import "../../features/auth/auth.css";
 
 /** First run: create the owner account. Only reachable while no account exists. */
 export function SetupPage() {
-  useDocumentTitle("Set up Lookout");
+  useDocumentTitle(t("auth.setupTitle"));
   const navigate = useNavigate();
   const session = useSession();
   const setup = useSetup();
@@ -47,7 +48,7 @@ export function SetupPage() {
     const ok = form.check({
       email: validateEmail(values.email),
       password: validateNewPassword(values.password),
-      confirm: values.confirm === values.password ? undefined : "Passwords do not match",
+      confirm: values.confirm === values.password ? undefined : t("auth.passwordsDoNotMatch"),
     });
     if (!ok) return;
     setup.mutate(
@@ -65,16 +66,14 @@ export function SetupPage() {
     <main id="main" className="auth-page">
       <div className="auth-card stack">
         <div>
-          <h1 className="page-title">Set up Lookout</h1>
-          <p className="muted">
-            Create the owner account. This page only works until the first account exists.
-          </p>
+          <h1 className="page-title">{t("auth.setupTitle")}</h1>
+          <p className="muted">{t("auth.setupDescription")}</p>
         </div>
         <ErrorSummary errors={form.summary} focusKey={form.focusKey} />
         <form className="stack" noValidate onSubmit={onSubmit}>
           <Input
             id="setup-name"
-            label="Your name"
+            label={t("auth.yourNameLabel")}
             autoComplete="name"
             value={values.display_name}
             error={form.errors.display_name}
@@ -82,7 +81,7 @@ export function SetupPage() {
           />
           <Input
             id="setup-email"
-            label="Email"
+            label={t("auth.emailLabel")}
             type="email"
             autoComplete="username"
             required
@@ -92,18 +91,18 @@ export function SetupPage() {
           />
           <Input
             id="setup-password"
-            label="Password"
+            label={t("auth.passwordLabel")}
             type="password"
             autoComplete="new-password"
             required
-            hint={`At least ${MIN_PASSWORD} characters. A passphrase works well.`}
+            hint={t("auth.passwordHintPassphrase", { min: formatNumber(MIN_PASSWORD) })}
             value={values.password}
             error={form.errors.password}
             onChange={set("password")}
           />
           <Input
             id="setup-confirm"
-            label="Confirm password"
+            label={t("auth.confirmPasswordLabel")}
             type="password"
             autoComplete="new-password"
             required
@@ -113,16 +112,16 @@ export function SetupPage() {
           />
           <Input
             id="setup-workspace"
-            label="Workspace name"
-            hint="Optional. Existing watches and channels are in this workspace."
-            placeholder="Default"
+            label={t("auth.workspaceNameLabel")}
+            hint={t("auth.workspaceNameHint")}
+            placeholder={t("common.default")}
             value={values.workspace_name}
             error={form.errors.workspace_name}
             onChange={set("workspace_name")}
           />
           <div>
             <Button type="submit" variant="primary" loading={setup.isPending}>
-              Create account
+              {t("auth.createAccountButton")}
             </Button>
           </div>
         </form>

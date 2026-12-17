@@ -28,6 +28,7 @@ src/
   api/          client.ts (fetch wrapper), endpoints.ts, types.ts, queryClient.ts, keys.ts
   components/   base components (Button, Input, Select, Dialog, Toast, Table, ...)
   features/     watches/, changes/, channels/, diff/ (hooks, forms, panels, diff parser and viewer)
+  i18n/         en-AU.ts message catalogue, t()/plural() helpers, Intl formatters
   mocks/        browser.ts: MSW worker for the e2e build only
   layout/       AppShell, RouteError, theme menu, offline banner
   pages/        one file per route, loaded lazily
@@ -135,6 +136,14 @@ Toasts render into two live regions that exist from first paint: `role=status` (
 - `renderApp(path)` renders the real route tree. `renderWithProviders(ui)` renders one component inside all providers.
 - `expectNoSeriousA11yViolations()` runs axe and fails on serious or critical violations. Colour contrast is off in jsdom (there is no layout); the token contrast test covers it.
 - Layers: unit (`lib/`, `features/*/parse|validation`, `config`, `theme/contrast`), component (`components/`), API client (`api/client.test.ts`), and integration through the router (`pages/__tests__/`).
+
+## Internationalisation
+
+All user-facing UI copy lives in `src/i18n/en-AU.ts` (Australian English first, `#117`). Components, pages, validation rules, and API client fallbacks look up strings with `t(key, params)` and `plural(count, singularKey, pluralKey)` from `src/i18n/index.ts`.
+
+- **Dates, numbers and plurals:** every date, relative time, count, percentage, and byte size uses the standard browser `Intl` APIs (`Intl.DateTimeFormat`, `Intl.RelativeTimeFormat`, `Intl.NumberFormat`) with the browser's active locale by default (`src/i18n/index.ts` and `src/lib/format.ts`). `plural()` selects singular/plural keys using `Intl.PluralRules` for the matched catalogue's locale so plural grammar always matches the rendered message text.
+- **Catalogue integrity:** `src/i18n/i18n.test.ts` checks that every referenced key exists in `en-AU`, every key in `en-AU` is used (no orphan strings), and no source file calls `.toLocaleString()` directly.
+- **Adding a locale:** add a new file typed as `MessageCatalogue` (e.g. `src/i18n/fr-FR.ts`) and register it in `CATALOGUES` in `src/i18n/en-AU.ts`; `resolveCatalogue()` matches exact locale tags, language prefixes, and falls back to `en-AU`.
 
 ## Responsive behaviour
 

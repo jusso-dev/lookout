@@ -1,8 +1,9 @@
 import { isRouteErrorResponse, useRouteError } from "react-router";
-import { describeError } from "../lib/errors";
-import { Link } from "../components/Link";
-import { NotFoundPage } from "../pages/NotFoundPage";
 import { isApiError } from "../api/client";
+import { Link } from "../components/Link";
+import { t } from "../i18n";
+import { describeError } from "../lib/errors";
+import { NotFoundPage } from "../pages/NotFoundPage";
 
 /**
  * Route error boundary. 404s (router or API) get the not-found page; anything
@@ -16,15 +17,15 @@ export function RouteError() {
   const { message, requestId } = describeError(error);
   return (
     <div className="stack" role="alert">
-      <h1>Something went wrong</h1>
+      <h1>{t("routeError.heading")}</h1>
       <p>{message}</p>
       {requestId ? (
         <p className="muted">
-          Request id: <code>{requestId}</code>. Include it when you report the problem.
+          {t("common.requestIdLabel")} <code>{requestId}</code>. {t("routeError.requestIdHint")}
         </p>
       ) : null}
       <p>
-        <Link to="/">Go to the review queue</Link>
+        <Link to="/">{t("routeError.goQueue")}</Link>
       </p>
     </div>
   );

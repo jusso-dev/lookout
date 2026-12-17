@@ -21,9 +21,11 @@ import { ListInput } from "../../components/ListInput";
 import { Select } from "../../components/Select";
 import { Switch } from "../../components/Switch";
 import { Tabs, type TabItem } from "../../components/Tabs";
+import { formatNumber, severityLabel, t } from "../../i18n";
 import {
   CUSTOM_PRESET,
   INTERVAL_PRESETS,
+  MIN_INTERVAL_SECS,
   partsToSecs,
   type IntervalUnit,
 } from "../../lib/interval";
@@ -33,6 +35,8 @@ import { TagPicker } from "../tags/TagPicker";
 import { FilterPreviewPanel } from "./FilterPreviewPanel";
 import { SchedulePreviewPanel } from "./SchedulePreviewPanel";
 import {
+  MAX_PATTERNS,
+  MAX_TIMEOUT_SECS,
   buildScheduleSpec,
   initialValues,
   mapServerErrors,
@@ -114,21 +118,21 @@ const FIELD_ID_TO_TAB = new Map<string, WatchTabId>(
 
 const PRESET_OPTIONS = [
   ...INTERVAL_PRESETS.map((p) => ({ value: p.value, label: p.label })),
-  { value: CUSTOM_PRESET, label: "Custom" },
+  { value: CUSTOM_PRESET, label: t("interval.custom") },
 ];
 
 const UNIT_OPTIONS = [
-  { value: "seconds", label: "seconds" },
-  { value: "minutes", label: "minutes" },
-  { value: "hours", label: "hours" },
+  { value: "seconds", label: t("interval.unit.seconds") },
+  { value: "minutes", label: t("interval.unit.minutes") },
+  { value: "hours", label: t("interval.unit.hours") },
 ] as const;
 
 const EXTRACT_MODE_LABELS: Record<ExtractMode, string> = {
-  html: "HTML (default)",
-  text: "Plain text",
-  json: "JSON",
-  feed: "RSS / Atom feed",
-  pdf: "PDF text",
+  html: t("watchForm.extractHtml"),
+  text: t("watchForm.extractText"),
+  json: t("watchForm.extractJson"),
+  feed: t("watchForm.extractFeed"),
+  pdf: t("watchForm.extractPdf"),
 };
 
 const EXTRACT_MODE_OPTIONS = EXTRACT_MODES.map((m) => ({
@@ -137,8 +141,8 @@ const EXTRACT_MODE_OPTIONS = EXTRACT_MODES.map((m) => ({
 }));
 
 const SCHEDULE_KIND_OPTIONS = [
-  { value: "interval", label: "Fixed interval" },
-  { value: "cron", label: "Cron expression" },
+  { value: "interval", label: t("watchForm.scheduleFixed") },
+  { value: "cron", label: t("watchForm.scheduleCron") },
 ] as const;
 
 const COMMON_TIMEZONES = [
@@ -162,20 +166,20 @@ const TZ_DEFAULT = "__default__";
 const TZ_CUSTOM = "__custom__";
 
 const WEEKDAYS = [
-  { day: 1, short: "Mon", full: "Monday" },
-  { day: 2, short: "Tue", full: "Tuesday" },
-  { day: 3, short: "Wed", full: "Wednesday" },
-  { day: 4, short: "Thu", full: "Thursday" },
-  { day: 5, short: "Fri", full: "Friday" },
-  { day: 6, short: "Sat", full: "Saturday" },
-  { day: 7, short: "Sun", full: "Sunday" },
+  { day: 1, short: t("watchForm.weekday.1.short"), full: t("watchForm.weekday.1.full") },
+  { day: 2, short: t("watchForm.weekday.2.short"), full: t("watchForm.weekday.2.full") },
+  { day: 3, short: t("watchForm.weekday.3.short"), full: t("watchForm.weekday.3.full") },
+  { day: 4, short: t("watchForm.weekday.4.short"), full: t("watchForm.weekday.4.full") },
+  { day: 5, short: t("watchForm.weekday.5.short"), full: t("watchForm.weekday.5.full") },
+  { day: 6, short: t("watchForm.weekday.6.short"), full: t("watchForm.weekday.6.full") },
+  { day: 7, short: t("watchForm.weekday.7.short"), full: t("watchForm.weekday.7.full") },
 ] as const;
 
 const METHOD_OPTIONS = REQUEST_METHODS.map((m) => ({ value: m, label: m }));
 
 const ALERT_SEVERITY_OPTIONS = [
-  { value: "inherit", label: "Use channel default" },
-  ...SEVERITIES.map((s) => ({ value: s, label: s })),
+  { value: "inherit", label: t("watchForm.useChannelDefault") },
+  ...SEVERITIES.map((s) => ({ value: s, label: severityLabel(s) })),
 ];
 
 export interface WatchFormProps {
@@ -243,7 +247,7 @@ export function WatchForm({
           setFormError({ message: err.message, requestId: err.requestId });
         }
       } else {
-        setFormError({ message: "The watch could not be saved.", requestId: null });
+        setFormError({ message: t("watchForm.saveFailed"), requestId: null });
       }
       setSubmitCount((n) => n + 1);
     } finally {
@@ -260,23 +264,23 @@ export function WatchForm({
     summary.push({
       fieldId: FIELD_IDS.url,
       message: formError.requestId
-        ? `${formError.message} (request id ${formError.requestId})`
+        ? t("common.withRequestId", { message: formError.message, requestId: formError.requestId })
         : formError.message,
     });
   }
 
-  function errorCountFor(t: WatchTabId): number {
-    return FIELD_ORDER.filter((f) => FIELD_TAB[f] === t && Boolean(errors[f])).length;
+  function errorCountFor(tId: WatchTabId): number {
+    return FIELD_ORDER.filter((f) => FIELD_TAB[f] === tId && Boolean(errors[f])).length;
   }
 
-  function tabLabel(name: string, t: WatchTabId) {
-    const count = errorCountFor(t);
+  function tabLabel(name: string, tId: WatchTabId) {
+    const count = errorCountFor(tId);
     if (count === 0) return name;
     return (
       <>
         {name}{" "}
-        <Badge tone="danger" srPrefix="Errors:">
-          {count}
+        <Badge tone="danger" srPrefix={t("watchForm.tabErrorsPrefix")}>
+          {formatNumber(count)}
         </Badge>
       </>
     );
@@ -293,9 +297,9 @@ export function WatchForm({
         : TZ_CUSTOM;
 
   const tzOptions = [
-    { value: TZ_DEFAULT, label: "Server default (UTC)" },
+    { value: TZ_DEFAULT, label: t("watchForm.timezoneDefault") },
     ...COMMON_TIMEZONES.map((z) => ({ value: z, label: z })),
-    { value: TZ_CUSTOM, label: "Custom IANA time zone..." },
+    { value: TZ_CUSTOM, label: t("watchForm.timezoneCustomOption") },
   ];
 
   const rulesList = rulesQuery.data ? Array.from(rulesQuery.data.values()) : [];
@@ -303,18 +307,18 @@ export function WatchForm({
   const tabItems: TabItem[] = [
     {
       id: "general",
-      label: tabLabel("General", "general"),
+      label: tabLabel(t("watchForm.tabGeneral"), "general"),
       panel: (
         <div className="form-section">
           <Input
             id={FIELD_IDS.url}
-            label="URL"
+            label={t("watchDetail.url")}
             required
             type="url"
             inputMode="url"
             autoComplete="url"
             spellCheck={false}
-            hint="The full address, including https://. Only watch sites you own or may monitor."
+            hint={t("watchForm.urlHint")}
             error={errors.url}
             value={values.url}
             onChange={(e) => {
@@ -323,8 +327,8 @@ export function WatchForm({
           />
           <Input
             id={FIELD_IDS.name}
-            label="Name"
-            hint="Optional. Defaults to the URL."
+            label={t("account.nameLabel")}
+            hint={t("watchForm.nameHint")}
             error={errors.name}
             value={values.name}
             autoComplete="off"
@@ -333,8 +337,8 @@ export function WatchForm({
             }}
           />
           <Checkbox
-            label="Enabled"
-            hint="Paused watches keep their history but are not checked."
+            label={t("common.enabled")}
+            hint={t("watchForm.enabledHint")}
             checked={values.enabled}
             onChange={(e) => {
               set("enabled", e.target.checked);
@@ -351,16 +355,14 @@ export function WatchForm({
     },
     {
       id: "filters",
-      label: tabLabel("Filters", "filters"),
+      label: tabLabel(t("watchForm.tabFilters"), "filters"),
       panel: (
         <div className="form-section">
-          <p className="muted">
-            Filter changes re-normalise future checks and never rewrite stored history.
-          </p>
+          <p className="muted">{t("watchForm.filtersNotice")}</p>
           <Select
             id={FIELD_IDS.extract_mode}
-            label="Extract mode"
-            hint="Choose how the response body is extracted before diffing."
+            label={t("watchForm.extractModeLabel")}
+            hint={t("watchForm.extractModeHint")}
             error={errors.extract_mode}
             value={values.extract_mode}
             options={EXTRACT_MODE_OPTIONS}
@@ -371,8 +373,8 @@ export function WatchForm({
           {values.extract_mode === "json" ? (
             <Input
               id={FIELD_IDS.json_path}
-              label="JSONPath"
-              hint="Optional. Extract a subset of JSON, for example $.status or $.items[*].price."
+              label={t("watchForm.jsonPathLabel")}
+              hint={t("watchForm.jsonPathHint")}
               placeholder="$.status"
               spellCheck={false}
               error={errors.json_path}
@@ -384,80 +386,80 @@ export function WatchForm({
           ) : null}
           <ListInput
             id={FIELD_IDS.include_selectors}
-            label="Include selectors"
-            itemLabel="Include selector"
-            hint="Only compare content inside these CSS or XPath selectors (prefix XPath with xpath: or /). Leave empty to use the whole page."
+            label={t("watchDetail.includeSelectors")}
+            itemLabel={t("watchForm.includeItemLabel")}
+            hint={t("watchForm.includeHint")}
             error={errors.include_selectors}
             values={values.include_selectors}
             onChange={(v) => {
               set("include_selectors", v);
             }}
             placeholder="main, #content"
-            addLabel="Add include selector"
+            addLabel={t("watchForm.includeAdd")}
           />
           <ListInput
             id={FIELD_IDS.exclude_selectors}
-            label="Exclude selectors"
-            itemLabel="Exclude selector"
-            hint="Remove these elements before comparing, for example navigation or footers."
+            label={t("watchDetail.excludeSelectors")}
+            itemLabel={t("watchForm.excludeItemLabel")}
+            hint={t("watchForm.excludeHint")}
             error={errors.exclude_selectors}
             values={values.exclude_selectors}
             onChange={(v) => {
               set("exclude_selectors", v);
             }}
             placeholder="nav, footer"
-            addLabel="Add exclude selector"
+            addLabel={t("watchForm.excludeAdd")}
           />
           <ListInput
             id={FIELD_IDS.ignore_selectors}
-            label="Ignore selectors"
-            itemLabel="Ignore selector"
-            hint="Changes inside these elements never count as a change, for example clocks or ads."
+            label={t("watchDetail.ignoreSelectors")}
+            itemLabel={t("watchForm.ignoreItemLabel")}
+            hint={t("watchForm.ignoreHint")}
             error={errors.ignore_selectors}
             values={values.ignore_selectors}
             onChange={(v) => {
               set("ignore_selectors", v);
             }}
             placeholder=".timestamp"
-            addLabel="Add ignore selector"
+            addLabel={t("watchForm.ignoreAdd")}
           />
           <ListInput
             id={FIELD_IDS.ignore_text}
-            label="Ignore text"
-            itemLabel="Ignore text"
-            hint="Remove literal strings before comparing (up to 20 entries)."
+            label={t("watchForm.ignoreTextLabel")}
+            itemLabel={t("watchForm.ignoreTextLabel")}
+            hint={t("watchForm.ignoreTextHint", { max: formatNumber(MAX_PATTERNS) })}
             error={errors.ignore_text}
             values={values.ignore_text}
             onChange={(v) => {
               set("ignore_text", v);
             }}
-            placeholder="Updated just now"
-            addLabel="Add ignore text"
+            placeholder={t("watchForm.ignoreTextPlaceholder")}
+            addLabel={t("watchForm.ignoreTextAdd")}
           />
           <ListInput
             id={FIELD_IDS.ignore_regex}
-            label="Ignore regex"
-            itemLabel="Ignore regex"
-            hint="Linear-time regular expressions removed before comparing (up to 20 entries)."
+            label={t("watchForm.ignoreRegexLabel")}
+            itemLabel={t("watchForm.ignoreRegexLabel")}
+            hint={t("watchForm.ignoreRegexHint", { max: formatNumber(MAX_PATTERNS) })}
             error={errors.ignore_regex}
             values={values.ignore_regex}
             onChange={(v) => {
               set("ignore_regex", v);
             }}
             placeholder="\\d{4}-\\d{2}-\\d{2}"
-            addLabel="Add ignore regex"
+            addLabel={t("watchForm.ignoreRegexAdd")}
           />
           <Checkbox
-            label="Ignore whitespace differences"
-            hint="Collapse runs of whitespace and blank lines before comparing."
+            label={t("watchForm.ignoreWhitespaceLabel")}
+            hint={t("watchForm.ignoreWhitespaceHint")}
             checked={values.ignore_whitespace}
             onChange={(e) => {
               set("ignore_whitespace", e.target.checked);
             }}
           />
           <Checkbox
-            label="Ignore letter case"
-            hint="Compare text case-insensitively."
+            label={t("watchForm.ignoreCaseLabel")}
+            hint={t("watchForm.ignoreCaseHint")}
             checked={values.ignore_case}
             onChange={(e) => {
               set("ignore_case", e.target.checked);
@@ -484,7 +486,7 @@ export function WatchForm({
               }
               setErrors((prev) => ({ ...prev, ...fieldErrors }));
               const first = Object.values(fieldErrors)[0];
-              return first ? `Fix the form first: ${first}` : null;
+              return first ? t("watchForm.fixFormFirst", { error: first }) : null;
             }}
           />
         </div>
@@ -492,12 +494,12 @@ export function WatchForm({
     },
     {
       id: "schedule",
-      label: tabLabel("Schedule", "schedule"),
+      label: tabLabel(t("watchForm.tabSchedule"), "schedule"),
       panel: (
         <div className="form-section">
           <Select
             id="watch-schedule-kind"
-            label="Schedule type"
+            label={t("watchForm.scheduleTypeLabel")}
             value={values.schedule_kind}
             options={SCHEDULE_KIND_OPTIONS}
             onChange={(e) => {
@@ -509,8 +511,8 @@ export function WatchForm({
             <>
               <Select
                 id={FIELD_IDS.interval}
-                label="Check interval"
-                hint="Minimum 60 seconds."
+                label={t("watchForm.checkIntervalLabel")}
+                hint={t("watchForm.checkIntervalHint", { min: formatNumber(MIN_INTERVAL_SECS) })}
                 error={customInterval ? undefined : errors.interval}
                 value={values.interval.preset}
                 options={PRESET_OPTIONS}
@@ -522,7 +524,7 @@ export function WatchForm({
                 <div className="interval-custom">
                   <Input
                     id={`${FIELD_IDS.interval}-amount`}
-                    label="Custom interval"
+                    label={t("watchForm.customIntervalLabel")}
                     inputMode="numeric"
                     error={errors.interval}
                     value={values.interval.amount}
@@ -531,7 +533,7 @@ export function WatchForm({
                     }}
                   />
                   <Select
-                    label="Unit"
+                    label={t("watchForm.unitLabel")}
                     value={values.interval.unit}
                     options={UNIT_OPTIONS}
                     onChange={(e) => {
@@ -544,9 +546,9 @@ export function WatchForm({
           ) : (
             <Input
               id={FIELD_IDS.schedule}
-              label="Cron expression"
+              label={t("watchForm.cronLabel")}
               required
-              hint="Five fields: minute hour day-of-month month day-of-week. Example: 0 9 * * 1-5 (09:00 weekdays)."
+              hint={t("watchForm.cronHint")}
               placeholder="0 9 * * 1-5"
               spellCheck={false}
               error={errors.schedule}
@@ -558,8 +560,8 @@ export function WatchForm({
           )}
 
           <Select
-            label="Time zone"
-            hint="Used for cron schedules and active hours."
+            label={t("watchForm.timezoneLabel")}
+            hint={t("watchForm.timezoneHint")}
             value={tzSelectValue}
             options={tzOptions}
             onChange={(e) => {
@@ -577,8 +579,8 @@ export function WatchForm({
           />
           {customTzMode ? (
             <Input
-              label="Custom IANA time zone"
-              placeholder="e.g. Europe/Dublin"
+              label={t("watchForm.timezoneCustomLabel")}
+              placeholder={t("watchForm.timezoneCustomPlaceholder")}
               spellCheck={false}
               value={values.timezone}
               onChange={(e) => {
@@ -588,8 +590,8 @@ export function WatchForm({
           ) : null}
 
           <Checkbox
-            label="Restrict to active hours"
-            hint="Only run checks inside a local time window."
+            label={t("watchForm.activeHoursLabel")}
+            hint={t("watchForm.activeHoursHint")}
             checked={values.active_hours_enabled}
             onChange={(e) => {
               set("active_hours_enabled", e.target.checked);
@@ -603,7 +605,7 @@ export function WatchForm({
                   id={
                     values.schedule_kind === "interval" ? FIELD_IDS.schedule : "watch-active-start"
                   }
-                  label="Start time (HH:MM)"
+                  label={t("watchForm.startTimeLabel")}
                   placeholder="09:00"
                   error={values.schedule_kind === "interval" ? errors.schedule : undefined}
                   value={values.active_hours_start}
@@ -612,7 +614,7 @@ export function WatchForm({
                   }}
                 />
                 <Input
-                  label="End time (HH:MM)"
+                  label={t("watchForm.endTimeLabel")}
                   placeholder="17:00"
                   value={values.active_hours_end}
                   onChange={(e) => {
@@ -621,7 +623,7 @@ export function WatchForm({
                 />
               </div>
               <fieldset className="weekday-fieldset">
-                <legend className="field-label">Active days</legend>
+                <legend className="field-label">{t("watchForm.activeDaysLegend")}</legend>
                 <div className="row">
                   {WEEKDAYS.map(({ day, short, full }) => {
                     const checked = values.active_hours_days.includes(day);
@@ -659,7 +661,7 @@ export function WatchForm({
     },
     {
       id: "request",
-      label: tabLabel("Request", "request"),
+      label: tabLabel(t("watchForm.tabRequest"), "request"),
       panel: (
         <div className="form-section">
           {errors.request ? (
@@ -669,7 +671,7 @@ export function WatchForm({
           ) : null}
           <Select
             id={errors.request ? "watch-request-method" : FIELD_IDS.request}
-            label="HTTP method"
+            label={t("watchForm.httpMethodLabel")}
             value={values.request_method}
             options={METHOD_OPTIONS}
             onChange={(e) => {
@@ -677,8 +679,8 @@ export function WatchForm({
             }}
           />
           <Input
-            label="Custom User-Agent"
-            hint="Optional. Overrides Lookout's default User-Agent header."
+            label={t("watchForm.userAgentLabel")}
+            hint={t("watchForm.userAgentHint")}
             placeholder="LookoutMonitor/1.0"
             value={values.request_user_agent}
             onChange={(e) => {
@@ -686,8 +688,8 @@ export function WatchForm({
             }}
           />
           <Input
-            label="Fetch timeout (seconds)"
-            hint="Optional. Whole number from 1 to 120."
+            label={t("watchForm.timeoutLabel")}
+            hint={t("watchForm.timeoutHint", { max: formatNumber(MAX_TIMEOUT_SECS) })}
             inputMode="numeric"
             placeholder="30"
             value={values.request_timeout_secs}
@@ -698,7 +700,7 @@ export function WatchForm({
 
           <div className="stack-sm">
             <div className="row section-head">
-              <span className="field-label">Custom headers</span>
+              <span className="field-label">{t("watchForm.customHeadersLabel")}</span>
               <Button
                 size="sm"
                 onClick={() => {
@@ -709,22 +711,21 @@ export function WatchForm({
                   ]);
                 }}
               >
-                Add header
+                {t("watchForm.addHeader")}
               </Button>
             </div>
             <p className="field-hint">
-              Header values are stored encrypted and never read back. Stored headers show a{" "}
-              <strong>set</strong> badge and keep their saved value unless you type a replacement or
-              remove the row.
+              {t("watchForm.headersHintPrefix")} <strong>{t("common.set")}</strong>{" "}
+              {t("watchForm.headersHintSuffix")}
             </p>
             {values.request_headers.length === 0 ? (
-              <p className="muted">No custom headers configured.</p>
+              <p className="muted">{t("watchForm.noHeaders")}</p>
             ) : (
               <ul className="header-editor-list">
                 {values.request_headers.map((row, idx) => (
                   <li key={row.id} className="header-editor-row">
                     <Input
-                      label={`Header ${idx + 1} name`}
+                      label={t("watchForm.headerNameLabel", { index: formatNumber(idx + 1) })}
                       placeholder="Authorization"
                       value={row.name}
                       disabled={row.stored}
@@ -736,10 +737,14 @@ export function WatchForm({
                       }}
                     />
                     <Input
-                      label={`Header ${idx + 1} value`}
+                      label={t("watchForm.headerValueLabel", { index: formatNumber(idx + 1) })}
                       type="password"
                       autoComplete="off"
-                      placeholder={row.stored ? "Leave blank to keep stored value" : "Header value"}
+                      placeholder={
+                        row.stored
+                          ? t("watchForm.headerValueKeepPlaceholder")
+                          : t("watchForm.headerValuePlaceholder")
+                      }
                       value={row.value}
                       onChange={(e) => {
                         const next = values.request_headers.map((r) =>
@@ -749,10 +754,14 @@ export function WatchForm({
                       }}
                     />
                     <div className="header-editor-actions">
-                      {row.stored && row.value === "" ? <Badge tone="info">set</Badge> : null}
+                      {row.stored && row.value === "" ? (
+                        <Badge tone="info">{t("common.set")}</Badge>
+                      ) : null}
                       <Button
                         size="sm"
-                        aria-label={`Remove header ${row.name || idx + 1}`}
+                        aria-label={t("watchForm.removeHeaderAria", {
+                          target: row.name || idx + 1,
+                        })}
                         onClick={() => {
                           set(
                             "request_headers",
@@ -760,7 +769,7 @@ export function WatchForm({
                           );
                         }}
                       >
-                        Remove
+                        {t("common.remove")}
                       </Button>
                     </div>
                   </li>
@@ -772,21 +781,21 @@ export function WatchForm({
           {values.request_method === "POST" || values.request_body_set ? (
             <div className="card stack-sm">
               <div className="row section-head">
-                <span className="field-label">Request body</span>
+                <span className="field-label">{t("watchForm.requestBodyLabel")}</span>
                 {values.request_body_set && values.request_body_mode === "keep" ? (
-                  <Badge tone="info">set</Badge>
+                  <Badge tone="info">{t("common.set")}</Badge>
                 ) : null}
               </div>
               {values.request_body_set && values.request_body_mode === "keep" ? (
                 <div className="row">
-                  <p className="muted">A request body is stored encrypted for this watch.</p>
+                  <p className="muted">{t("watchForm.bodyStoredNotice")}</p>
                   <Button
                     size="sm"
                     onClick={() => {
                       set("request_body_mode", "replace");
                     }}
                   >
-                    Replace body
+                    {t("watchForm.replaceBody")}
                   </Button>
                   <Button
                     size="sm"
@@ -795,26 +804,26 @@ export function WatchForm({
                       set("request_body_mode", "clear");
                     }}
                   >
-                    Clear body
+                    {t("watchForm.clearBody")}
                   </Button>
                 </div>
               ) : values.request_body_mode === "clear" ? (
                 <div className="row">
-                  <p className="muted">Stored request body will be removed on save.</p>
+                  <p className="muted">{t("watchForm.bodyClearNotice")}</p>
                   <Button
                     size="sm"
                     onClick={() => {
                       set("request_body_mode", "keep");
                     }}
                   >
-                    Keep stored body
+                    {t("watchForm.keepStoredBody")}
                   </Button>
                 </div>
               ) : (
                 <Field
                   id="watch-request-body"
-                  label="POST body"
-                  hint="Sent only with POST requests. Stored encrypted."
+                  label={t("watchForm.postBodyLabel")}
+                  hint={t("watchForm.postBodyHint")}
                 >
                   {(props) => (
                     <textarea
@@ -837,13 +846,10 @@ export function WatchForm({
     },
     {
       id: "triggers",
-      label: tabLabel("Triggers", "triggers"),
+      label: tabLabel(t("watchForm.tabTriggers"), "triggers"),
       panel: (
         <div className="form-section">
-          <p className="muted">
-            Changes are always recorded. When trigger rules are set, alerts are only queued if at
-            least one rule matches.
-          </p>
+          <p className="muted">{t("watchForm.triggersNotice")}</p>
           {errors.trigger_rules ? (
             <p className="field-error" role="alert">
               {errors.trigger_rules}
@@ -851,46 +857,46 @@ export function WatchForm({
           ) : null}
           <ListInput
             id="watch-trigger-appears"
-            label="Alert when text appears"
-            itemLabel="Appears text"
-            hint="Case-insensitive. Alerts if any entry appears in the new text and was absent before."
+            label={t("watchForm.appearsLabel")}
+            itemLabel={t("watchForm.appearsItemLabel")}
+            hint={t("watchForm.appearsHint")}
             values={values.trigger_appears}
             onChange={(v) => {
               set("trigger_appears", v);
             }}
-            placeholder="In stock"
-            addLabel="Add appears text"
+            placeholder={t("watchForm.appearsPlaceholder")}
+            addLabel={t("watchForm.appearsAdd")}
           />
           <ListInput
             id="watch-trigger-disappears"
-            label="Alert when text disappears"
-            itemLabel="Disappears text"
-            hint="Case-insensitive. Alerts if any entry was present before and is gone now."
+            label={t("watchForm.disappearsLabel")}
+            itemLabel={t("watchForm.disappearsItemLabel")}
+            hint={t("watchForm.disappearsHint")}
             values={values.trigger_disappears}
             onChange={(v) => {
               set("trigger_disappears", v);
             }}
-            placeholder="Maintenance"
-            addLabel="Add disappears text"
+            placeholder={t("watchForm.disappearsPlaceholder")}
+            addLabel={t("watchForm.disappearsAdd")}
           />
           <ListInput
             id="watch-trigger-regex"
-            label="Alert when changed line matches regex"
-            itemLabel="Trigger regex"
-            hint="Linear-time regular expressions tested against added or removed diff lines."
+            label={t("watchForm.regexLabel")}
+            itemLabel={t("watchForm.regexItemLabel")}
+            hint={t("watchForm.regexHint")}
             values={values.trigger_regex}
             onChange={(v) => {
               set("trigger_regex", v);
             }}
             placeholder="(?i)hacked\\s+by"
-            addLabel="Add trigger regex"
+            addLabel={t("watchForm.regexAdd")}
           />
           <Input
             id={FIELD_IDS.trigger_rules}
-            label="Minimum change percent (0–100)"
-            hint="Optional. Alert when at least this percentage of lines changed."
+            label={t("watchForm.minChangePercentLabel")}
+            hint={t("watchForm.minChangePercentHint")}
             inputMode="decimal"
-            placeholder="e.g. 25"
+            placeholder={t("watchForm.minChangePercentPlaceholder")}
             error={errors.trigger_rules}
             value={values.trigger_min_change_percent}
             onChange={(e) => {
@@ -902,12 +908,12 @@ export function WatchForm({
     },
     {
       id: "defacement",
-      label: tabLabel("Defacement, AI & Retention", "defacement"),
+      label: tabLabel(t("watchForm.tabDefacement"), "defacement"),
       panel: (
         <div className="form-section">
           <Select
-            label="Minimum alert severity"
-            hint="Overrides each mapped channel's minimum severity when set."
+            label={t("watchForm.alertMinSeverityLabel")}
+            hint={t("watchForm.alertMinSeverityHint")}
             value={values.alert_min_severity}
             options={ALERT_SEVERITY_OPTIONS}
             onChange={(e) => {
@@ -916,8 +922,8 @@ export function WatchForm({
           />
 
           <Checkbox
-            label="Ignore robots.txt"
-            hint="Only enable for sites you own or have explicit permission to monitor."
+            label={t("watchForm.ignoreRobotsLabel")}
+            hint={t("watchForm.ignoreRobotsHint")}
             checked={values.ignore_robots}
             onChange={(e) => {
               set("ignore_robots", e.target.checked);
@@ -926,25 +932,25 @@ export function WatchForm({
 
           <ListInput
             id={FIELD_IDS.script_allowlist}
-            label="Allowed third-party script hosts"
-            itemLabel="Allowed script host"
-            hint="Domain names (and their subdomains) ignored by the new_script_src rule, e.g. cdn.example.com."
+            label={t("watchForm.allowlistLabel")}
+            itemLabel={t("watchForm.allowlistItemLabel")}
+            hint={t("watchForm.allowlistHint")}
             error={errors.script_allowlist}
             values={values.script_allowlist}
             onChange={(v) => {
               set("script_allowlist", v);
             }}
             placeholder="cdn.example.com"
-            addLabel="Add allowed script host"
+            addLabel={t("watchForm.allowlistAdd")}
           />
 
           <div className="stack-sm">
             <h3 id={FIELD_IDS.severity_overrides} className="section-title">
-              Rule severity overrides
+              {t("watchForm.ruleOverridesHeading")}
             </h3>
             <p className="field-hint">
-              Override the severity of individual defacement rules for this watch, or set a rule to{" "}
-              <code>none</code> to turn it off.
+              {t("watchForm.ruleOverridesHintPrefix")} <code>none</code>{" "}
+              {t("watchForm.ruleOverridesHintSuffix")}
             </p>
             {errors.severity_overrides ? (
               <p className="field-error" role="alert">
@@ -952,9 +958,9 @@ export function WatchForm({
               </p>
             ) : null}
             {rulesQuery.isPending ? (
-              <p className="muted">Loading rules...</p>
+              <p className="muted">{t("watchForm.loadingRules")}</p>
             ) : rulesList.length === 0 ? (
-              <p className="muted">Rule catalogue unavailable.</p>
+              <p className="muted">{t("watchForm.rulesUnavailable")}</p>
             ) : (
               <div className="overrides-list">
                 {rulesList.map((rule) => {
@@ -966,14 +972,19 @@ export function WatchForm({
                         <div className="muted">{rule.description}</div>
                       </div>
                       <Select
-                        label={`Severity override for ${rule.id}`}
+                        label={t("watchForm.ruleOverrideLabel", { ruleId: rule.id })}
                         value={current}
                         options={[
-                          { value: "default", label: `Default (${rule.default_severity})` },
-                          { value: "none", label: "Off (none)" },
+                          {
+                            value: "default",
+                            label: t("watchForm.ruleDefaultOption", {
+                              severity: severityLabel(rule.default_severity),
+                            }),
+                          },
+                          { value: "none", label: t("watchForm.ruleOffOption") },
                           ...SEVERITIES.filter((s) => s !== "none").map((s) => ({
                             value: s,
-                            label: s,
+                            label: severityLabel(s),
                           })),
                         ]}
                         onChange={(e) => {
@@ -1003,31 +1014,30 @@ export function WatchForm({
           <div className="card stack-sm">
             <Switch
               id="watch-ai-enabled"
-              label="AI change analysis for this watch"
+              label={t("watchForm.aiSwitchLabel")}
               checked={values.ai_enabled}
               onChange={(checked) => {
                 set("ai_enabled", checked);
               }}
             />
             <p className="field-hint">
-              Off by default. When enabled, Lookout sends only the watch URL without query strings,
-              heuristic signals, and a redacted unified diff to the configured AI provider — never
-              full page bodies, cookies, headers, or secrets.{" "}
-              <ExternalLink href={AI_DOCS_URL}>AI data handling documentation</ExternalLink>
+              {t("watchForm.aiHint")}{" "}
+              <ExternalLink href={AI_DOCS_URL}>{t("watchForm.aiDocsLink")}</ExternalLink>
             </p>
           </div>
 
           <div className="stack-sm">
-            <h3 className="section-title">Retention overrides</h3>
+            <h3 className="section-title">{t("watchForm.retentionOverridesHeading")}</h3>
             <p className="field-hint">
-              Leave blank to inherit the instance setting. Enter <code>0</code> for no limit.
+              {t("watchForm.retentionHintPrefix")} <code>0</code>{" "}
+              {t("watchForm.retentionHintSuffix")}
             </p>
             <div className="row">
               <Input
                 id={FIELD_IDS.retention_days}
-                label="Keep snapshots for (days)"
+                label={t("watchForm.retentionDaysLabel")}
                 inputMode="numeric"
-                placeholder="Inherit"
+                placeholder={t("watchForm.inheritPlaceholder")}
                 error={errors.retention_days}
                 value={values.retention_days}
                 onChange={(e) => {
@@ -1036,9 +1046,9 @@ export function WatchForm({
               />
               <Input
                 id={FIELD_IDS.retention_snapshots}
-                label="Maximum snapshots to keep"
+                label={t("watchForm.retentionSnapshotsLabel")}
                 inputMode="numeric"
-                placeholder="Inherit"
+                placeholder={t("watchForm.inheritPlaceholder")}
                 error={errors.retention_snapshots}
                 value={values.retention_snapshots}
                 onChange={(e) => {
@@ -1064,7 +1074,7 @@ export function WatchForm({
       />
 
       <Tabs
-        label="Watch settings sections"
+        label={t("watchForm.tabsAria")}
         items={tabItems}
         value={tab}
         onChange={(id) => {
@@ -1077,7 +1087,7 @@ export function WatchForm({
           {submitLabel}
         </Button>
         <Button onClick={onCancel} disabled={pending}>
-          Cancel
+          {t("common.cancel")}
         </Button>
       </div>
     </form>

@@ -6,6 +6,7 @@ import { Checkbox } from "../../components/Checkbox";
 import { ErrorSummary, type ErrorSummaryItem } from "../../components/ErrorSummary";
 import { Input } from "../../components/Input";
 import { Select } from "../../components/Select";
+import { t } from "../../i18n";
 import { useSaveChannel } from "./hooks";
 import {
   channelValues,
@@ -19,13 +20,16 @@ import {
 } from "./validation";
 
 const KIND_OPTIONS: { value: EditableChannelKind; label: string }[] = [
-  { value: "webhook", label: "Webhook" },
-  { value: "email", label: "Email" },
+  { value: "webhook", label: t("channelForm.kindWebhook") },
+  { value: "email", label: t("channelForm.kindEmail") },
 ];
 
 const SEVERITY_OPTIONS = SEVERITIES.map((s) => ({
   value: s,
-  label: s === "none" ? "Every change" : `${s[0]?.toUpperCase() ?? ""}${s.slice(1)} and above`,
+  label:
+    s === "none"
+      ? t("severity.everyChange")
+      : t("severity.andAbove", { label: `${s[0]?.toUpperCase() ?? ""}${s.slice(1)}` }),
 }));
 
 const ORDER: ChannelField[] = ["kind", "url", "to", "name", "secret", "min_severity"];
@@ -91,7 +95,7 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
             else
               setFormError(
                 isApiError(err) && err.requestId
-                  ? `${err.message} (request id ${err.requestId})`
+                  ? t("common.withRequestId", { message: err.message, requestId: err.requestId })
                   : err.message,
               );
             setSubmits((n) => n + 1);
@@ -103,7 +107,7 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
       {!channel ? (
         <Select
           id={fieldId("kind")}
-          label="Channel type"
+          label={t("channelForm.kindLabel")}
           value={values.kind}
           options={KIND_OPTIONS}
           error={errors.kind}
@@ -117,12 +121,12 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
       {values.kind === "email" ? (
         <Input
           id={fieldId("to")}
-          label="Recipients"
+          label={t("channelForm.recipientsLabel")}
           required
           type="text"
           spellCheck={false}
           autoComplete="off"
-          hint="Comma-separated email addresses. Requires LOOKOUT_SMTP_URL on the server."
+          hint={t("channelForm.recipientsHint")}
           error={errors.to}
           value={values.to}
           onChange={(e) => {
@@ -132,13 +136,13 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
       ) : (
         <Input
           id={fieldId("url")}
-          label="Webhook URL"
+          label={t("channelForm.webhookUrlLabel")}
           required
           type="url"
           inputMode="url"
           spellCheck={false}
           autoComplete="off"
-          hint="Lookout POSTs a signed JSON ChangeEvent here. Slack incoming webhooks work too."
+          hint={t("channelForm.webhookUrlHint")}
           error={errors.url}
           value={values.url}
           onChange={(e) => {
@@ -148,11 +152,11 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
       )}
       <Input
         id={fieldId("name")}
-        label="Name"
+        label={t("account.nameLabel")}
         hint={
           values.kind === "email"
-            ? "Optional. Defaults to the first recipient."
-            : "Optional. Defaults to the webhook host."
+            ? t("channelForm.nameHintEmail")
+            : t("channelForm.nameHintWebhook")
         }
         autoComplete="off"
         error={errors.name}
@@ -166,12 +170,12 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
           <div className="stack-sm">
             <Input
               id={fieldId("secret")}
-              label={channel ? "New signing secret" : "Signing secret"}
+              label={channel ? t("channelForm.newSecretLabel") : t("channelForm.secretLabel")}
               required
               type="password"
               autoComplete="new-password"
               spellCheck={false}
-              hint="16 to 512 characters, no spaces. Used for the X-Lookout-Signature HMAC. It cannot be shown again after saving."
+              hint={t("channelForm.secretHint")}
               error={errors.secret}
               value={values.secret}
               onChange={(e) => {
@@ -185,7 +189,7 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
                   set("secret", generateSecret());
                 }}
               >
-                Generate a secret
+                {t("channelForm.generateSecret")}
               </Button>
               {channel ? (
                 <Button
@@ -197,24 +201,20 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
                     setErrors((e) => ({ ...e, secret: undefined }));
                   }}
                 >
-                  Keep the current secret
+                  {t("channelForm.keepSecret")}
                 </Button>
               ) : null}
             </div>
-            {values.secret ? (
-              <p className="muted">
-                Copy the secret into your receiver before saving. Lookout never shows it again.
-              </p>
-            ) : null}
+            {values.secret ? <p className="muted">{t("channelForm.copySecretNotice")}</p> : null}
           </div>
         ) : (
           <div className="field">
             <span className="field-label" id={fieldId("secret")}>
-              Signing secret
+              {t("channelForm.secretLabel")}
             </span>
             <div className="row">
               <span className={`badge ${channel?.secret_set ? "badge-success" : "badge-warning"}`}>
-                {channel?.secret_set ? "set" : "not set"}
+                {channel?.secret_set ? t("common.set") : t("common.notSetLower")}
               </span>
               <Button
                 size="sm"
@@ -222,7 +222,7 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
                   setReplacing(true);
                 }}
               >
-                Replace secret
+                {t("channelForm.replaceSecret")}
               </Button>
             </div>
           </div>
@@ -230,8 +230,8 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
       ) : null}
       <Select
         id={fieldId("min_severity")}
-        label="Minimum severity"
-        hint="Changes below this severity do not alert on this channel."
+        label={t("channelForm.minSeverityLabel")}
+        hint={t("channelForm.minSeverityHint")}
         error={errors.min_severity}
         value={values.min_severity}
         options={SEVERITY_OPTIONS}
@@ -240,8 +240,8 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
         }}
       />
       <Checkbox
-        label="Enabled"
-        hint="Disabled channels keep their mappings but send nothing."
+        label={t("common.enabled")}
+        hint={t("channelForm.enabledHint")}
         checked={values.enabled}
         onChange={(e) => {
           set("enabled", e.target.checked);
@@ -249,10 +249,10 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
       />
       <div className="form-actions">
         <Button type="submit" variant="primary" loading={save.isPending}>
-          {channel ? "Save channel" : "Add channel"}
+          {channel ? t("channelForm.saveButton") : t("channels.addChannel")}
         </Button>
         <Button onClick={onCancel} disabled={save.isPending}>
-          Cancel
+          {t("common.cancel")}
         </Button>
       </div>
     </form>

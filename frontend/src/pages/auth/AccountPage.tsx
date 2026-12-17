@@ -20,19 +20,20 @@ import {
 } from "../../features/auth/hooks";
 import { MIN_PASSWORD, useFormErrors, validateNewPassword } from "../../features/auth/form";
 import { useCurrentSession } from "../../features/auth/session-context";
+import { formatNumber, roleLabel, t } from "../../i18n";
 import { describeError } from "../../lib/errors";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
 
 export function AccountPage() {
-  useDocumentTitle("Account");
+  useDocumentTitle(t("account.title"));
   const session = useCurrentSession();
   if (session.auth_mode === "none") {
     return (
       <>
-        <PageHeader title="Account" />
+        <PageHeader title={t("account.title")} />
         <p className="muted">
-          Accounts are off because <code>LOOKOUT_AUTH_MODE=none</code>. Set it to{" "}
-          <code>password</code> to create accounts and API tokens.
+          {t("account.disabledPrefix")} <code>LOOKOUT_AUTH_MODE=none</code>.{" "}
+          {t("account.disabledMiddle")} <code>password</code> {t("account.disabledSuffix")}
         </p>
       </>
     );
@@ -40,14 +41,14 @@ export function AccountPage() {
   return (
     <>
       <PageHeader
-        title="Account"
+        title={t("account.title")}
         actions={
           <>
             <Link to="/account/tokens" variant="button">
-              API tokens
+              {t("account.apiTokensLink")}
             </Link>
             <Link to="/account/members" variant="button">
-              Members
+              {t("account.membersLink")}
             </Link>
           </>
         }
@@ -67,23 +68,25 @@ function Profile() {
   return (
     <section className="card" aria-labelledby="profile-h">
       <h2 id="profile-h" className="section-title">
-        Profile
+        {t("account.profileHeading")}
       </h2>
       {me.isPending ? (
-        <Skeleton rows={2} label="Loading profile" />
+        <Skeleton rows={2} label={t("account.loadingProfile")} />
       ) : me.isError ? (
         <ErrorState error={me.error} onRetry={() => void me.refetch()} />
       ) : (
         <dl className="dl">
-          <dt>Email</dt>
+          <dt>{t("auth.emailLabel")}</dt>
           <dd>{me.data.user?.email}</dd>
-          <dt>Name</dt>
-          <dd>{me.data.user?.display_name || <span className="muted">Not set</span>}</dd>
-          <dt>Workspace</dt>
-          <dd>{me.data.workspace.name}</dd>
-          <dt>Role</dt>
+          <dt>{t("account.nameLabel")}</dt>
           <dd>
-            <Badge>{me.data.role}</Badge>
+            {me.data.user?.display_name || <span className="muted">{t("common.notSet")}</span>}
+          </dd>
+          <dt>{t("auth.workspace")}</dt>
+          <dd>{me.data.workspace.name}</dd>
+          <dt>{t("account.roleLabel")}</dt>
+          <dd>
+            <Badge>{roleLabel(me.data.role)}</Badge>
           </dd>
         </dl>
       )}
@@ -103,7 +106,7 @@ function PasswordForm() {
   const onSubmit = (e: SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     const ok = form.check({
-      current_password: current ? undefined : "Enter your current password",
+      current_password: current ? undefined : t("account.currentPasswordRequired"),
       new_password: validateNewPassword(next),
     });
     if (!ok) return;
@@ -115,7 +118,7 @@ function PasswordForm() {
           setNext("");
           toast.push({
             tone: "success",
-            message: "Password changed. Your other sessions were signed out.",
+            message: t("account.passwordChanged"),
           });
         },
         onError: form.fail,
@@ -125,13 +128,13 @@ function PasswordForm() {
   return (
     <section className="card stack-sm" aria-labelledby="password-h">
       <h2 id="password-h" className="section-title">
-        Change password
+        {t("account.changePasswordHeading")}
       </h2>
       <ErrorSummary errors={form.summary} focusKey={form.focusKey} />
       <form className="stack" noValidate onSubmit={onSubmit}>
         <Input
           id="account-current"
-          label="Current password"
+          label={t("account.currentPasswordLabel")}
           type="password"
           autoComplete="current-password"
           value={current}
@@ -142,10 +145,10 @@ function PasswordForm() {
         />
         <Input
           id="account-new"
-          label="New password"
+          label={t("account.newPasswordLabel")}
           type="password"
           autoComplete="new-password"
-          hint={`At least ${MIN_PASSWORD} characters.`}
+          hint={t("account.passwordMinHint", { min: formatNumber(MIN_PASSWORD) })}
           value={next}
           error={form.errors.new_password}
           onChange={(e) => {
@@ -154,7 +157,7 @@ function PasswordForm() {
         />
         <div>
           <Button type="submit" variant="primary" loading={change.isPending}>
-            Change password
+            {t("account.changePasswordHeading")}
           </Button>
         </div>
       </form>
@@ -169,52 +172,59 @@ function Sessions() {
   return (
     <section className="card" aria-labelledby="sessions-h">
       <h2 id="sessions-h" className="section-title">
-        Signed-in sessions
+        {t("account.sessionsHeading")}
       </h2>
       {sessions.isPending ? (
-        <Skeleton rows={2} label="Loading sessions" />
+        <Skeleton rows={2} label={t("account.loadingSessions")} />
       ) : sessions.isError ? (
         <ErrorState error={sessions.error} onRetry={() => void sessions.refetch()} />
       ) : (
         <Table<SessionInfo>
-          caption="Signed-in sessions"
+          caption={t("account.sessionsHeading")}
           captionHidden
           rows={sessions.data.items}
           rowKey={(s) => s.id}
           columns={[
             {
               key: "device",
-              header: "Device",
-              label: "Device",
+              header: t("account.colDevice"),
+              label: t("account.colDevice"),
               rowHeader: true,
               cell: (s) => (
                 <span>
-                  {s.user_agent ?? "Unknown browser"}
+                  {s.user_agent ?? t("account.unknownBrowser")}
                   {s.current ? (
                     <>
                       {" "}
-                      <Badge tone="info">This browser</Badge>
+                      <Badge tone="info">{t("account.thisBrowser")}</Badge>
                     </>
                   ) : null}
                 </span>
               ),
             },
-            { key: "ip", header: "IP address", label: "IP address", cell: (s) => s.ip ?? "-" },
+            {
+              key: "ip",
+              header: t("account.colIp"),
+              label: t("account.colIp"),
+              cell: (s) => s.ip ?? t("common.dash"),
+            },
             {
               key: "seen",
-              header: "Last active",
-              label: "Last active",
+              header: t("account.colLastActive"),
+              label: t("account.colLastActive"),
               cell: (s) => <Time value={s.last_seen_at} />,
             },
             {
               key: "actions",
-              header: <span className="visually-hidden">Actions</span>,
-              label: "Actions",
+              header: <span className="visually-hidden">{t("common.actions")}</span>,
+              label: t("common.actions"),
               cell: (s) =>
                 s.current ? null : (
                   <Button
                     size="sm"
-                    aria-label={`Sign out session from ${s.ip ?? "unknown IP"}`}
+                    aria-label={t("account.signOutSessionAria", {
+                      ip: s.ip ?? t("account.unknownIp"),
+                    })}
                     onClick={() => {
                       end.mutate(s.id, {
                         onError: (err) => {
@@ -223,7 +233,7 @@ function Sessions() {
                       });
                     }}
                   >
-                    Sign out
+                    {t("auth.signOut")}
                   </Button>
                 ),
             },
@@ -241,13 +251,13 @@ function NewWorkspace() {
   const form = useFormErrors({ name: "workspace-name" });
   const onSubmit = (e: SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!form.check({ name: name.trim() ? undefined : "Enter a workspace name" })) return;
+    if (!form.check({ name: name.trim() ? undefined : t("account.enterWorkspaceName") })) return;
     create.mutate(name.trim(), {
       onSuccess: (ws) => {
         setName("");
         toast.push({
           tone: "success",
-          message: `Created ${ws.name}. Switch to it from the header.`,
+          message: t("account.workspaceCreated", { name: ws.name }),
         });
       },
       onError: form.fail,
@@ -256,16 +266,14 @@ function NewWorkspace() {
   return (
     <section className="card stack-sm" aria-labelledby="workspace-h">
       <h2 id="workspace-h" className="section-title">
-        New workspace
+        {t("account.newWorkspaceHeading")}
       </h2>
-      <p className="muted">
-        Workspaces keep watches, channels and members apart, for example one per client.
-      </p>
+      <p className="muted">{t("account.newWorkspaceHint")}</p>
       <ErrorSummary errors={form.summary} focusKey={form.focusKey} />
       <form className="row" noValidate onSubmit={onSubmit}>
         <Input
           id="workspace-name"
-          label="Workspace name"
+          label={t("auth.workspaceNameLabel")}
           value={name}
           error={form.errors.name}
           onChange={(e) => {
@@ -273,7 +281,7 @@ function NewWorkspace() {
           }}
         />
         <Button type="submit" loading={create.isPending}>
-          Create workspace
+          {t("account.createWorkspaceButton")}
         </Button>
       </form>
     </section>

@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type { ApiErrorBody, ProblemDetails } from "./types";
 
 export const REQUEST_ID_HEADER = "X-Request-Id";
@@ -201,7 +202,7 @@ export function createApiClient(
       throw new ApiError({
         status: 0,
         code: "network_error",
-        message: "Could not reach the Lookout API. Check your connection and try again.",
+        message: t("api.networkError"),
         requestId,
       });
     }
@@ -232,7 +233,7 @@ export function createApiClient(
             ? data.detail
             : typeof data.title === "string" && data.title.length > 0
               ? data.title
-              : `The API returned an unexpected ${res.status} response.`;
+              : t("api.unexpectedStatus", { status: res.status });
         const rawDetails: unknown = data.details;
         const details =
           typeof rawDetails === "object" && rawDetails !== null && !Array.isArray(rawDetails)
@@ -270,7 +271,7 @@ export function createApiClient(
       throw new ApiError({
         status: res.status,
         code: `http_${res.status}`,
-        message: `The API returned an unexpected ${res.status} response.`,
+        message: t("api.unexpectedStatus", { status: res.status }),
         requestId: serverRequestId,
       });
     }
@@ -281,7 +282,7 @@ export function createApiClient(
       throw new ApiError({
         status: res.status,
         code: "invalid_response",
-        message: "The API returned a response that is not valid JSON.",
+        message: t("api.invalidJson"),
         requestId: serverRequestId,
       });
     }

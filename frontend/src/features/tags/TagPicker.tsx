@@ -3,6 +3,7 @@ import { isApiError } from "../../api/client";
 import { Button } from "../../components/Button";
 import { Input } from "../../components/Input";
 import { useToast } from "../../components/toast-context";
+import { t } from "../../i18n";
 import { useCreateTag, useTags } from "./hooks";
 import { PalettePicker } from "./PalettePicker";
 import { TagBadge } from "./TagBadge";
@@ -24,7 +25,7 @@ export function TagPicker({
   onChange,
   disabled = false,
   allowCreate = true,
-  label = "Tags",
+  label = t("tags.pickerDefaultLabel"),
 }: TagPickerProps) {
   const id = useId();
   const tagsQuery = useTags();
@@ -62,10 +63,10 @@ export function TagPicker({
         onSuccess: (created) => {
           onChange([...selectedIds, created.id]);
           setQuery("");
-          toast.push({ tone: "success", message: `Created tag "${created.name}".` });
+          toast.push({ tone: "success", message: t("tags.createdToast", { name: created.name }) });
         },
         onError: (err) => {
-          setCreateError(isApiError(err) ? err.message : "Could not create tag.");
+          setCreateError(isApiError(err) ? err.message : t("tags.createFailed"));
         },
       },
     );
@@ -76,8 +77,8 @@ export function TagPicker({
       <Input
         id={id}
         label={label}
-        hint="Filter existing tags or type a new name to create one."
-        placeholder="Search or create a tag..."
+        hint={t("tags.pickerHint")}
+        placeholder={t("tags.pickerPlaceholder")}
         value={query}
         disabled={disabled}
         error={createError ?? undefined}
@@ -97,7 +98,7 @@ export function TagPicker({
         <div className="card stack-sm tag-create-inline">
           <div className="row">
             <span>
-              Create tag <strong>{trimmed}</strong>
+              {t("tags.createInlinePrefix")} <strong>{trimmed}</strong>
             </span>
             <Button
               size="sm"
@@ -105,7 +106,7 @@ export function TagPicker({
               loading={createTag.isPending}
               onClick={handleCreate}
             >
-              Create tag
+              {t("tags.createButton")}
             </Button>
           </div>
           {palette.length > 0 ? (
@@ -113,24 +114,20 @@ export function TagPicker({
               palette={palette}
               value={activeColour}
               onChange={setColour}
-              label={`Colour for new tag ${trimmed}`}
+              label={t("tags.colourForNewTag", { name: trimmed })}
             />
           ) : null}
         </div>
       ) : null}
 
       {tagsQuery.isPending ? (
-        <p className="muted">Loading tags...</p>
+        <p className="muted">{t("tags.loadingInline")}</p>
       ) : tagsQuery.isError ? (
         <p className="field-error" role="alert">
-          Could not load tags: {tagsQuery.error.message}
+          {t("tags.loadErrorInline", { message: tagsQuery.error.message })}
         </p>
       ) : filtered.length === 0 ? (
-        <p className="muted">
-          {items.length === 0
-            ? "No tags yet. Type a name above to create one."
-            : "No matching tags."}
-        </p>
+        <p className="muted">{items.length === 0 ? t("tags.noneYetHint") : t("tags.noMatching")}</p>
       ) : (
         <ul className="tag-picker-list" aria-label={label}>
           {filtered.map((tag) => {

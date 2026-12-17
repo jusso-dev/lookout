@@ -1,3 +1,5 @@
+import { formatNumber, plural, t } from "../i18n";
+
 const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
   ["year", 365 * 24 * 3600],
   ["month", 30 * 24 * 3600],
@@ -20,11 +22,11 @@ export function formatDateTime(iso: string, locale?: string): string {
 
 /** "3 minutes ago" / "in 2 hours". */
 export function formatRelative(iso: string, now: number = Date.now(), locale?: string): string {
-  const t = new Date(iso).getTime();
-  if (Number.isNaN(t)) return iso;
-  const diffSecs = Math.round((t - now) / 1000);
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return iso;
+  const diffSecs = Math.round((ts - now) / 1000);
   const abs = Math.abs(diffSecs);
-  if (abs < 10) return "just now";
+  if (abs < 10) return t("time.justNow", undefined, locale);
   const rtf = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
   for (const [unit, secs] of UNITS) {
     if (abs >= secs || unit === "second") {
@@ -35,14 +37,17 @@ export function formatRelative(iso: string, now: number = Date.now(), locale?: s
 }
 
 /** 300 -> "5 min", 3600 -> "1 h", 90 -> "90 s", 86400 -> "1 day". */
-export function formatInterval(secs: number): string {
+export function formatInterval(secs: number, locale?: string): string {
   if (secs % 86400 === 0) {
-    const d = secs / 86400;
-    return d === 1 ? "1 day" : `${d} days`;
+    return plural(secs / 86400, "interval.day", "interval.days", undefined, locale);
   }
-  if (secs % 3600 === 0) return `${secs / 3600} h`;
-  if (secs % 60 === 0) return `${secs / 60} min`;
-  return `${secs} s`;
+  if (secs % 3600 === 0) {
+    return t("interval.hours", { count: formatNumber(secs / 3600, undefined, locale) }, locale);
+  }
+  if (secs % 60 === 0) {
+    return t("interval.minutes", { count: formatNumber(secs / 60, undefined, locale) }, locale);
+  }
+  return t("interval.seconds", { count: formatNumber(secs, undefined, locale) }, locale);
 }
 
 export function hostOf(url: string): string {
@@ -53,21 +58,23 @@ export function hostOf(url: string): string {
   }
 }
 
-const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
+const BYTE_UNIT_KEYS = ["bytes.B", "bytes.KB", "bytes.MB", "bytes.GB", "bytes.TB"] as const;
 
-/** Human-readable byte size (e.g. 0 B, 1.5 KB, 5.2 MB). */
-export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+/** Human-readable byte size using `Intl.NumberFormat` (e.g. 0 B, 1.5 KB, 5.2 MB). */
+export function formatBytes(bytes: number, locale?: string): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return `${formatNumber(0, undefined, locale)} ${t("bytes.B", undefined, locale)}`;
+  }
   let value = bytes;
   let unit = 0;
-  while (value >= 1024 && unit < BYTE_UNITS.length - 1) {
+  while (value >= 1024 && unit < BYTE_UNIT_KEYS.length - 1) {
     value /= 1024;
     unit++;
   }
-  const raw =
-    unit === 0 ? String(Math.round(value)) : value >= 10 ? value.toFixed(1) : value.toFixed(2);
-  const formatted = raw.replace(/(\.\d*?[1-9])0+$/, "$1").replace(/\.0+$/, "");
-  return `${formatted} ${BYTE_UNITS[unit]}`;
+  const maximumFractionDigits = unit === 0 ? 0 : value >= 10 ? 1 : 2;
+  const formatted = formatNumber(value, { maximumFractionDigits }, locale);
+  const unitKey = BYTE_UNIT_KEYS[unit] ?? "bytes.B";
+  return `${formatted} ${t(unitKey, undefined, locale)}`;
 }
 
 /** Format an ISO timestamp in a specific IANA time zone (falls back to UTC on invalid zone). */

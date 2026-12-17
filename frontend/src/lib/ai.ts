@@ -1,26 +1,30 @@
 import type { BadgeTone } from "../components/Badge";
+import { formatPercent, t, type MessageKey } from "../i18n";
 
 export interface VerdictInfo {
   label: string;
   tone: BadgeTone;
 }
 
-const VERDICTS: Record<string, VerdictInfo> = {
-  likely_defacement: { label: "Likely defacement", tone: "danger" },
-  benign_churn: { label: "Benign churn", tone: "success" },
-  uncertain: { label: "Uncertain", tone: "warning" },
+const VERDICTS: Record<string, { key: MessageKey; tone: BadgeTone }> = {
+  likely_defacement: { key: "ai.verdict.likely_defacement", tone: "danger" },
+  benign_churn: { key: "ai.verdict.benign_churn", tone: "success" },
+  uncertain: { key: "ai.verdict.uncertain", tone: "warning" },
 };
 
 /** Text label and tone for a verdict. Unknown values are shown as given. */
 export function verdictInfo(verdict: string): VerdictInfo {
-  return VERDICTS[verdict] ?? { label: verdict.replace(/_/g, " "), tone: "neutral" };
+  const entry = VERDICTS[verdict];
+  return entry
+    ? { label: t(entry.key), tone: entry.tone }
+    : { label: verdict.replace(/_/g, " "), tone: "neutral" };
 }
 
-/** "82%" for 0.82. Out-of-range or missing values give null. */
-export function formatConfidence(value: number | null | undefined): string | null {
+/** "82%" for 0.82 (via `Intl.NumberFormat`). Out-of-range or missing values give null. */
+export function formatConfidence(value: number | null | undefined, locale?: string): string | null {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
   const clamped = Math.min(1, Math.max(0, value));
-  return `${Math.round(clamped * 100)}%`;
+  return formatPercent(clamped, locale);
 }
 
 export type AiState = "done" | "pending" | "failed" | "skipped" | "budget_exhausted" | "none";

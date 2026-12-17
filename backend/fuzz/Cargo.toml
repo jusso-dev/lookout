@@ -1,0 +1,36 @@
+[package]
+name = "lookout-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+lookout = { path = ".." }
+url = "2.5.9"
+
+[[bin]]
+name = "html_parse"
+path = "fuzz_targets/html_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html_filter"
+path = "fuzz_targets/html_filter.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signals_evaluate"
+path = "fuzz_targets/signals_evaluate.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

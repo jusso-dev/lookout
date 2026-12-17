@@ -199,7 +199,7 @@ describe("members page", () => {
     await user.type(screen.getByLabelText(/^Email/), "viewer@example.com");
     await user.type(screen.getByLabelText(/^Initial password/), PASSWORD);
     await user.click(screen.getByRole("button", { name: "Add member" }));
-    expect(await screen.findByText(/Added viewer@example.com as viewer/)).toBeInTheDocument();
+    expect(await screen.findByText(/Added viewer@example.com as Viewer/)).toBeInTheDocument();
     const table = screen.getByRole("table");
     const row = within(table).getByRole("rowheader", { name: "viewer@example.com" }).closest("tr")!;
     await user.selectOptions(within(row).getByRole("combobox"), "editor");

@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { formatDateTime, formatRelative } from "../lib/format";
 
 export interface TimeProps {
@@ -8,7 +9,7 @@ export interface TimeProps {
 }
 
 /** Relative or absolute time in the browser's locale, with the absolute time on hover. */
-export function Time({ value, empty = "Never", mode = "relative" }: TimeProps) {
+export function Time({ value, empty = t("common.never"), mode = "relative" }: TimeProps) {
   if (!value) return <span className="muted">{empty}</span>;
   const absolute = formatDateTime(value);
   return (

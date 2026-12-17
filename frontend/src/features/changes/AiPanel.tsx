@@ -6,6 +6,7 @@ import { ExternalLink } from "../../components/Link";
 import { Spinner } from "../../components/Spinner";
 import { useToast } from "../../components/toast-context";
 import { useConfig } from "../../config";
+import { t } from "../../i18n";
 import { aiState, formatConfidence, verdictInfo } from "../../lib/ai";
 import { useAnalyseChange } from "./hooks";
 
@@ -28,11 +29,11 @@ export function AiPanel({ change }: { change: ChangeDetail }) {
     return (
       <section className="stack-sm" aria-labelledby={headingId}>
         <h2 id={headingId} className="section-title">
-          AI analysis
+          {t("ai.heading")}
         </h2>
         <p className="muted">
-          AI analysis is off for this instance.{" "}
-          <ExternalLink href={AI_DOCS_URL}>How to turn it on</ExternalLink>
+          {t("ai.offForInstance")}{" "}
+          <ExternalLink href={AI_DOCS_URL}>{t("ai.howToTurnOn")}</ExternalLink>
         </p>
       </section>
     );
@@ -45,15 +46,15 @@ export function AiPanel({ change }: { change: ChangeDetail }) {
       onClick={() => {
         analyse.mutate(undefined, {
           onSuccess: () => {
-            toast.push({ tone: "success", message: "Analysis queued." });
+            toast.push({ tone: "success", message: t("ai.queuedToast") });
           },
           onError: (e) => {
-            toast.push({ tone: "error", message: `Could not start analysis: ${e.message}` });
+            toast.push({ tone: "error", message: t("ai.startFailed", { message: e.message }) });
           },
         });
       }}
     >
-      {state === "failed" ? "Try again" : "Analyse again"}
+      {state === "failed" ? t("common.tryAgain") : t("ai.analyseAgain")}
     </Button>
   );
 
@@ -62,7 +63,7 @@ export function AiPanel({ change }: { change: ChangeDetail }) {
     case "pending":
       body = (
         <p className="row" role="status">
-          <Spinner size="sm" decorative /> Analysing this change...
+          <Spinner size="sm" decorative /> {t("ai.analysing")}
         </p>
       );
       break;
@@ -70,7 +71,7 @@ export function AiPanel({ change }: { change: ChangeDetail }) {
       body = (
         <div className="stack-sm" role="alert">
           <p>
-            <strong>The AI provider failed.</strong> Heuristic signals and alerts are unaffected.
+            <strong>{t("ai.providerFailedLead")}</strong> {t("ai.providerFailedBody")}
           </p>
           {change.ai_error ? (
             <p>
@@ -84,16 +85,15 @@ export function AiPanel({ change }: { change: ChangeDetail }) {
     case "budget_exhausted":
       body = (
         <p>
-          <Badge tone="warning">budget used</Badge> The daily AI budget is used up, so this change
-          was not analysed. It resets at 00:00 UTC.
+          <Badge tone="warning">{t("ai.budgetUsedBadge")}</Badge> {t("ai.budgetUsedBody")}
         </p>
       );
       break;
     case "skipped":
-      body = <p className="muted">AI analysis is off for this watch.</p>;
+      body = <p className="muted">{t("ai.skippedBody")}</p>;
       break;
     case "none":
-      body = <p className="muted">No AI analysis for this change.</p>;
+      body = <p className="muted">{t("ai.noneBody")}</p>;
       break;
     case "done":
       body = <AiResult change={change} />;
@@ -104,17 +104,15 @@ export function AiPanel({ change }: { change: ChangeDetail }) {
     <section className="card stack-sm ai-panel" aria-labelledby={headingId}>
       <div className="row section-head">
         <h2 id={headingId} className="section-title">
-          AI analysis{" "}
-          <Badge tone="info" srPrefix="Source:">
-            AI-generated
+          {t("ai.heading")}{" "}
+          <Badge tone="info" srPrefix={t("ai.sourcePrefix")}>
+            {t("ai.generatedBadge")}
           </Badge>
         </h2>
         {state === "done" ? rerun : null}
       </div>
       {body}
-      <p className="muted ai-note">
-        Advisory only. AI output never lowers heuristic severity or stops an alert.
-      </p>
+      <p className="muted ai-note">{t("ai.advisoryNote")}</p>
     </section>
   );
 }
@@ -127,17 +125,17 @@ function AiResult({ change }: { change: ChangeDetail }) {
     <div className="stack-sm">
       {verdict ? (
         <p className="row">
-          <span className="muted">Verdict</span>
-          <Badge tone={verdict.tone} srPrefix="AI verdict:">
+          <span className="muted">{t("ai.verdictLabel")}</span>
+          <Badge tone={verdict.tone} srPrefix={t("ai.verdictPrefix")}>
             {verdict.label}
           </Badge>
-          {confidence ? <span className="mono">{confidence} confidence</span> : null}
+          {confidence ? <span className="mono">{t("ai.confidence", { confidence })}</span> : null}
         </p>
       ) : null}
       {change.ai_summary ? <p className="ai-summary">{change.ai_summary}</p> : null}
       {reasons.length > 0 ? (
         <div>
-          <h3 className="ai-subtitle">Reasons</h3>
+          <h3 className="ai-subtitle">{t("ai.reasonsHeading")}</h3>
           <ul className="ai-reasons">
             {reasons.map((r, i) => (
               <li key={i}>{r}</li>
@@ -145,7 +143,9 @@ function AiResult({ change }: { change: ChangeDetail }) {
           </ul>
         </div>
       ) : null}
-      {change.ai_model ? <p className="muted ai-note">Model: {change.ai_model}</p> : null}
+      {change.ai_model ? (
+        <p className="muted ai-note">{t("ai.model", { model: change.ai_model })}</p>
+      ) : null}
     </div>
   );
 }

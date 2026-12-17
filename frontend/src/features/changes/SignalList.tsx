@@ -2,6 +2,7 @@ import type { Signal } from "../../api/types";
 import { Badge } from "../../components/Badge";
 import { Button } from "../../components/Button";
 import { SeverityBadge } from "../../components/SeverityBadge";
+import { t } from "../../i18n";
 import { SEVERITY_RANK } from "../../lib/severity";
 
 function detailRecord(details: Signal["details"]): Record<string, unknown> | null {
@@ -60,7 +61,7 @@ export function SignalList({
   allowingHost = null,
 }: SignalListProps) {
   if (signals.length === 0) {
-    return <p className="muted">No heuristic signals fired for this change.</p>;
+    return <p className="muted">{t("signals.empty")}</p>;
   }
   const sorted = [...signals].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
   return (
@@ -75,9 +76,9 @@ export function SignalList({
               <code className="signal-rule">{s.rule_id}</code>
               <Badge
                 tone={s.compared_to === "baseline" ? "info" : "neutral"}
-                srPrefix="Compared against:"
+                srPrefix={t("signals.comparedPrefix")}
               >
-                {s.compared_to === "baseline" ? "vs baseline" : "vs previous"}
+                {s.compared_to === "baseline" ? t("signals.vsBaseline") : t("signals.vsPrevious")}
               </Badge>
             </div>
             <p>{s.message}</p>
@@ -97,10 +98,10 @@ export function SignalList({
                       }}
                     >
                       {allowed
-                        ? `Allowed (${host})`
+                        ? t("signals.allowedHost", { host })
                         : hosts.length === 1
-                          ? "Allow this host"
-                          : `Allow ${host}`}
+                          ? t("signals.allowThisHost")
+                          : t("signals.allowHost", { host })}
                     </Button>
                   );
                 })}
@@ -108,7 +109,7 @@ export function SignalList({
             ) : null}
             {details ? (
               <details>
-                <summary>Details</summary>
+                <summary>{t("signals.details")}</summary>
                 <pre className="signal-details">{details}</pre>
               </details>
             ) : null}

@@ -5,6 +5,7 @@ import { ErrorState } from "../../components/ErrorState";
 import { Link } from "../../components/Link";
 import { Skeleton } from "../../components/Skeleton";
 import { useToast } from "../../components/toast-context";
+import { severityLabel, t } from "../../i18n";
 import { useChannels, useSetWatchChannels, useWatchChannels } from "./hooks";
 
 /** Per-watch channel picker: which channels alert for this watch. */
@@ -26,13 +27,13 @@ export function WatchChannels({ watchId }: { watchId: string }) {
   return (
     <section className="card stack-sm" aria-labelledby="watch-channels-h">
       <h2 id="watch-channels-h" className="section-title">
-        Alert channels
+        {t("channels.title")}
       </h2>
       {loading ? (
-        <Skeleton rows={2} label="Loading channels" />
+        <Skeleton rows={2} label={t("channels.loading")} />
       ) : error ? (
         <ErrorState
-          title="Could not load channels"
+          title={t("channels.errorTitle")}
           error={error}
           onRetry={() => {
             void channels.refetch();
@@ -41,7 +42,9 @@ export function WatchChannels({ watchId }: { watchId: string }) {
         />
       ) : channels.data?.items.length === 0 ? (
         <p className="muted">
-          No channels yet. <Link to="/channels">Add a channel</Link> to get alerts for this watch.
+          {t("watchChannels.emptyPrefix")}{" "}
+          <Link to="/channels">{t("watchChannels.addChannelLink")}</Link>{" "}
+          {t("watchChannels.emptySuffix")}
         </p>
       ) : (
         <form
@@ -51,23 +54,28 @@ export function WatchChannels({ watchId }: { watchId: string }) {
             save.mutate(selected, {
               onSuccess: () => {
                 setDraft(null);
-                toast.push({ tone: "success", message: "Alert channels saved." });
+                toast.push({ tone: "success", message: t("watchChannels.savedToast") });
               },
               onError: (err) => {
-                toast.push({ tone: "error", message: `Could not save channels: ${err.message}` });
+                toast.push({
+                  tone: "error",
+                  message: t("watchChannels.saveFailed", { message: err.message }),
+                });
               },
             });
           }}
         >
           <fieldset className="form-section channel-picks">
-            <legend className="visually-hidden">Channels that alert for this watch</legend>
+            <legend className="visually-hidden">{t("watchChannels.legend")}</legend>
             {channels.data?.items.map((c) => (
               <Checkbox
                 key={c.id}
                 label={c.name}
                 hint={[
-                  c.enabled ? null : "disabled",
-                  c.min_severity === "none" ? "every change" : `${c.min_severity} and above`,
+                  c.enabled ? null : t("common.disabledLower"),
+                  c.min_severity === "none"
+                    ? t("severity.everyChangeLower")
+                    : t("severity.andAboveLower", { severity: severityLabel(c.min_severity) }),
                 ]
                   .filter(Boolean)
                   .join(", ")}
@@ -89,7 +97,7 @@ export function WatchChannels({ watchId }: { watchId: string }) {
               disabled={!dirty}
               loading={save.isPending}
             >
-              Save channels
+              {t("watchChannels.saveButton")}
             </Button>
             {dirty ? (
               <Button
@@ -98,7 +106,7 @@ export function WatchChannels({ watchId }: { watchId: string }) {
                   setDraft(null);
                 }}
               >
-                Undo
+                {t("common.undo")}
               </Button>
             ) : null}
           </div>

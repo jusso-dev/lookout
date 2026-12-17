@@ -1,3 +1,5 @@
+import { t } from "../i18n";
+
 export const MIN_INTERVAL_SECS = 60;
 
 export interface IntervalPreset {
@@ -7,14 +9,14 @@ export interface IntervalPreset {
 }
 
 export const INTERVAL_PRESETS: readonly IntervalPreset[] = [
-  { value: "60", label: "Every minute", secs: 60 },
-  { value: "300", label: "Every 5 minutes", secs: 300 },
-  { value: "900", label: "Every 15 minutes", secs: 900 },
-  { value: "1800", label: "Every 30 minutes", secs: 1800 },
-  { value: "3600", label: "Every hour", secs: 3600 },
-  { value: "21600", label: "Every 6 hours", secs: 21600 },
-  { value: "43200", label: "Every 12 hours", secs: 43200 },
-  { value: "86400", label: "Every day", secs: 86400 },
+  { value: "60", label: t("interval.preset.60"), secs: 60 },
+  { value: "300", label: t("interval.preset.300"), secs: 300 },
+  { value: "900", label: t("interval.preset.900"), secs: 900 },
+  { value: "1800", label: t("interval.preset.1800"), secs: 1800 },
+  { value: "3600", label: t("interval.preset.3600"), secs: 3600 },
+  { value: "21600", label: t("interval.preset.21600"), secs: 21600 },
+  { value: "43200", label: t("interval.preset.43200"), secs: 43200 },
+  { value: "86400", label: t("interval.preset.86400"), secs: 86400 },
 ];
 
 export const CUSTOM_PRESET = "custom";

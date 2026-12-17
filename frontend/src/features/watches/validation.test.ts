@@ -22,7 +22,7 @@ describe("validateUrl", () => {
     ["example.com", "Enter a full URL, starting with https:// or http://"],
     ["ftp://example.com", "URL must start with https:// or http://"],
     ["javascript:alert(1)", "URL must start with https:// or http://"],
-    [`https://e.com/${"a".repeat(2048)}`, "URL must be 2048 characters or fewer"],
+    [`https://e.com/${"a".repeat(2048)}`, "URL must be 2,048 characters or fewer"],
   ])("%s is rejected", (url, msg) => {
     expect(validateUrl(url)).toBe(msg);
   });

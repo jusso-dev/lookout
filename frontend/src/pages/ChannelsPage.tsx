@@ -14,6 +14,7 @@ import { Table, type Column } from "../components/Table";
 import { useToast } from "../components/toast-context";
 import { ChannelForm } from "../features/channels/ChannelForm";
 import { useChannels, useDeleteChannel, useTestChannel } from "../features/channels/hooks";
+import { channelKindLabel, t } from "../i18n";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 
 type Editing = { mode: "new" } | { mode: "edit"; channel: Channel } | null;
@@ -21,14 +22,18 @@ type Editing = { mode: "new" } | { mode: "edit"; channel: Channel } | null;
 function TestResult({ result }: { result: ChannelTestResult }) {
   return result.ok ? (
     <span className="row">
-      <Badge tone="success">test sent</Badge>
-      {result.status_code ? <span className="mono">HTTP {result.status_code}</span> : null}
+      <Badge tone="success">{t("channels.testSent")}</Badge>
+      {result.status_code ? (
+        <span className="mono">{t("common.httpStatus", { code: result.status_code })}</span>
+      ) : null}
     </span>
   ) : (
     <span className="stack-sm">
       <span className="row">
-        <Badge tone="danger">test failed</Badge>
-        {result.status_code ? <span className="mono">HTTP {result.status_code}</span> : null}
+        <Badge tone="danger">{t("channels.testFailed")}</Badge>
+        {result.status_code ? (
+          <span className="mono">{t("common.httpStatus", { code: result.status_code })}</span>
+        ) : null}
       </span>
       {result.error ? <code className="delivery-error">{result.error}</code> : null}
     </span>
@@ -44,20 +49,20 @@ function TestButton({ channel }: { channel: Channel }) {
         <Button
           size="sm"
           loading={test.isPending}
-          aria-label={`Send test alert to ${name}`}
+          aria-label={t("channels.sendTestAria", { name })}
           onClick={() => {
             test.mutate(channel.id);
           }}
         >
-          Send test
+          {t("channels.sendTest")}
         </Button>
       </span>
       <span aria-live="polite">
-        {test.isPending ? <span className="muted">Sending...</span> : null}
+        {test.isPending ? <span className="muted">{t("channels.sending")}</span> : null}
         {test.isSuccess ? <TestResult result={test.data} /> : null}
         {test.isError ? (
           <span className="stack-sm">
-            <Badge tone="danger">test failed</Badge>
+            <Badge tone="danger">{t("channels.testFailed")}</Badge>
             <code className="delivery-error">{test.error.message}</code>
           </span>
         ) : null}
@@ -67,7 +72,7 @@ function TestButton({ channel }: { channel: Channel }) {
 }
 
 export function ChannelsPage() {
-  useDocumentTitle("Alert channels");
+  useDocumentTitle(t("channels.title"));
   const channels = useChannels();
   const del = useDeleteChannel();
   const toast = useToast();
@@ -77,8 +82,8 @@ export function ChannelsPage() {
   const columns: Column<Channel>[] = [
     {
       key: "name",
-      label: "Channel",
-      header: "Channel",
+      label: t("channels.colChannel"),
+      header: t("channels.colChannel"),
       rowHeader: true,
       cell: (c) => {
         const cfg = channelConfig(c);
@@ -98,54 +103,70 @@ export function ChannelsPage() {
         );
       },
     },
-    { key: "kind", label: "Kind", header: "Kind", cell: (c) => c.kind },
+    {
+      key: "kind",
+      label: t("channels.colKind"),
+      header: t("channels.colKind"),
+      cell: (c) => channelKindLabel(c.kind),
+    },
     {
       key: "severity",
-      label: "Minimum",
-      header: "Minimum",
+      label: t("channels.colMinimum"),
+      header: t("channels.colMinimum"),
       cell: (c) =>
         c.min_severity === "none" ? (
-          <span className="muted">every change</span>
+          <span className="muted">{t("severity.everyChangeLower")}</span>
         ) : (
           <SeverityBadge severity={c.min_severity} />
         ),
     },
     {
       key: "state",
-      label: "State",
-      header: "State",
+      label: t("channels.colState"),
+      header: t("channels.colState"),
       cell: (c) => (
         <span className="row">
-          {c.enabled ? <Badge tone="success">enabled</Badge> : <Badge>disabled</Badge>}
-          {c.kind === "email" || c.secret_set ? null : <Badge tone="warning">no secret</Badge>}
+          {c.enabled ? (
+            <Badge tone="success">{t("common.enabledLower")}</Badge>
+          ) : (
+            <Badge>{t("common.disabledLower")}</Badge>
+          )}
+          {c.kind === "email" || c.secret_set ? null : (
+            <Badge tone="warning">{t("channels.noSecret")}</Badge>
+          )}
         </span>
       ),
     },
-    { key: "test", label: "Test", header: "Test", cell: (c) => <TestButton channel={c} /> },
+    {
+      key: "test",
+      label: t("channels.colTest"),
+      header: t("channels.colTest"),
+      cell: (c) => <TestButton channel={c} />,
+    },
     {
       key: "actions",
-      label: "Actions",
-      header: <span className="visually-hidden">Actions</span>,
+      label: t("common.actions"),
+      header: <span className="visually-hidden">{t("common.actions")}</span>,
       cell: (c) => (
         <span className="row">
           <Button
             size="sm"
-            aria-label={`Edit ${c.name}`}
+            aria-label={t("channels.editAria", { name: c.name })}
             onClick={() => {
               setEditing({ mode: "edit", channel: c });
             }}
           >
-            Edit
+            {t("common.edit")}
           </Button>
           <Button
             size="sm"
             variant="ghost"
-            aria-label={`Delete ${c.name}`}
+            aria-label={t("channels.deleteAria", { name: c.name })}
             onClick={() => {
               setDeleting(c);
             }}
           >
-            Delete
+            {t("common.delete")}
           </Button>
         </span>
       ),
@@ -158,8 +179,8 @@ export function ChannelsPage() {
   return (
     <>
       <PageHeader
-        title="Alert channels"
-        description="Where Lookout sends alerts. Map channels to watches on each watch page."
+        title={t("channels.title")}
+        description={t("channels.description")}
         actions={
           <Button
             variant="primary"
@@ -167,22 +188,22 @@ export function ChannelsPage() {
               setEditing({ mode: "new" });
             }}
           >
-            Add channel
+            {t("channels.addChannel")}
           </Button>
         }
       />
       {channels.isPending ? (
-        <Skeleton rows={4} label="Loading channels" />
+        <Skeleton rows={4} label={t("channels.loading")} />
       ) : channels.isError ? (
         <ErrorState
-          title={missingKey ? "Channel secrets cannot be stored" : "Could not load channels"}
+          title={missingKey ? t("channels.missingKeyTitle") : t("channels.errorTitle")}
           error={channels.error}
           onRetry={() => void channels.refetch()}
           retrying={channels.isFetching}
         />
       ) : channels.data.items.length === 0 ? (
         <EmptyState
-          title="No channels yet"
+          title={t("channels.emptyTitle")}
           action={
             <Button
               variant="primary"
@@ -190,16 +211,15 @@ export function ChannelsPage() {
                 setEditing({ mode: "new" });
               }}
             >
-              Add a webhook
+              {t("channels.addWebhook")}
             </Button>
           }
         >
-          Add a webhook or email channel to get alerts. Slack incoming webhooks work as a plain
-          webhook.
+          {t("channels.emptyBody")}
         </EmptyState>
       ) : (
         <Table
-          caption="Alert channels"
+          caption={t("channels.title")}
           captionHidden
           columns={columns}
           rows={channels.data.items}
@@ -212,7 +232,11 @@ export function ChannelsPage() {
         onClose={() => {
           setEditing(null);
         }}
-        title={editing?.mode === "edit" ? `Edit ${editing.channel.name}` : "Add an alert channel"}
+        title={
+          editing?.mode === "edit"
+            ? t("channels.editDialogTitle", { name: editing.channel.name })
+            : t("channels.addDialogTitle")
+        }
       >
         {editing ? (
           <ChannelForm
@@ -225,7 +249,10 @@ export function ChannelsPage() {
               setEditing(null);
               toast.push({
                 tone: "success",
-                message: editing.mode === "edit" ? `Saved ${saved.name}.` : `Added ${saved.name}.`,
+                message:
+                  editing.mode === "edit"
+                    ? t("channels.savedToast", { name: saved.name })
+                    : t("channels.addedToast", { name: saved.name }),
               });
             }}
           />
@@ -235,14 +262,11 @@ export function ChannelsPage() {
       <ConfirmDialog
         open={deleting !== null}
         destructive
-        title={`Delete ${deleting?.name ?? "channel"}?`}
-        description={
-          <p>
-            Watches mapped to this channel stop alerting through it, and its pending alerts are
-            dropped. Past delivery records for this channel are removed.
-          </p>
-        }
-        confirmLabel="Delete channel"
+        title={t("channels.deleteTitle", {
+          name: deleting?.name ?? t("channels.channelFallback"),
+        })}
+        description={<p>{t("channels.deleteDescription")}</p>}
+        confirmLabel={t("channels.deleteConfirm")}
         pending={del.isPending}
         onCancel={() => {
           setDeleting(null);
@@ -253,11 +277,14 @@ export function ChannelsPage() {
           del.mutate(deleting.id, {
             onSuccess: () => {
               setDeleting(null);
-              toast.push({ tone: "success", message: `Deleted ${name}.` });
+              toast.push({ tone: "success", message: t("channels.deletedToast", { name }) });
             },
             onError: (e) => {
               setDeleting(null);
-              toast.push({ tone: "error", message: `Could not delete the channel: ${e.message}` });
+              toast.push({
+                tone: "error",
+                message: t("channels.deleteFailed", { message: e.message }),
+              });
             },
           });
         }}

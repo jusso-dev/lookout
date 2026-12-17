@@ -9,6 +9,7 @@ import {
 } from "react";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { formatNumber, t, type MessageKey } from "../../i18n";
 import { readDiffMode, writeDiffMode } from "./mode";
 import {
   buildRows,
@@ -31,11 +32,11 @@ const DEFAULT_COLLAPSED_PX = 34;
 const DEFAULT_HUNK_PX = 27;
 const DEFAULT_VIEWPORT_PX = 640;
 
-const KIND_LABEL: Record<DiffLine["kind"], string> = {
-  add: "Added",
-  del: "Removed",
-  context: "Unchanged",
-  meta: "Note",
+const KIND_LABEL_KEY: Record<DiffLine["kind"], MessageKey> = {
+  add: "diff.kind.add",
+  del: "diff.kind.del",
+  context: "diff.kind.context",
+  meta: "diff.kind.meta",
 };
 
 const MARKER: Record<DiffLine["kind"], string> = {
@@ -48,7 +49,7 @@ const MARKER: Record<DiffLine["kind"], string> = {
 function LineText({ line }: { line: DiffLine }) {
   return (
     <>
-      <span className="visually-hidden">{KIND_LABEL[line.kind]}: </span>
+      <span className="visually-hidden">{t(KIND_LABEL_KEY[line.kind])}: </span>
       <span className="diff-marker" aria-hidden="true">
         {MARKER[line.kind]}
       </span>
@@ -63,7 +64,9 @@ function SideCells({ line, side }: { line: DiffLine | null; side: "old" | "new" 
       <>
         <td className="diff-no diff-empty" />
         <td className="diff-text diff-empty">
-          <span className="visually-hidden">{side === "old" ? "No old line" : "No new line"}</span>
+          <span className="visually-hidden">
+            {side === "old" ? t("diff.noOldLine") : t("diff.noNewLine")}
+          </span>
         </td>
       </>
     );
@@ -91,7 +94,7 @@ export interface DiffViewerProps {
  * and never executes. Long unchanged runs collapse; long diffs are windowed
  * so a 5,000-line diff scrolls smoothly.
  */
-export function DiffViewer({ diff, label = "Diff" }: DiffViewerProps) {
+export function DiffViewer({ diff, label = t("diff.defaultLabel") }: DiffViewerProps) {
   const parsed = useMemo(() => parseUnifiedDiff(diff), [diff]);
   const [mode, setModeState] = useState<DiffMode>(readDiffMode);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -108,11 +111,7 @@ export function DiffViewer({ diff, label = "Diff" }: DiffViewerProps) {
   }, []);
 
   if (parsed.totalLines === 0) {
-    return (
-      <EmptyState title="No line changes">
-        The diff is empty. The change may only affect whitespace or ignored content.
-      </EmptyState>
-    );
+    return <EmptyState title={t("diff.emptyTitle")}>{t("diff.emptyBody")}</EmptyState>;
   }
 
   const windowed = !renderAll && rows.length > VIRTUALIZE_AT;
@@ -122,16 +121,20 @@ export function DiffViewer({ diff, label = "Diff" }: DiffViewerProps) {
     <div className="diff">
       <div className="diff-toolbar">
         <p className="diff-summary">
-          <span className="diff-count-add">+{parsed.added} added</span>
-          <span className="diff-count-del">-{parsed.removed} removed</span>
+          <span className="diff-count-add">
+            {t("diff.addedCount", { count: formatNumber(parsed.added) })}
+          </span>
+          <span className="diff-count-del">
+            {t("diff.removedCount", { count: formatNumber(parsed.removed) })}
+          </span>
           {parsed.totalLines > LARGE_DIFF_WARNING ? (
             <span className="diff-warning">
-              Large diff ({parsed.totalLines.toLocaleString()} lines).
+              {t("diff.largeWarning", { count: formatNumber(parsed.totalLines) })}
             </span>
           ) : null}
         </p>
         <fieldset className="segmented">
-          <legend className="visually-hidden">Diff layout</legend>
+          <legend className="visually-hidden">{t("diff.layoutLegend")}</legend>
           {(["inline", "split"] as const).map((m) => (
             <label key={m} className="segmented-option">
               <input
@@ -143,7 +146,7 @@ export function DiffViewer({ diff, label = "Diff" }: DiffViewerProps) {
                   setMode(m);
                 }}
               />
-              <span>{m === "inline" ? "Inline" : "Side by side"}</span>
+              <span>{m === "inline" ? t("diff.inline") : t("diff.split")}</span>
             </label>
           ))}
         </fieldset>
@@ -157,12 +160,16 @@ export function DiffViewer({ diff, label = "Diff" }: DiffViewerProps) {
         cols={cols}
         windowed={windowed}
         label={label}
-        caption={`${label}: ${parsed.added} lines added, ${parsed.removed} lines removed`}
+        caption={t("diff.caption", {
+          label,
+          added: formatNumber(parsed.added),
+          removed: formatNumber(parsed.removed),
+        })}
         onExpand={expand}
       />
       {windowed ? (
         <p className="muted diff-note">
-          Only the lines in view are drawn, so browser find will not see the rest.{" "}
+          {t("diff.windowedNote")}{" "}
           <Button
             size="sm"
             variant="ghost"
@@ -170,7 +177,7 @@ export function DiffViewer({ diff, label = "Diff" }: DiffViewerProps) {
               setRenderAll(true);
             }}
           >
-            Draw every line
+            {t("diff.drawEveryLine")}
           </Button>
         </p>
       ) : null}
@@ -273,7 +280,7 @@ function DiffTable({ rows, mode, cols, windowed, label, caption, onExpand }: Dif
                 onExpand(row.key);
               }}
             >
-              Show {row.count} unchanged lines
+              {t("diff.showUnchanged", { count: formatNumber(row.count) })}
             </Button>
           </td>
         </tr>,
@@ -288,10 +295,16 @@ function DiffTable({ rows, mode, cols, windowed, label, caption, onExpand }: Dif
             </td>
           ) : (
             <>
-              <td className="diff-no" aria-label={l.oldNo === null ? "no old line" : undefined}>
+              <td
+                className="diff-no"
+                aria-label={l.oldNo === null ? t("diff.noOldLineLower") : undefined}
+              >
                 {l.oldNo ?? ""}
               </td>
-              <td className="diff-no" aria-label={l.newNo === null ? "no new line" : undefined}>
+              <td
+                className="diff-no"
+                aria-label={l.newNo === null ? t("diff.noNewLineLower") : undefined}
+              >
                 {l.newNo ?? ""}
               </td>
               <td className="diff-text">
@@ -347,16 +360,16 @@ function DiffTable({ rows, mode, cols, windowed, label, caption, onExpand }: Dif
         <thead className="visually-hidden">
           {mode === "split" ? (
             <tr aria-rowindex={windowed ? 1 : undefined}>
-              <th scope="col">Old line</th>
-              <th scope="col">Old content</th>
-              <th scope="col">New line</th>
-              <th scope="col">New content</th>
+              <th scope="col">{t("diff.colOldLine")}</th>
+              <th scope="col">{t("diff.colOldContent")}</th>
+              <th scope="col">{t("diff.colNewLine")}</th>
+              <th scope="col">{t("diff.colNewContent")}</th>
             </tr>
           ) : (
             <tr aria-rowindex={windowed ? 1 : undefined}>
-              <th scope="col">Old line</th>
-              <th scope="col">New line</th>
-              <th scope="col">Content</th>
+              <th scope="col">{t("diff.colOldLine")}</th>
+              <th scope="col">{t("diff.colNewLine")}</th>
+              <th scope="col">{t("diff.colContent")}</th>
             </tr>
           )}
         </thead>

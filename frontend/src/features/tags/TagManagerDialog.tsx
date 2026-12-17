@@ -8,6 +8,7 @@ import { ErrorState } from "../../components/ErrorState";
 import { Input } from "../../components/Input";
 import { Skeleton } from "../../components/Skeleton";
 import { useToast } from "../../components/toast-context";
+import { plural, t } from "../../i18n";
 import { useCreateTag, useDeleteTag, useTags, useUpdateTag } from "./hooks";
 import { PalettePicker } from "./PalettePicker";
 import { TagBadge } from "./TagBadge";
@@ -46,7 +47,7 @@ export function TagManagerDialog({ open, onClose }: TagManagerDialogProps) {
     e.preventDefault();
     const trimmed = newName.trim();
     if (!trimmed) {
-      setCreateError("Enter a tag name");
+      setCreateError(t("tags.enterName"));
       return;
     }
     setCreateError(null);
@@ -55,10 +56,10 @@ export function TagManagerDialog({ open, onClose }: TagManagerDialogProps) {
       {
         onSuccess: (tag) => {
           setNewName("");
-          toast.push({ tone: "success", message: `Created tag "${tag.name}".` });
+          toast.push({ tone: "success", message: t("tags.createdToast", { name: tag.name }) });
         },
         onError: (err) => {
-          setCreateError(isApiError(err) ? err.message : "Could not create tag.");
+          setCreateError(isApiError(err) ? err.message : t("tags.createFailed"));
         },
       },
     );
@@ -76,7 +77,7 @@ export function TagManagerDialog({ open, onClose }: TagManagerDialogProps) {
     if (!editing) return;
     const trimmed = editName.trim();
     if (!trimmed) {
-      setEditError("Enter a tag name");
+      setEditError(t("tags.enterName"));
       return;
     }
     setEditError(null);
@@ -85,10 +86,10 @@ export function TagManagerDialog({ open, onClose }: TagManagerDialogProps) {
       {
         onSuccess: (updated) => {
           setEditing(null);
-          toast.push({ tone: "success", message: `Saved tag "${updated.name}".` });
+          toast.push({ tone: "success", message: t("tags.savedToast", { name: updated.name }) });
         },
         onError: (err) => {
-          setEditError(isApiError(err) ? err.message : "Could not save tag.");
+          setEditError(isApiError(err) ? err.message : t("tags.saveFailed"));
         },
       },
     );
@@ -98,16 +99,16 @@ export function TagManagerDialog({ open, onClose }: TagManagerDialogProps) {
     <>
       <Dialog
         open={open}
-        title="Manage tags"
-        description="Group watches with coloured labels. Deleting a tag removes the label only; watches keep running."
+        title={t("tags.managerTitle")}
+        description={t("tags.managerDescription")}
         onClose={onClose}
-        footer={<Button onClick={onClose}>Done</Button>}
+        footer={<Button onClick={onClose}>{t("common.done")}</Button>}
       >
         <div className="stack">
           <form className="stack-sm" noValidate onSubmit={handleCreate}>
             <Input
-              label="New tag name"
-              placeholder="e.g. Production"
+              label={t("tags.newNameLabel")}
+              placeholder={t("tags.newNamePlaceholder")}
               value={newName}
               error={createError ?? undefined}
               onChange={(e) => {
@@ -120,34 +121,34 @@ export function TagManagerDialog({ open, onClose }: TagManagerDialogProps) {
                 palette={palette}
                 value={activeNewColour}
                 onChange={setNewColour}
-                label="New tag colour"
+                label={t("tags.newColourLabel")}
               />
             ) : null}
             <div>
               <Button type="submit" variant="primary" size="sm" loading={createTag.isPending}>
-                Create tag
+                {t("tags.createButton")}
               </Button>
             </div>
           </form>
 
           {tagsQuery.isPending ? (
-            <Skeleton rows={3} label="Loading tags" />
+            <Skeleton rows={3} label={t("tags.loading")} />
           ) : tagsQuery.isError ? (
             <ErrorState
-              title="Could not load tags"
+              title={t("tags.loadErrorTitle")}
               error={tagsQuery.error}
               onRetry={() => void tagsQuery.refetch()}
             />
           ) : items.length === 0 ? (
-            <p className="muted">No tags created yet.</p>
+            <p className="muted">{t("tags.noneCreated")}</p>
           ) : (
-            <ul className="tag-manager-list" aria-label="Existing tags">
+            <ul className="tag-manager-list" aria-label={t("tags.existingAria")}>
               {items.map((tag) => (
                 <li key={tag.id} className="tag-manager-item">
                   {editing?.id === tag.id ? (
                     <form className="stack-sm tag-edit-form" noValidate onSubmit={handleSaveEdit}>
                       <Input
-                        label="Tag name"
+                        label={t("tags.tagNameLabel")}
                         value={editName}
                         error={editError ?? undefined}
                         onChange={(e) => {
@@ -160,7 +161,7 @@ export function TagManagerDialog({ open, onClose }: TagManagerDialogProps) {
                           palette={palette}
                           value={editColour}
                           onChange={setEditColour}
-                          label={`Colour for ${tag.name}`}
+                          label={t("tags.colourForLabel", { name: tag.name })}
                         />
                       ) : null}
                       <div className="row">
@@ -170,7 +171,7 @@ export function TagManagerDialog({ open, onClose }: TagManagerDialogProps) {
                           size="sm"
                           loading={updateTag.isPending}
                         >
-                          Save
+                          {t("common.save")}
                         </Button>
                         <Button
                           size="sm"
@@ -178,7 +179,7 @@ export function TagManagerDialog({ open, onClose }: TagManagerDialogProps) {
                             setEditing(null);
                           }}
                         >
-                          Cancel
+                          {t("common.cancel")}
                         </Button>
                       </div>
                     </form>
@@ -187,7 +188,7 @@ export function TagManagerDialog({ open, onClose }: TagManagerDialogProps) {
                       <span className="row">
                         <TagBadge tag={tag} />
                         <span className="muted">
-                          {tag.watch_count} {tag.watch_count === 1 ? "watch" : "watches"}
+                          {plural(tag.watch_count, "watches.countSingular", "watches.countPlural")}
                         </span>
                       </span>
                       <span className="row">
@@ -197,7 +198,7 @@ export function TagManagerDialog({ open, onClose }: TagManagerDialogProps) {
                             startEdit(tag);
                           }}
                         >
-                          Edit {tag.name}
+                          {t("tags.editTagButton", { name: tag.name })}
                         </Button>
                         <Button
                           size="sm"
@@ -206,7 +207,7 @@ export function TagManagerDialog({ open, onClose }: TagManagerDialogProps) {
                             setDeleting(tag);
                           }}
                         >
-                          Delete {tag.name}
+                          {t("tags.deleteTagButton", { name: tag.name })}
                         </Button>
                       </span>
                     </div>
@@ -221,14 +222,11 @@ export function TagManagerDialog({ open, onClose }: TagManagerDialogProps) {
       <ConfirmDialog
         open={Boolean(deleting)}
         destructive
-        title={deleting ? `Delete tag "${deleting.name}"?` : "Delete tag?"}
-        description={
-          <p>
-            This removes the label from all watches. Your watches keep running and keep all of their
-            history.
-          </p>
+        title={
+          deleting ? t("tags.deleteTitle", { name: deleting.name }) : t("tags.deleteTitleFallback")
         }
-        confirmLabel="Delete tag"
+        description={<p>{t("tags.deleteDescription")}</p>}
+        confirmLabel={t("tags.deleteConfirm")}
         pending={deleteTag.isPending}
         onCancel={() => {
           setDeleting(null);
@@ -239,13 +237,16 @@ export function TagManagerDialog({ open, onClose }: TagManagerDialogProps) {
           deleteTag.mutate(target.id, {
             onSuccess: () => {
               setDeleting(null);
-              toast.push({ tone: "success", message: `Deleted tag "${target.name}".` });
+              toast.push({
+                tone: "success",
+                message: t("tags.deletedToast", { name: target.name }),
+              });
             },
             onError: (err) => {
               setDeleting(null);
               toast.push({
                 tone: "error",
-                message: `Could not delete tag: ${err.message}`,
+                message: t("tags.deleteFailed", { message: err.message }),
               });
             },
           });

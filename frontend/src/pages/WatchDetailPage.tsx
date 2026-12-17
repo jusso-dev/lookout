@@ -37,6 +37,7 @@ import {
   useWatchSnapshots,
   useWatchStorage,
 } from "../features/watches/hooks";
+import { formatNumber, plural, severityLabel, t } from "../i18n";
 import { unreviewedFirst } from "../lib/changes";
 import { formatBytes, formatInterval } from "../lib/format";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
@@ -44,7 +45,7 @@ import { watchLabel } from "../lib/watchStatus";
 import { NotFoundPage } from "./NotFoundPage";
 
 function SelectorList({ items }: { items: string[] }) {
-  if (items.length === 0) return <span className="muted">None</span>;
+  if (items.length === 0) return <span className="muted">{t("common.none")}</span>;
   return (
     <ul className="selector-list">
       {items.map((s) => (
@@ -60,13 +61,18 @@ function scheduleSummary(watch: Watch): string {
   const s = watch.schedule;
   const parts: string[] = [];
   if (s.kind === "cron" && s.cron) {
-    parts.push(`Cron: ${s.cron}`);
+    parts.push(t("watchDetail.cronSummary", { cron: s.cron }));
   } else {
     parts.push(formatInterval(watch.interval_secs));
   }
   if (s.timezone) parts.push(`(${s.timezone})`);
   if (s.active_hours) {
-    parts.push(`active ${s.active_hours.start}–${s.active_hours.end}`);
+    parts.push(
+      t("watchDetail.activeHoursSummary", {
+        start: s.active_hours.start,
+        end: s.active_hours.end,
+      }),
+    );
   }
   return parts.join(" ");
 }
@@ -77,13 +83,16 @@ function FailingBanner({ watch }: { watch: Watch }) {
     <div className="banner banner-danger" role="status">
       <p>
         <strong>
-          This watch is failing. {watch.consecutive_failures}{" "}
-          {watch.consecutive_failures === 1 ? "check has" : "checks have"} failed in a row.
+          {plural(
+            watch.consecutive_failures,
+            "watchDetail.failingSingular",
+            "watchDetail.failingPlural",
+          )}
         </strong>
       </p>
       {watch.last_error ? (
         <p>
-          Last error: <code>{watch.last_error}</code>
+          {t("watchDetail.lastError")} <code>{watch.last_error}</code>
         </p>
       ) : null}
     </div>
@@ -96,9 +105,9 @@ function SelectorWarningBanner({ watch }: { watch: Watch }) {
   return (
     <div className="banner banner-warning" role="status">
       <p>
-        <strong>Include selectors matched nothing for {count} checks in a row.</strong> The page
-        structure may have changed.{" "}
-        <Link to={`/watches/${watch.id}/edit?tab=filters`}>Edit filters</Link>
+        <strong>{t("watchDetail.selectorWarningLead", { count: formatNumber(count) })}</strong>{" "}
+        {t("watchDetail.selectorWarningBody")}{" "}
+        <Link to={`/watches/${watch.id}/edit?tab=filters`}>{t("watchDetail.editFilters")}</Link>
       </p>
     </div>
   );
@@ -122,20 +131,22 @@ function BaselineBanner({
   return (
     <div className="banner banner-info row section-head" role="status">
       <div>
-        <strong>Trusted baseline active.</strong>{" "}
+        <strong>{t("watchDetail.baselineActive")}</strong>{" "}
         {snap ? (
           <>
-            Comparing against snapshot from <Time value={snap.fetched_at} mode="absolute" />.
+            {t("watchDetail.baselineComparingFrom")}{" "}
+            <Time value={snap.fetched_at} mode="absolute" />.
           </>
         ) : (
           <>
-            Snapshot <code>{watch.baseline_snapshot_id.slice(0, 8)}</code>.
+            {t("watchDetail.baselineSnapshotId")}{" "}
+            <code>{watch.baseline_snapshot_id.slice(0, 8)}</code>.
           </>
         )}
       </div>
       {canEdit ? (
         <Button size="sm" loading={clearing} onClick={onClear}>
-          Clear baseline
+          {t("watchDetail.clearBaseline")}
         </Button>
       ) : null}
     </div>
@@ -159,92 +170,96 @@ function Settings({
   return (
     <section className="card" aria-labelledby="settings-h">
       <h2 id="settings-h" className="section-title">
-        Settings
+        {t("watchDetail.settingsHeading")}
       </h2>
       <dl className="dl">
-        <dt>URL</dt>
+        <dt>{t("watchDetail.url")}</dt>
         <dd className="truncate-url">
           <ExternalLink href={watch.url}>{watch.url}</ExternalLink>
         </dd>
-        <dt>Status</dt>
+        <dt>{t("common.status")}</dt>
         <dd>
           <WatchStatusBadge watch={watch} />
         </dd>
-        <dt>Schedule</dt>
+        <dt>{t("watchDetail.schedule")}</dt>
         <dd>{scheduleSummary(watch)}</dd>
-        <dt>Tags</dt>
+        <dt>{t("watchDetail.tags")}</dt>
         <dd>
           {tags.length > 0 ? (
             <span className="tag-list">
-              {tags.map((t) => (
-                <TagBadge key={t.id} tag={t} />
+              {tags.map((tag) => (
+                <TagBadge key={tag.id} tag={tag} />
               ))}
             </span>
           ) : (
-            <span className="muted">None</span>
+            <span className="muted">{t("common.none")}</span>
           )}
         </dd>
-        <dt>Last checked</dt>
+        <dt>{t("watches.colLastChecked")}</dt>
         <dd>
           <Time value={watch.last_checked_at} />
         </dd>
-        <dt>Next check</dt>
+        <dt>{t("watchDetail.nextCheck")}</dt>
         <dd>
-          {watch.enabled ? <Time value={watch.next_check_at} empty="Not scheduled" /> : "Paused"}
+          {watch.enabled ? (
+            <Time value={watch.next_check_at} empty={t("watchDetail.notScheduled")} />
+          ) : (
+            t("watchDetail.paused")
+          )}
         </dd>
-        <dt>Last change</dt>
+        <dt>{t("watches.colLastChange")}</dt>
         <dd>
-          <Time value={watch.last_changed_at} empty="None yet" />
+          <Time value={watch.last_changed_at} empty={t("common.noneYet")} />
         </dd>
-        <dt>AI analysis</dt>
+        <dt>{t("watchDetail.aiAnalysis")}</dt>
         <dd className="stack-sm">
           {canEdit ? (
             <Switch
               id="detail-ai-enabled"
-              label="AI analysis for this watch"
+              label={t("watchDetail.aiSwitchLabel")}
               checked={watch.ai_enabled}
               disabled={aiPending}
               onChange={onToggleAi}
             />
           ) : (
-            <span>{watch.ai_enabled ? "Enabled" : "Off"}</span>
+            <span>{watch.ai_enabled ? t("common.enabled") : t("common.off")}</span>
           )}
           <span className="muted">
-            Sends only URL without query string, heuristic signals, and redacted diff.{" "}
-            <ExternalLink href={AI_DOCS_URL}>AI data handling</ExternalLink>
+            {t("watchDetail.aiDataNotice")}{" "}
+            <ExternalLink href={AI_DOCS_URL}>{t("watchDetail.aiDataHandling")}</ExternalLink>
           </span>
         </dd>
-        <dt>Allowed script hosts</dt>
+        <dt>{t("watchDetail.allowedScriptHosts")}</dt>
         <dd>
           <SelectorList items={allowlist} />
         </dd>
-        <dt>Severity overrides</dt>
+        <dt>{t("watchDetail.severityOverrides")}</dt>
         <dd>
           {overrides.length === 0 ? (
-            <span className="muted">Default</span>
+            <span className="muted">{t("common.default")}</span>
           ) : (
             <ul className="selector-list">
               {overrides.map(([rule, sev]) => (
                 <li key={rule}>
-                  <code>{rule}</code>: {sev}
+                  <code>{rule}</code>: {severityLabel(sev)}
                 </li>
               ))}
             </ul>
           )}
         </dd>
-        <dt>Include selectors</dt>
+        <dt>{t("watchDetail.includeSelectors")}</dt>
         <dd>
           <SelectorList items={watch.include_selectors} />
         </dd>
-        <dt>Exclude selectors</dt>
+        <dt>{t("watchDetail.excludeSelectors")}</dt>
         <dd>
           <SelectorList items={watch.exclude_selectors} />
         </dd>
-        <dt>Ignore selectors</dt>
+        <dt>{t("watchDetail.ignoreSelectors")}</dt>
         <dd>
           <SelectorList items={watch.ignore_selectors} />
         </dd>
-        <dt>Created</dt>
+        <dt>{t("watchDetail.created")}</dt>
         <dd>
           <Time value={watch.created_at} mode="absolute" />
         </dd>
@@ -254,7 +269,7 @@ function Settings({
 }
 
 function WatchTagsSection({ watch, canEdit }: { watch: Watch; canEdit: boolean }) {
-  const currentIds = watch.tags.map((t) => t.id);
+  const currentIds = watch.tags.map((tag) => tag.id);
   const [draft, setDraft] = useState<string[] | null>(null);
   const setTags = useSetWatchTags(watch.id);
   const toast = useToast();
@@ -269,7 +284,7 @@ function WatchTagsSection({ watch, canEdit }: { watch: Watch; canEdit: boolean }
     <section className="card stack-sm" aria-labelledby="watch-tags-h">
       <div className="row section-head">
         <h2 id="watch-tags-h" className="section-title">
-          Tags
+          {t("watchDetail.tags")}
         </h2>
         <Button
           size="sm"
@@ -280,18 +295,21 @@ function WatchTagsSection({ watch, canEdit }: { watch: Watch; canEdit: boolean }
             setTags.mutate(selected, {
               onSuccess: () => {
                 setDraft(null);
-                toast.push({ tone: "success", message: "Watch tags saved." });
+                toast.push({ tone: "success", message: t("watchDetail.tagsSaved") });
               },
               onError: (e) => {
-                toast.push({ tone: "error", message: `Could not save tags: ${e.message}` });
+                toast.push({
+                  tone: "error",
+                  message: t("watchDetail.tagsSaveFailed", { message: e.message }),
+                });
               },
             });
           }}
         >
-          Save tags
+          {t("watchDetail.saveTags")}
         </Button>
       </div>
-      <TagPicker selectedIds={selected} onChange={setDraft} label="Assign tags" />
+      <TagPicker selectedIds={selected} onChange={setDraft} label={t("watchDetail.assignTags")} />
     </section>
   );
 }
@@ -304,15 +322,17 @@ function RetentionAndStorage({ watchId }: { watchId: string }) {
     <section className="card stack-sm" aria-labelledby="retention-storage-h">
       <div className="row section-head">
         <h2 id="retention-storage-h" className="section-title">
-          Retention &amp; storage
+          {t("watchDetail.retentionStorageHeading")}
         </h2>
-        <Link to={`/watches/${watchId}/edit?tab=defacement`}>Override retention</Link>
+        <Link to={`/watches/${watchId}/edit?tab=defacement`}>
+          {t("watchDetail.overrideRetention")}
+        </Link>
       </div>
       {retention.isPending ? (
-        <Skeleton rows={2} label="Loading retention policy" />
+        <Skeleton rows={2} label={t("watchDetail.loadingRetention")} />
       ) : retention.isError ? (
         <ErrorState
-          title="Could not load retention policy"
+          title={t("watchDetail.retentionErrorTitle")}
           error={retention.error}
           onRetry={() => void retention.refetch()}
         />
@@ -320,27 +340,33 @@ function RetentionAndStorage({ watchId }: { watchId: string }) {
         <p>{retention.data.summary}</p>
       )}
       {storage.isPending ? (
-        <Skeleton rows={2} label="Loading storage usage" />
+        <Skeleton rows={2} label={t("watchDetail.loadingStorage")} />
       ) : storage.isError ? (
         <ErrorState
-          title="Could not load storage usage"
+          title={t("watchDetail.storageErrorTitle")}
           error={storage.error}
           onRetry={() => void storage.refetch()}
         />
       ) : (
         <dl className="dl">
-          <dt>Total stored</dt>
+          <dt>{t("watchDetail.totalStored")}</dt>
           <dd className="mono">{formatBytes(storage.data.total_bytes)}</dd>
-          <dt>Snapshots</dt>
+          <dt>{t("watchDetail.snapshots")}</dt>
           <dd>
-            {storage.data.snapshots.toLocaleString()} ({formatBytes(storage.data.snapshot_bytes)})
+            {t("watchDetail.countWithBytes", {
+              count: formatNumber(storage.data.snapshots),
+              bytes: formatBytes(storage.data.snapshot_bytes),
+            })}
           </dd>
-          <dt>Changes</dt>
+          <dt>{t("watchDetail.changes")}</dt>
           <dd>
-            {storage.data.changes.toLocaleString()} ({formatBytes(storage.data.change_bytes)})
+            {t("watchDetail.countWithBytes", {
+              count: formatNumber(storage.data.changes),
+              bytes: formatBytes(storage.data.change_bytes),
+            })}
           </dd>
-          <dt>Alert deliveries</dt>
-          <dd>{storage.data.deliveries.toLocaleString()}</dd>
+          <dt>{t("watchDetail.alertDeliveries")}</dt>
+          <dd>{formatNumber(storage.data.deliveries)}</dd>
         </dl>
       )}
     </section>
@@ -372,14 +398,14 @@ function RecentSnapshots({
   return (
     <section className="card stack-sm" aria-labelledby="snapshots-h">
       <h2 id="snapshots-h" className="section-title">
-        Recent snapshots
+        {t("watchDetail.recentSnapshotsHeading")}
       </h2>
       {isPending ? (
-        <Skeleton rows={3} label="Loading snapshots" />
+        <Skeleton rows={3} label={t("watchDetail.loadingSnapshots")} />
       ) : isError ? (
-        <ErrorState title="Could not load snapshots" error={error} onRetry={onRetry} />
+        <ErrorState title={t("watchDetail.snapshotsErrorTitle")} error={error} onRetry={onRetry} />
       ) : successful.length === 0 ? (
-        <p className="muted">No successful snapshots captured yet.</p>
+        <p className="muted">{t("watchDetail.noSnapshotsYet")}</p>
       ) : (
         <ul className="snapshot-list">
           {successful.map((snap) => {
@@ -388,8 +414,14 @@ function RecentSnapshots({
               <li key={snap.id} className="row section-head snapshot-row">
                 <span className="row">
                   <Time value={snap.fetched_at} mode="absolute" />
-                  {snap.status_code ? <span className="mono">HTTP {snap.status_code}</span> : null}
-                  {isBaseline ? <Badge tone="info">trusted baseline</Badge> : null}
+                  {snap.status_code ? (
+                    <span className="mono">
+                      {t("common.httpStatus", { code: snap.status_code })}
+                    </span>
+                  ) : null}
+                  {isBaseline ? (
+                    <Badge tone="info">{t("watchDetail.trustedBaselineBadge")}</Badge>
+                  ) : null}
                 </span>
                 {canEdit ? (
                   <Button
@@ -400,7 +432,9 @@ function RecentSnapshots({
                       onSetBaseline(snap.id);
                     }}
                   >
-                    {isBaseline ? "Trusted baseline" : "Set as trusted baseline"}
+                    {isBaseline
+                      ? t("watchDetail.trustedBaselineButton")
+                      : t("watchDetail.setBaselineButton")}
                   </Button>
                 ) : null}
               </li>
@@ -424,7 +458,7 @@ function ChangeHistory({ watchId }: { watchId: string }) {
     <section className="stack-sm" aria-labelledby="history-h">
       <div className="row section-head">
         <h2 id="history-h" className="section-title">
-          Change history
+          {t("watchDetail.changeHistoryHeading")}
         </h2>
         {unreviewed.length > 0 ? (
           <Button
@@ -437,41 +471,48 @@ function ChangeHistory({ watchId }: { watchId: string }) {
                   onSuccess: () => {
                     toast.push({
                       tone: "success",
-                      message: `Marked ${unreviewed.length} ${unreviewed.length === 1 ? "change" : "changes"} reviewed.`,
+                      message: plural(
+                        unreviewed.length,
+                        "watchDetail.markedReviewedSingular",
+                        "watchDetail.markedReviewedPlural",
+                      ),
                     });
                   },
                   onError: (e) => {
                     toast.push({
                       tone: "error",
-                      message: `Could not mark all reviewed: ${e.message}`,
+                      message: t("watchDetail.markAllFailed", { message: e.message }),
                     });
                   },
                 },
               );
             }}
           >
-            Mark all reviewed ({unreviewed.length}
-            {changes.hasNextPage ? " loaded" : ""})
+            {changes.hasNextPage
+              ? t("watchDetail.markAllReviewedLoaded", { count: formatNumber(unreviewed.length) })
+              : t("watchDetail.markAllReviewed", { count: formatNumber(unreviewed.length) })}
           </Button>
         ) : null}
       </div>
       {changes.isPending ? (
-        <Skeleton rows={4} label="Loading changes" />
+        <Skeleton rows={4} label={t("queue.loading")} />
       ) : changes.isError ? (
         <ErrorState
-          title="Could not load changes"
+          title={t("queue.errorTitle")}
           error={changes.error}
           onRetry={() => void changes.refetch()}
           retrying={changes.isFetching}
         />
       ) : items.length === 0 ? (
-        <EmptyState title="No changes yet" headingLevel={3}>
-          The first successful check stores a baseline. Changes appear here when later checks find
-          different content.
+        <EmptyState title={t("watchDetail.noChangesYetTitle")} headingLevel={3}>
+          {t("watchDetail.noChangesYetBody")}
         </EmptyState>
       ) : (
         <>
-          <ChangeTable caption="Change history" changes={unreviewedFirst(items)} />
+          <ChangeTable
+            caption={t("watchDetail.changeHistoryHeading")}
+            changes={unreviewedFirst(items)}
+          />
           {changes.hasNextPage ? (
             <div>
               <Button
@@ -479,7 +520,7 @@ function ChangeHistory({ watchId }: { watchId: string }) {
                 loading={changes.isFetchingNextPage}
                 onClick={() => void changes.fetchNextPage()}
               >
-                Load older changes
+                {t("watchDetail.loadOlderChanges")}
               </Button>
             </div>
           ) : null}
@@ -494,27 +535,31 @@ function RecentErrors({ watchId }: { watchId: string }) {
   return (
     <section className="stack-sm" aria-labelledby="errors-h">
       <h2 id="errors-h" className="section-title">
-        Recent fetch errors
+        {t("watchDetail.recentErrorsHeading")}
       </h2>
       {errors.isPending ? (
-        <Skeleton rows={2} label="Loading fetch errors" />
+        <Skeleton rows={2} label={t("watchDetail.loadingErrors")} />
       ) : errors.isError ? (
         <ErrorState
-          title="Could not load fetch errors"
+          title={t("watchDetail.errorsErrorTitle")}
           error={errors.error}
           onRetry={() => void errors.refetch()}
           retrying={errors.isFetching}
         />
       ) : errors.data.length === 0 ? (
-        <p className="muted">No fetch errors in recent checks.</p>
+        <p className="muted">{t("watchDetail.noRecentErrors")}</p>
       ) : (
         <>
-          <p className="muted">Up to {RECENT_ERROR_LIMIT} most recent.</p>
+          <p className="muted">
+            {t("watchDetail.recentErrorsLimit", { limit: formatNumber(RECENT_ERROR_LIMIT) })}
+          </p>
           <ul className="error-list">
             {errors.data.map((s) => (
               <li key={s.id}>
                 <Time value={s.fetched_at} />
-                {s.status_code ? <span className="mono"> HTTP {s.status_code}</span> : null}
+                {s.status_code ? (
+                  <span className="mono"> {t("common.httpStatus", { code: s.status_code })}</span>
+                ) : null}
                 <div>
                   <code>{s.error}</code>
                 </div>
@@ -542,14 +587,14 @@ export function WatchDetailPage() {
   const del = useDeleteWatch(id);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [settingBaselineId, setSettingBaselineId] = useState<string | null>(null);
-  useDocumentTitle(watch.data ? watchLabel(watch.data) : "Watch");
+  useDocumentTitle(watch.data ? watchLabel(watch.data) : t("watchDetail.titleFallback"));
 
-  if (watch.isPending) return <Skeleton rows={8} label="Loading watch" />;
+  if (watch.isPending) return <Skeleton rows={8} label={t("watchDetail.loading")} />;
   if (watch.isError) {
     if (isApiError(watch.error) && watch.error.status === 404) return <NotFoundPage />;
     return (
       <ErrorState
-        title="Could not load this watch"
+        title={t("watchDetail.errorTitle")}
         error={watch.error}
         onRetry={() => void watch.refetch()}
         retrying={watch.isFetching}
@@ -565,7 +610,7 @@ export function WatchDetailPage() {
   return (
     <>
       <PageHeader
-        back={<Link to="/watches">All watches</Link>}
+        back={<Link to="/watches">{t("watchDetail.allWatches")}</Link>}
         title={label}
         description={w.name ? <span className="truncate-url">{w.url}</span> : undefined}
         actions={
@@ -573,19 +618,22 @@ export function WatchDetailPage() {
             <Button
               loading={checkNow.isPending}
               disabled={!w.enabled}
-              title={w.enabled ? undefined : "Resume the watch to check it"}
+              title={w.enabled ? undefined : t("watchDetail.resumeToCheck")}
               onClick={() => {
                 checkNow.mutate(undefined, {
                   onSuccess: () => {
-                    toast.push({ tone: "success", message: "Check queued." });
+                    toast.push({ tone: "success", message: t("watchDetail.checkQueued") });
                   },
                   onError: (e) => {
-                    toast.push({ tone: "error", message: `Could not queue a check: ${e.message}` });
+                    toast.push({
+                      tone: "error",
+                      message: t("watchDetail.checkQueueFailed", { message: e.message }),
+                    });
                   },
                 });
               }}
             >
-              Check now
+              {t("watchDetail.checkNow")}
             </Button>
             <Button
               loading={setEnabled.isPending}
@@ -595,22 +643,24 @@ export function WatchDetailPage() {
                   onSuccess: () => {
                     toast.push({
                       tone: "success",
-                      message: next ? "Watch resumed." : "Watch paused.",
+                      message: next ? t("watchDetail.watchResumed") : t("watchDetail.watchPaused"),
                     });
                   },
                   onError: (e) => {
                     toast.push({
                       tone: "error",
-                      message: `Could not ${next ? "resume" : "pause"} the watch: ${e.message}`,
+                      message: next
+                        ? t("watchDetail.resumeFailed", { message: e.message })
+                        : t("watchDetail.pauseFailed", { message: e.message }),
                     });
                   },
                 });
               }}
             >
-              {w.enabled ? "Pause" : "Resume"}
+              {w.enabled ? t("watchDetail.pause") : t("watchDetail.resume")}
             </Button>
             <Link to={`/watches/${id}/edit`} variant="button">
-              Edit
+              {t("common.edit")}
             </Link>
             <Button
               variant="danger"
@@ -618,7 +668,7 @@ export function WatchDetailPage() {
                 setConfirmDelete(true);
               }}
             >
-              Delete
+              {t("common.delete")}
             </Button>
           </>
         }
@@ -634,12 +684,12 @@ export function WatchDetailPage() {
           onClear={() => {
             clearBaseline.mutate(undefined, {
               onSuccess: () => {
-                toast.push({ tone: "success", message: "Trusted baseline cleared." });
+                toast.push({ tone: "success", message: t("watchDetail.baselineCleared") });
               },
               onError: (e) => {
                 toast.push({
                   tone: "error",
-                  message: `Could not clear baseline: ${e.message}`,
+                  message: t("watchDetail.baselineClearFailed", { message: e.message }),
                 });
               },
             });
@@ -657,14 +707,14 @@ export function WatchDetailPage() {
                   toast.push({
                     tone: "success",
                     message: ai_enabled
-                      ? "AI analysis enabled for this watch."
-                      : "AI analysis turned off for this watch.",
+                      ? t("watchDetail.aiEnabledToast")
+                      : t("watchDetail.aiDisabledToast"),
                   });
                 },
                 onError: (e) => {
                   toast.push({
                     tone: "error",
-                    message: `Could not update AI setting: ${e.message}`,
+                    message: t("watchDetail.aiUpdateFailed", { message: e.message }),
                   });
                 },
               },
@@ -686,12 +736,12 @@ export function WatchDetailPage() {
             setSettingBaselineId(snapshotId);
             setBaseline.mutate(snapshotId, {
               onSuccess: () => {
-                toast.push({ tone: "success", message: "Snapshot set as trusted baseline." });
+                toast.push({ tone: "success", message: t("watchDetail.baselineSetToast") });
               },
               onError: (e) => {
                 toast.push({
                   tone: "error",
-                  message: `Could not set trusted baseline: ${e.message}`,
+                  message: t("watchDetail.baselineSetFailed", { message: e.message }),
                 });
               },
               onSettled: () => {
@@ -707,14 +757,9 @@ export function WatchDetailPage() {
       <ConfirmDialog
         open={confirmDelete}
         destructive
-        title={`Delete ${label}?`}
-        description={
-          <p>
-            This permanently deletes the watch and all of its history: snapshots, changes, and alert
-            history. It cannot be undone.
-          </p>
-        }
-        confirmLabel="Delete watch"
+        title={t("watchDetail.deleteTitle", { label })}
+        description={<p>{t("watchDetail.deleteDescription")}</p>}
+        confirmLabel={t("watchDetail.deleteConfirm")}
         pending={del.isPending}
         onCancel={() => {
           setConfirmDelete(false);
@@ -723,12 +768,15 @@ export function WatchDetailPage() {
           del.mutate(undefined, {
             onSuccess: () => {
               setConfirmDelete(false);
-              toast.push({ tone: "success", message: `Deleted ${label}.` });
+              toast.push({ tone: "success", message: t("watchDetail.deletedToast", { label }) });
               void navigate("/watches");
             },
             onError: (e) => {
               setConfirmDelete(false);
-              toast.push({ tone: "error", message: `Could not delete the watch: ${e.message}` });
+              toast.push({
+                tone: "error",
+                message: t("watchDetail.deleteFailed", { message: e.message }),
+              });
             },
           });
         }}

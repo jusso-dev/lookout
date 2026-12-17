@@ -17,6 +17,7 @@ import { useTags } from "../features/tags/hooks";
 import { TagBadge } from "../features/tags/TagBadge";
 import { TagManagerDialog } from "../features/tags/TagManagerDialog";
 import { useWatchList, WATCH_PAGE_SIZE } from "../features/watches/hooks";
+import { formatNumber, plural, t } from "../i18n";
 import { formatInterval } from "../lib/format";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 import { watchLabel } from "../lib/watchStatus";
@@ -25,17 +26,17 @@ const ALL_TAGS = "all";
 
 function unreviewedCell(w: Watch) {
   const n = w.unreviewed_count;
-  if (n === 0) return <span className="muted">0</span>;
+  if (n === 0) return <span className="muted">{formatNumber(0)}</span>;
   return (
     <Badge tone="warning">
-      {n}
-      <span className="visually-hidden"> unreviewed</span>
+      {formatNumber(n)}
+      <span className="visually-hidden"> {t("watches.unreviewedSr")}</span>
     </Badge>
   );
 }
 
 export function WatchesPage() {
-  useDocumentTitle("Watches");
+  useDocumentTitle(t("watches.title"));
   const session = useContext(SessionContext);
   const [params, setParams] = useSearchParams();
   const offset = Math.max(0, Number(params.get("offset") ?? 0) || 0);
@@ -50,8 +51,8 @@ export function WatchesPage() {
   const columns: Column<Watch>[] = [
     {
       key: "name",
-      label: "Watch",
-      header: "Watch",
+      label: t("watches.colWatch"),
+      header: t("watches.colWatch"),
       rowHeader: true,
       cell: (w) => (
         <div className="watch-cell">
@@ -60,16 +61,16 @@ export function WatchesPage() {
               {watchLabel(w)}
             </Link>
             {w.selector_warning ? (
-              <Badge tone="warning" srPrefix="Warning:">
-                selector empty
+              <Badge tone="warning" srPrefix={t("common.warningPrefix")}>
+                {t("watches.selectorEmpty")}
               </Badge>
             ) : null}
           </div>
           {w.name ? <span className="truncate-url muted">{w.url}</span> : null}
           {w.tags.length > 0 ? (
-            <div className="tag-list" aria-label="Tags">
-              {w.tags.map((t) => (
-                <TagBadge key={t.id} tag={t} />
+            <div className="tag-list" aria-label={t("watches.tagsAria")}>
+              {w.tags.map((tItem) => (
+                <TagBadge key={tItem.id} tag={tItem} />
               ))}
             </div>
           ) : null}
@@ -78,14 +79,14 @@ export function WatchesPage() {
     },
     {
       key: "status",
-      label: "Status",
-      header: "Status",
+      label: t("common.status"),
+      header: t("common.status"),
       cell: (w) => <WatchStatusBadge watch={w} />,
     },
     {
       key: "interval",
-      label: "Interval",
-      header: "Interval",
+      label: t("watches.colInterval"),
+      header: t("watches.colInterval"),
       cell: (w) =>
         w.schedule.kind === "cron" && w.schedule.cron
           ? w.schedule.cron
@@ -93,20 +94,20 @@ export function WatchesPage() {
     },
     {
       key: "checked",
-      label: "Last checked",
-      header: "Last checked",
+      label: t("watches.colLastChecked"),
+      header: t("watches.colLastChecked"),
       cell: (w) => <Time value={w.last_checked_at} />,
     },
     {
       key: "changed",
-      label: "Last change",
-      header: "Last change",
-      cell: (w) => <Time value={w.last_changed_at} empty="None yet" />,
+      label: t("watches.colLastChange"),
+      header: t("watches.colLastChange"),
+      cell: (w) => <Time value={w.last_changed_at} empty={t("common.noneYet")} />,
     },
     {
       key: "unreviewed",
-      label: "Unreviewed",
-      header: "Unreviewed",
+      label: t("watches.colUnreviewed"),
+      header: t("watches.colUnreviewed"),
       className: "num",
       cell: (w) => unreviewedCell(w),
     },
@@ -124,15 +125,20 @@ export function WatchesPage() {
   }
 
   const tagOptions = [
-    { value: ALL_TAGS, label: "All tags" },
-    ...tags.map((t) => ({ value: t.id, label: `${t.name} (${t.watch_count})` })),
+    { value: ALL_TAGS, label: t("watches.allTags") },
+    ...tags.map((tag) => ({
+      value: tag.id,
+      label: t("watches.tagOption", { name: tag.name, count: formatNumber(tag.watch_count) }),
+    })),
   ];
 
   return (
     <>
       <PageHeader
-        title="Watches"
-        description={list.data ? `${total} ${total === 1 ? "watch" : "watches"}` : undefined}
+        title={t("watches.title")}
+        description={
+          list.data ? plural(total, "watches.countSingular", "watches.countPlural") : undefined
+        }
         actions={
           <>
             {canEdit ? (
@@ -141,14 +147,14 @@ export function WatchesPage() {
                   setManageTagsOpen(true);
                 }}
               >
-                Manage tags
+                {t("watches.manageTags")}
               </Button>
             ) : null}
             <Link to="/import-export" variant="button">
-              Import / Export
+              {t("nav.importExport")}
             </Link>
             <Link to="/watches/new" variant="button" className="btn-primary">
-              Add watch
+              {t("watches.addWatch")}
             </Link>
           </>
         }
@@ -157,7 +163,7 @@ export function WatchesPage() {
       {tags.length > 0 || activeTag ? (
         <div className="filter-bar">
           <Select
-            label="Filter by tag"
+            label={t("watches.filterByTag")}
             value={activeTag ?? ALL_TAGS}
             options={tagOptions}
             onChange={(e) => {
@@ -169,10 +175,10 @@ export function WatchesPage() {
       ) : null}
 
       {list.isPending ? (
-        <Skeleton rows={6} label="Loading watches" />
+        <Skeleton rows={6} label={t("watches.loading")} />
       ) : list.isError ? (
         <ErrorState
-          title="Could not load watches"
+          title={t("watches.errorTitle")}
           error={list.error}
           onRetry={() => void list.refetch()}
           retrying={list.isFetching}
@@ -180,43 +186,42 @@ export function WatchesPage() {
       ) : list.data.items.length === 0 && offset === 0 ? (
         activeTag ? (
           <EmptyState
-            title="No watches with this tag"
+            title={t("watches.emptyTagTitle")}
             action={
               <Button
                 onClick={() => {
                   updateParams(0, null);
                 }}
               >
-                Show all watches
+                {t("watches.showAllWatches")}
               </Button>
             }
           >
-            No watches are tagged with the selected tag.
+            {t("watches.emptyTagBody")}
           </EmptyState>
         ) : (
           <EmptyState
-            title="No watches yet"
+            title={t("watches.emptyTitle")}
             action={
               <Link to="/watches/new" variant="button" className="btn-primary">
-                Add your first watch
+                {t("watches.addFirstWatch")}
               </Link>
             }
           >
-            A watch fetches a URL on a schedule and records every change. Add one for each page you
-            want to monitor for defacement.
+            {t("watches.emptyBody")}
           </EmptyState>
         )
       ) : (
         <div className="stack">
           <Table
-            caption="Watches"
+            caption={t("watches.title")}
             captionHidden
             columns={columns}
             rows={list.data.items}
             rowKey={(w) => w.id}
           />
           {pages > 1 ? (
-            <nav aria-label="Watches pagination" className="row">
+            <nav aria-label={t("watches.paginationAria")} className="row">
               <Button
                 size="sm"
                 disabled={offset === 0}
@@ -224,10 +229,10 @@ export function WatchesPage() {
                   updateParams(Math.max(0, offset - WATCH_PAGE_SIZE), activeTag);
                 }}
               >
-                Previous
+                {t("common.previous")}
               </Button>
               <span aria-live="polite">
-                Page {page} of {pages}
+                {t("watches.pageOf", { page: formatNumber(page), pages: formatNumber(pages) })}
               </span>
               <Button
                 size="sm"
@@ -236,7 +241,7 @@ export function WatchesPage() {
                   updateParams(offset + WATCH_PAGE_SIZE, activeTag);
                 }}
               >
-                Next
+                {t("common.next")}
               </Button>
             </nav>
           ) : null}

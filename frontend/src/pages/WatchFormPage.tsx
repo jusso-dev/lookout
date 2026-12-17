@@ -12,6 +12,7 @@ import {
   useWatch,
 } from "../features/watches/hooks";
 import { WatchForm, type WatchTabId } from "../features/watches/WatchForm";
+import { t } from "../i18n";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 import { watchLabel } from "../lib/watchStatus";
 import { NotFoundPage } from "./NotFoundPage";
@@ -31,7 +32,7 @@ function parseTab(raw: string | null): WatchTabId {
 }
 
 export function NewWatchPage() {
-  useDocumentTitle("Add watch");
+  useDocumentTitle(t("watchFormPage.newTitle"));
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const api = useApi();
@@ -39,9 +40,12 @@ export function NewWatchPage() {
   const create = useCreateWatch();
   return (
     <>
-      <PageHeader title="Add watch" back={<Link to="/watches">Back to watches</Link>} />
+      <PageHeader
+        title={t("watchFormPage.newTitle")}
+        back={<Link to="/watches">{t("watchFormPage.backToWatches")}</Link>}
+      />
       <WatchForm
-        submitLabel="Add watch"
+        submitLabel={t("watchFormPage.newTitle")}
         initialTab={parseTab(params.get("tab"))}
         onCancel={() => void navigate("/watches")}
         onSubmit={async (input, tagIds) => {
@@ -49,7 +53,10 @@ export function NewWatchPage() {
           if (tagIds.length > 0) {
             await api.setWatchTags(watch.id, tagIds);
           }
-          toast.push({ tone: "success", message: `Added ${watchLabel(watch)}.` });
+          toast.push({
+            tone: "success",
+            message: t("watchFormPage.addedToast", { label: watchLabel(watch) }),
+          });
           await navigate(`/watches/${watch.id}`);
         }}
       />
@@ -65,14 +72,18 @@ export function EditWatchPage() {
   const watch = useWatch(id);
   const update = useUpdateWatch(id);
   const setWatchTags = useSetWatchTags(id);
-  useDocumentTitle(watch.data ? `Edit ${watchLabel(watch.data)}` : "Edit watch");
+  useDocumentTitle(
+    watch.data
+      ? t("watchFormPage.editTitle", { label: watchLabel(watch.data) })
+      : t("watchFormPage.editTitleFallback"),
+  );
 
-  if (watch.isPending) return <Skeleton rows={6} label="Loading watch" />;
+  if (watch.isPending) return <Skeleton rows={6} label={t("watchDetail.loading")} />;
   if (watch.isError) {
     if (isApiError(watch.error) && watch.error.status === 404) return <NotFoundPage />;
     return (
       <ErrorState
-        title="Could not load this watch"
+        title={t("watchDetail.errorTitle")}
         error={watch.error}
         onRetry={() => void watch.refetch()}
         retrying={watch.isFetching}
@@ -80,28 +91,31 @@ export function EditWatchPage() {
     );
   }
 
-  const initialTagIds = watch.data.tags.map((t) => t.id);
+  const initialTagIds = watch.data.tags.map((tItem) => tItem.id);
 
   return (
     <>
       <PageHeader
-        title={`Edit ${watchLabel(watch.data)}`}
-        back={<Link to={`/watches/${id}`}>Back to watch</Link>}
+        title={t("watchFormPage.editTitle", { label: watchLabel(watch.data) })}
+        back={<Link to={`/watches/${id}`}>{t("watchFormPage.backToWatch")}</Link>}
       />
       <WatchForm
         watch={watch.data}
-        submitLabel="Save changes"
+        submitLabel={t("watchFormPage.saveChanges")}
         initialTab={parseTab(params.get("tab"))}
         onCancel={() => void navigate(`/watches/${id}`)}
         onSubmit={async (input, tagIds) => {
           const saved = await update.mutateAsync(input);
           const sameTags =
             tagIds.length === initialTagIds.length &&
-            tagIds.every((t) => initialTagIds.includes(t));
+            tagIds.every((tId) => initialTagIds.includes(tId));
           if (!sameTags) {
             await setWatchTags.mutateAsync(tagIds);
           }
-          toast.push({ tone: "success", message: `Saved ${watchLabel(saved)}.` });
+          toast.push({
+            tone: "success",
+            message: t("watchFormPage.savedToast", { label: watchLabel(saved) }),
+          });
           await navigate(`/watches/${id}`);
         }}
       />
