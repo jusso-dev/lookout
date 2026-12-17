@@ -22,13 +22,18 @@ Then open <http://localhost:8080> and create the owner account. Do that before e
 
 ## Documentation
 
+Browse the [published documentation site](https://jusso-dev.github.io/lookout/), or read the files directly in this repository:
+
 - [Self-hosting guide](docs/self-hosting.md): install, configuration, TLS, upgrades, backups, uninstall
+- [Operations guide](docs/operations.md): day-2 checks, upgrades, scripted backups and restores, troubleshooting
 - [Configuration reference](docs/configuration.md): every environment variable, generated from the code
 - [Watch filters and options](docs/filters.md), [retention and storage](docs/retention.md), [import and export](docs/export-format.md)
 - [AI change analysis and data handling](docs/ai.md)
 - [Architecture](docs/architecture.md) and [decision records](docs/adr/)
 - [Threat model](docs/threat-model.md)
 - [Releasing and verifying images](docs/releasing.md): tags, signatures, SBOMs, rollback
+- [Maintainer and repository settings](docs/maintainers.md): branch protection, CI checks, security settings
+- [Accessibility statement and checklist](docs/accessibility.md): WCAG 2.2 AA target, known gaps and feedback
 - [Acceptable use and monitoring etiquette](docs/acceptable-use.md)
 - [Contributing](CONTRIBUTING.md): development setup and pull request conventions
 - [Testing strategy](docs/testing.md)

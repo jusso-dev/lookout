@@ -1,0 +1,124 @@
+name: docs
+
+# Build, check and publish the Lookout documentation site (#162):
+# - builds the mdBook site from docs/ (book.toml)
+# - verifies every Markdown file under docs/ is listed in docs/SUMMARY.md
+# - checks internal links in source Markdown and the built HTML site (lychee)
+# - runs Australian English (en-AU) spellcheck (cspell + @cspell/dict-en-au)
+# - deploys the built site to GitHub Pages on push to main
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  MDBOOK_VERSION: 0.5.4
+  MDBOOK_SHA256: 3f28de05dafca9d0f2eab99c662116b0e37b89b1d96a08f8f430b9eeae958cd7
+  LYCHEE_VERSION: 0.24.2
+  LYCHEE_SHA256: 1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a
+  CSPELL_VERSION: 10.7.0
+  CSPELL_EN_AU_VERSION: 1.1.34
+
+jobs:
+  build:
+    name: Docs build, links and spellcheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install mdBook (checksum verified)
+        run: |
+          set -euo pipefail
+          tarball="mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/${tarball}"
+          echo "${MDBOOK_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" mdbook
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Verify every doc page is in docs/SUMMARY.md
+        run: |
+          set -euo pipefail
+          status=0
+          while IFS= read -r file; do
+            rel="${file#docs/}"
+            [ "$rel" = "SUMMARY.md" ] && continue
+            if ! grep -Fq "(${rel})" docs/SUMMARY.md; then
+              echo "::error file=$file::missing from docs/SUMMARY.md"
+              status=1
+            fi
+          done < <(find docs -type f -name '*.md' | sort)
+          exit "$status"
+
+      - name: Build mdBook site
+        run: mdbook build
+
+      - name: Install lychee (checksum verified)
+        run: |
+          set -euo pipefail
+          tarball="lychee-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/lycheeverse/lychee/releases/download/lychee-v${LYCHEE_VERSION}/${tarball}"
+          echo "${LYCHEE_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" lychee
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Check links (Markdown and built site)
+        run: |
+          set -euo pipefail
+          lychee --config lychee.toml README.md SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md docs/
+          lychee --config lychee.toml book/
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: frontend/.nvmrc
+
+      - name: Spellcheck (en-AU)
+        run: |
+          set -euo pipefail
+          npx --yes \
+            --package="cspell@${CSPELL_VERSION}" \
+            --package="@cspell/dict-en-au@${CSPELL_EN_AU_VERSION}" \
+            cspell lint --no-progress --config cspell.json \
+            README.md SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md 'docs/**/*.md'
+
+      - name: Configure GitHub Pages
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Upload Pages artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: book
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -9,10 +9,10 @@ COMPOSE ?= docker compose
 WEB_PORT ?= $(or $(LOOKOUT_WEB_PORT),8080)
 SMOKE_URL ?= http://localhost:$(WEB_PORT)
 
-.PHONY: help env up down logs ps build pull smoke clean dev \
+.PHONY: help env up down logs ps build pull smoke clean dev backup restore \
         test test-backend test-frontend test-env test-env-down e2e \
-        lint lint-backend lint-frontend lint-ci lint-shell lint-docker audit \
-        config-reference openapi ts-client changelog check-hardening
+        lint lint-backend lint-frontend lint-ci lint-shell lint-docker lint-docs audit \
+        config-reference openapi ts-client changelog check-hardening docs
 
 TEST_COMPOSE ?= $(COMPOSE) -f docker-compose.yml -f docker-compose.test.yml
 DEV_COMPOSE ?= $(COMPOSE) -f docker-compose.yml -f docker-compose.dev.yml --profile dev
@@ -58,6 +58,13 @@ clean: ## Stop the stack and DELETE the database volume
 
 check-hardening: ## Check running api, worker and web are non-root, read-only and capability-free
 	scripts/check-hardening.sh api worker web
+
+backup: ## Back up the Postgres database to ./backups/ (see scripts/backup.sh)
+	scripts/backup.sh
+
+restore: ## Restore the Postgres database: make restore FILE=backups/lookout-....dump
+	@test -n "$(FILE)" || { echo "usage: make restore FILE=backups/lookout-....dump"; exit 1; }
+	scripts/restore.sh $(FILE)
 
 # --- development -----------------------------------------------------------------
 
@@ -122,3 +129,11 @@ ts-client: ## Regenerate frontend/src/api/generated.ts from docs/openapi.json
 changelog: ## Prepare a release: make changelog VERSION=0.2.0 (see docs/releasing.md)
 	@test -n "$(VERSION)" || { echo "usage: make changelog VERSION=x.y.z"; exit 1; }
 	scripts/release-prep.sh $(VERSION)
+
+docs: ## Build the mdBook documentation site into ./book
+	mdbook build
+
+lint-docs: ## Build docs, check links (lychee) and en-AU spelling (cspell)
+	mdbook build
+	lychee --offline --config lychee.toml README.md SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md docs/ book/
+	pnpm dlx --package=cspell@10.7.0 --package=@cspell/dict-en-au@1.1.34 cspell lint --no-progress --config cspell.json README.md SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md 'docs/**/*.md'

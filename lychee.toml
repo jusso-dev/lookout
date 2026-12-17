@@ -1,0 +1,27 @@
+# Link checker configuration for Lookout docs (#162).
+# Used in offline mode by CI (.github/workflows/docs.yml) and `make lint-docs`.
+
+offline = true
+no_progress = true
+
+# Skip non-doc files and generated/vendor directories.
+exclude_path = [
+  "^book/404\\.html$",
+  "^book/FontAwesome",
+  "^book/css",
+  "^book/fonts",
+  "^book/toc",
+  "^book/searchindex",
+  "^docs/openapi\\.json$",
+  "^docs/export-format\\.schema\\.json$",
+  "^docs/webhooks/",
+]
+
+# Placeholder examples and local dev URLs that appear in documentation.
+exclude = [
+  "^https?://localhost(:[0-9]+)?",
+  "^https?://127\\.0\\.0\\.1(:[0-9]+)?",
+  "^https?://example\\.com",
+  "^https?://lookout\\.example\\.com",
+  "mailto:.*@example\\.com",
+]

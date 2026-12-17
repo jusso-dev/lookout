@@ -113,7 +113,7 @@ jobs:
         run: pnpm audit --prod --audit-level high
 
   # Needs the repository dependency graph, which an admin must enable first
-  # (docs/branch-protection.md). Then set the repository variable
+  # (docs/maintainers.md). Then set the repository variable
   # DEPENDENCY_REVIEW=true to turn this job on.
   dependency-review:
     name: Dependency review

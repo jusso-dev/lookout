@@ -1,5 +1,5 @@
 # Default owner for everything. Review from a code owner is required on main
-# once branch protection is configured (docs/branch-protection.md).
+# once branch protection is configured (docs/maintainers.md).
 * @jusso-dev
 
 # Security-sensitive paths, listed explicitly so they stay owned if the

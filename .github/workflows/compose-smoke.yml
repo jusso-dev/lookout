@@ -189,6 +189,15 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+      # #94: end-to-end pg_dump/pg_restore test against the live stack plus
+      # restoring an older schema fixture into the current Lookout version.
+      - name: Backup and restore end to end
+        if: steps.present.outputs.yes == 'true'
+        run: |
+          LOOKOUT_TOKEN=$(cat "$RUNNER_TEMP/lookout-token")
+          export LOOKOUT_TOKEN
+          scripts/test-backup-restore.sh "http://localhost:${LOOKOUT_WEB_PORT}"
+
       # #80: behind web (and a TLS proxy, simulated by trusting the runner's
       # route into the stack), different clients get different lockouts.
       - name: Per-client sign-in throttling

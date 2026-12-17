@@ -1,6 +1,9 @@
 # Accessibility
 
-Lookout aims for WCAG 2.2 AA. This page lists what is automated and what still needs a person.
+Lookout targets **[WCAG 2.2 Level AA](https://www.w3.org/TR/WCAG22/)** across the web UI and documentation site. This accessibility statement records our target conformance level, automated and manual checks, known gaps and how to report barriers.
+
+- **Conformance target:** WCAG 2.2 Level AA (partially conformant: automated checks pass in CI; full assistive-technology verification is performed manually before releases).
+- **Last reviewed:** 2026-12-17.
 
 ## Automated
 
@@ -73,3 +76,16 @@ Use VoiceOver with Safari on macOS or iOS, and NVDA with Firefox or Chrome on Wi
 
 - Playwright runs in Chromium only. Firefox and WebKit are not in CI yet.
 - Automated checks emulate forced colours and zoom; Windows High Contrast themes and screen readers still need the manual pass above.
+- Large side-by-side HTML diffs still rely on horizontal scrolling inside the diff region on narrow viewports (the surrounding page layout itself does not scroll sideways).
+
+## Feedback and contact
+
+If you encounter an accessibility barrier in Lookout or the documentation, please let us know so we can fix it:
+
+- **GitHub Issues (preferred):** [open a bug report](https://github.com/jusso-dev/lookout/issues/new?template=bug.yml) with "Accessibility" in the title. Include:
+  - the page or screen where the issue occurred
+  - what you were trying to do and what happened instead
+  - your browser, operating system and assistive technology (for example VoiceOver, NVDA, keyboard-only navigation or zoom level)
+- **Private contact:** if an accessibility report includes sensitive details about your deployment or cannot be shared publicly, follow the private reporting instructions in [SECURITY.md](https://github.com/jusso-dev/lookout/blob/main/SECURITY.md) or open a minimal issue asking a maintainer to arrange a private channel.
+
+We aim to acknowledge accessibility reports within 5 business days and prioritise barriers that block core monitoring or alerting workflows.

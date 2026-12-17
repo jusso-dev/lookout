@@ -183,7 +183,7 @@ Every other variable (worker tuning, fetch limits, the SSRF allowlist and more) 
 | Command | Adds |
 | --- | --- |
 | `docker compose --profile mail-test up -d` | Mailpit: catches outgoing email. UI on `http://127.0.0.1:8025`, SMTP at `mailpit:1025`. |
-| `make dev` | Development: the Vite dev server with hot reload on `http://127.0.0.1:5173`, the api on `127.0.0.1:8081`, and backend rebuilds on change. See [CONTRIBUTING.md](../CONTRIBUTING.md#option-a-everything-in-docker). Never use it in production. |
+| `make dev` | Development: the Vite dev server with hot reload on `http://127.0.0.1:5173`, the api on `127.0.0.1:8081`, and backend rebuilds on change. See [CONTRIBUTING.md](https://github.com/jusso-dev/lookout/blob/main/CONTRIBUTING.md#option-a-everything-in-docker). Never use it in production. |
 | `make test-env` | The test services (webhook echo, Mailpit). See [testing.md](testing.md#test-stack-147). |
 
 A `browser` profile (headless browser for visual checks) arrives with Epic 8.
@@ -307,23 +307,16 @@ The compose file pins Postgres 17. A data directory from one major version canno
 
 ## Backups and restore
 
-Back up with `pg_dump` from the running `db` container:
+Use [`scripts/backup.sh`](https://github.com/jusso-dev/lookout/blob/main/scripts/backup.sh) and [`scripts/restore.sh`](https://github.com/jusso-dev/lookout/blob/main/scripts/restore.sh) (or `make backup` / `make restore FILE=...`) for verified `pg_dump` custom-format backups with SHA-256 checksums:
 
 ```bash
-docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom' \
-  > "lookout-$(date +%Y%m%d-%H%M%S).dump"
+scripts/backup.sh
+# writes ./backups/lookout-YYYYMMDD-HHMMSSZ.dump (mode 600) + .sha256
+
+scripts/restore.sh backups/lookout-YYYYMMDD-HHMMSSZ.dump
 ```
 
-Store backups off the host and test a restore now and then. To restore into a fresh stack:
-
-```bash
-docker compose up -d --wait db
-docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner' \
-  < lookout-YYYYMMDD-HHMMSS.dump
-docker compose up -d --wait
-```
-
-Snapshots can grow large. Retention settings arrive with Epic 14. A scripted backup tool is planned (#94).
+For scheduled containerised backups (`deploy/backup/docker-compose.backup.yml`), backing up `LOOKOUT_SECRET_KEY`, restoring onto a fresh host, and restoring an older backup into a newer Lookout version, see the [operations guide](operations.md#backups). For snapshot pruning and storage limits, see [retention and storage](retention.md).
 
 ## Low-memory hosts
 
@@ -335,6 +328,8 @@ Building the Rust backend is the heaviest step. On hosts with under 2 GB of RAM 
 Running needs far less: the compose file caps `api` and `worker` at 512 MB each and `web` at 128 MB. Adjust `deploy.resources.limits` in an override if needed.
 
 ## Troubleshooting
+
+Common install-time issues are below; for day-2 errors (lockouts, migrations, restore failures, SSE buffering, worker queue lag), see the full troubleshooting table in [operations.md](operations.md#troubleshooting).
 
 | Symptom | Likely cause and fix |
 | --- | --- |
