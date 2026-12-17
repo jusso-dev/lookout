@@ -180,6 +180,8 @@ web_c = web_dep["spec"]["template"]["spec"]["containers"][0]
 assert web_c["startupProbe"]["httpGet"]["path"] == "/nginx-health"
 assert web_c["livenessProbe"]["httpGet"]["path"] == "/nginx-health"
 assert web_c["readinessProbe"]["httpGet"]["path"] == "/nginx-health"
+web_env = {e["name"]: e["value"] for e in web_c["env"]}
+assert web_env["LOOKOUT_WEB_API_UPSTREAM"] == "http://lookout-api.lookout.svc.cluster.local:8080", f"unexpected upstream: {web_env['LOOKOUT_WEB_API_UPSTREAM']}"
 
 mig_job = default_docs[("Job", "lookout-migrate")]
 assert mig_job["metadata"]["annotations"]["helm.sh/hook"] == "pre-install,pre-upgrade"

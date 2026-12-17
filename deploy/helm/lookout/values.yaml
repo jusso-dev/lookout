@@ -6,6 +6,7 @@
 
 nameOverride: ""
 fullnameOverride: ""
+clusterDomain: cluster.local
 
 # Global image pull secrets (names of existing Secrets in the release namespace).
 imagePullSecrets: []
@@ -341,7 +342,7 @@ web:
   port: 8080
   terminationGracePeriodSeconds: 20
   config:
-    # Override upstream URL; defaults to `http://<fullname>-api:<api.service.port>`.
+    # Override upstream URL; defaults to `http://<fullname>-api.<namespace>.svc.<clusterDomain>:<api.service.port>`.
     apiUpstream: ""
     apiBaseUrl: /api/v1
     # Leave empty to derive automatically from `config.ai.provider != "none"`.

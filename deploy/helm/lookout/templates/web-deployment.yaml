@@ -53,8 +53,10 @@ spec:
               containerPort: {{ .Values.web.port }}
               protocol: TCP
           env:
+            # Use the full Kubernetes Service FQDN because nginx's dynamic `resolver`
+            # does not apply /etc/resolv.conf search domains.
             - name: LOOKOUT_WEB_API_UPSTREAM
-              value: {{ .Values.web.config.apiUpstream | default (printf "http://%s-api:%d" (include "lookout.fullname" .) (int .Values.api.service.port)) | quote }}
+              value: {{ .Values.web.config.apiUpstream | default (printf "http://%s-api.%s.svc.%s:%d" (include "lookout.fullname" .) .Release.Namespace .Values.clusterDomain (int .Values.api.service.port)) | quote }}
             - name: LOOKOUT_WEB_API_BASE_URL
               value: {{ .Values.web.config.apiBaseUrl | quote }}
             - name: LOOKOUT_WEB_AUTH_MODE

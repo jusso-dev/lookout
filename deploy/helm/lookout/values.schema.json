@@ -16,6 +16,10 @@
       "type": "string",
       "maxLength": 63
     },
+    "clusterDomain": {
+      "type": "string",
+      "minLength": 1
+    },
     "imagePullSecrets": {
       "type": "array",
       "items": {
