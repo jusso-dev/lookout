@@ -63,6 +63,13 @@ if (!("scrollIntoView" in Element.prototype)) {
   Object.assign(Element.prototype, { scrollIntoView: () => undefined });
 }
 
+// Vitest 4.1's jsdom URL.createObjectURL compat shim reads jsdom <31's
+// Symbol(impl)._buffer, which jsdom 31 removed. Stub object URLs in-memory
+// so browser downloads work without relying on jsdom Blob internals.
+let nextObjectUrlId = 0;
+URL.createObjectURL = () => `blob:http://localhost/test-${++nextObjectUrlId}`;
+URL.revokeObjectURL = () => undefined;
+
 beforeAll(() => {
   server.listen({ onUnhandledRequest: "error" });
 });
