@@ -84,8 +84,14 @@ jobs:
           [[ $version == *-* ]] && prerelease=true
           cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' backend/Cargo.toml | head -n1)
           web_version=$(jq -r .version frontend/package.json)
+          chart_version=$(sed -n 's/^version: *\([^[:space:]]*\)$/\1/p' deploy/helm/lookout/Chart.yaml | head -n1)
+          chart_app_version=$(sed -n 's/^appVersion: *"\(.*\)"$/\1/p' deploy/helm/lookout/Chart.yaml | head -n1)
           status=0
-          for pair in "backend/Cargo.toml:$cargo_version" "frontend/package.json:$web_version"; do
+          for pair in \
+            "backend/Cargo.toml:$cargo_version" \
+            "frontend/package.json:$web_version" \
+            "deploy/helm/lookout/Chart.yaml(version):$chart_version" \
+            "deploy/helm/lookout/Chart.yaml(appVersion):$chart_app_version"; do
             if [ "${pair#*:}" != "$version" ]; then
               msg="${pair%%:*} has version ${pair#*:}, expected $version. Run scripts/release-prep.sh $version in a release PR first."
               if [ "$publish" = true ]; then echo "::error::$msg"; status=1; else echo "::warning::$msg"; fi
@@ -127,16 +133,21 @@ jobs:
           fi
           cat >> dist/notes.md <<'NOTES'
 
-          ### Verify the images
+          ### Verify the images and Helm chart
 
           ```bash
           cosign verify ghcr.io/jusso-dev/lookout-backend:VERSION \
             --certificate-identity-regexp '^https://github.com/jusso-dev/lookout/\.github/workflows/(images|release)\.yml@' \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
           gh attestation verify oci://ghcr.io/jusso-dev/lookout-backend:VERSION --repo jusso-dev/lookout
+
+          cosign verify ghcr.io/jusso-dev/charts/lookout:VERSION \
+            --certificate-identity-regexp '^https://github.com/jusso-dev/lookout/\.github/workflows/(chart-release|release)\.yml@' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          gh attestation verify oci://ghcr.io/jusso-dev/charts/lookout:VERSION --repo jusso-dev/lookout
           ```
 
-          Repeat for `lookout-web`. See [docs/releasing.md](https://github.com/jusso-dev/lookout/blob/main/docs/releasing.md#verifying-a-release).
+          Repeat the image commands for `lookout-web`. See [docs/releasing.md](https://github.com/jusso-dev/lookout/blob/main/docs/releasing.md#verifying-a-release).
           NOTES
           sed -i "s/VERSION/${TAG#v}/g" dist/notes.md
           cat dist/notes.md >> "$GITHUB_STEP_SUMMARY"
@@ -160,11 +171,24 @@ jobs:
       attestations: write
       security-events: write
 
+  chart:
+    name: Helm chart
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    uses: ./.github/workflows/chart-release.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+
   publish:
     name: GitHub Release
-    needs: [prepare, images]
-    # Runs for dry runs too (images skipped), but then only renders assets.
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.images.result == 'success' || needs.prepare.outputs.publish != 'true') }}
+    needs: [prepare, images, chart]
+    # Runs for dry runs too (images and chart skipped), but then only renders assets.
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && ((needs.images.result == 'success' && needs.chart.result == 'success') || needs.prepare.outputs.publish != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -178,6 +202,7 @@ jobs:
       PUBLISH: ${{ needs.prepare.outputs.publish }}
       BACKEND_DIGEST: ${{ needs.images.outputs.backend-digest }}
       WEB_DIGEST: ${{ needs.images.outputs.web-digest }}
+      CHART_DIGEST: ${{ needs.chart.outputs.chart-digest }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -218,9 +243,10 @@ jobs:
           cp docker-compose.yml "$bundle/"
           sed "s/^LOOKOUT_VERSION=.*/LOOKOUT_VERSION=${VERSION}/" .env.example > "$bundle/.env.example"
           {
-            echo "# Images for Lookout ${VERSION}. Pull by digest to be sure you run exactly these."
+            echo "# Images and Helm chart for Lookout ${VERSION}. Pull by digest to be sure you run exactly these."
             echo "ghcr.io/jusso-dev/lookout-backend:${VERSION}@${BACKEND_DIGEST:-sha256:dry-run}"
             echo "ghcr.io/jusso-dev/lookout-web:${VERSION}@${WEB_DIGEST:-sha256:dry-run}"
+            echo "oci://ghcr.io/jusso-dev/charts/lookout:${VERSION}@${CHART_DIGEST:-sha256:dry-run}"
           } | tee "$bundle/IMAGES.txt" > "dist/assets/lookout-images-${VERSION}.txt"
           tar -C dist -czf "dist/assets/lookout-compose-${VERSION}.tar.gz" "lookout-compose-${VERSION}"
           (cd dist/assets && sha256sum -- * > SHA256SUMS)

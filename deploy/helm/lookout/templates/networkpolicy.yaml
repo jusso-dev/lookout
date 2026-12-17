@@ -1,0 +1,343 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $fullName := include "lookout.fullname" . -}}
+# Default deny all ingress and egress for all Lookout pods in this release.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullName }}-default-deny
+  labels:
+    {{- include "lookout.labels" . | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "lookout.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+# Web: receives HTTP from Ingress controller (or external clients), talks only
+# to cluster DNS and the API pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullName }}-web
+  labels:
+    {{- include "lookout.componentLabels" (dict "root" . "component" "web") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "web") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - {{- if or .Values.networkPolicy.ingressController.namespaceSelector .Values.networkPolicy.ingressController.podSelector }}
+      from:
+        - {{- if .Values.networkPolicy.ingressController.namespaceSelector }}
+          namespaceSelector:
+            {{- toYaml .Values.networkPolicy.ingressController.namespaceSelector | nindent 12 }}
+          {{- end }}
+          {{- if .Values.networkPolicy.ingressController.podSelector }}
+          podSelector:
+            {{- toYaml .Values.networkPolicy.ingressController.podSelector | nindent 12 }}
+          {{- end }}
+        - podSelector:
+            matchLabels:
+              {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "test") | nindent 14 }}
+      {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.web.port }}
+  egress:
+    {{- include "lookout.dnsEgressRule" . | nindent 4 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "api") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.api.port }}
+---
+# API: accepts traffic only from web (and helm test) on port {{ .Values.api.port }},
+# optional Prometheus scrapes on metrics port, and connects to DNS, Postgres, and
+# public internet (for SSRF-guarded filter previews).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullName }}-api
+  labels:
+    {{- include "lookout.componentLabels" (dict "root" . "component" "api") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "web") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "test") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.api.port }}
+    {{- if .Values.metrics.enabled }}
+    - {{- if or .Values.networkPolicy.metrics.namespaceSelector .Values.networkPolicy.metrics.podSelector }}
+      from:
+        - {{- if .Values.networkPolicy.metrics.namespaceSelector }}
+          namespaceSelector:
+            {{- toYaml .Values.networkPolicy.metrics.namespaceSelector | nindent 12 }}
+          {{- end }}
+          {{- if .Values.networkPolicy.metrics.podSelector }}
+          podSelector:
+            {{- toYaml .Values.networkPolicy.metrics.podSelector | nindent 12 }}
+          {{- end }}
+      {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.metrics.port }}
+    {{- end }}
+    {{- with .Values.networkPolicy.api.extraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  egress:
+    {{- include "lookout.dnsEgressRule" . | nindent 4 }}
+    {{- include "lookout.postgresEgressRules" . | nindent 4 }}
+    {{- if .Values.networkPolicy.api.allowInternetEgress }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            {{- with .Values.networkPolicy.api.blockedCidrs }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+      ports:
+        {{- range .Values.networkPolicy.api.allowedPorts }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- end }}
+    {{- with .Values.networkPolicy.api.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+---
+# Worker: no ingress (except optional metrics scrape), egress only to DNS,
+# Postgres, optional browser sidecar, and public internet (blocking all private,
+# cluster-internal, loopback and cloud metadata CIDRs as SSRF defence in depth).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullName }}-worker
+  labels:
+    {{- include "lookout.componentLabels" (dict "root" . "component" "worker") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "worker") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  {{- if .Values.metrics.enabled }}
+  ingress:
+    - {{- if or .Values.networkPolicy.metrics.namespaceSelector .Values.networkPolicy.metrics.podSelector }}
+      from:
+        - {{- if .Values.networkPolicy.metrics.namespaceSelector }}
+          namespaceSelector:
+            {{- toYaml .Values.networkPolicy.metrics.namespaceSelector | nindent 12 }}
+          {{- end }}
+          {{- if .Values.networkPolicy.metrics.podSelector }}
+          podSelector:
+            {{- toYaml .Values.networkPolicy.metrics.podSelector | nindent 12 }}
+          {{- end }}
+      {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.metrics.port }}
+  {{- end }}
+  egress:
+    {{- include "lookout.dnsEgressRule" . | nindent 4 }}
+    {{- include "lookout.postgresEgressRules" . | nindent 4 }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            {{- with .Values.networkPolicy.worker.blockedCidrs }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+      ports:
+        {{- range .Values.networkPolicy.worker.allowedPorts }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- if .Values.browser.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "browser") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.browser.port }}
+    {{- end }}
+    {{- with .Values.networkPolicy.worker.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+---
+# Migration job: egress only to DNS and Postgres.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullName }}-migration
+  labels:
+    {{- include "lookout.componentLabels" (dict "root" . "component" "migration") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "migration") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    {{- include "lookout.dnsEgressRule" . | nindent 4 }}
+    {{- include "lookout.postgresEgressRules" . | nindent 4 }}
+---
+# Helm test pod: egress only to DNS, web, and api.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullName }}-test
+  labels:
+    {{- include "lookout.componentLabels" (dict "root" . "component" "test") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "test") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    {{- include "lookout.dnsEgressRule" . | nindent 4 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "web") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.web.port }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "api") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.api.port }}
+{{- if .Values.postgresql.enabled }}
+---
+# Dev-only Postgres: accepts TCP {{ .Values.postgres.port }} only from api, worker, and migration.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullName }}-postgres
+  labels:
+    {{- include "lookout.componentLabels" (dict "root" . "component" "postgres") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "postgres") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "api") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "worker") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "migration") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.postgres.port }}
+{{- end }}
+{{- if .Values.browser.enabled }}
+---
+# Browser sidecar: strictly isolated — accepts traffic only from worker,
+# egress only to DNS and public internet (no Postgres, no API, no cluster ranges).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullName }}-browser
+  labels:
+    {{- include "lookout.componentLabels" (dict "root" . "component" "browser") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "browser") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "worker") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.browser.port }}
+  egress:
+    {{- include "lookout.dnsEgressRule" . | nindent 4 }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            {{- with .Values.networkPolicy.browser.blockedCidrs }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+      ports:
+        {{- range .Values.networkPolicy.browser.allowedPorts }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- with .Values.networkPolicy.browser.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

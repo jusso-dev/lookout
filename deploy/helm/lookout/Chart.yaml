@@ -1,0 +1,22 @@
+apiVersion: v2
+name: lookout
+description: Website change and defacement monitor
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.30.0-0"
+home: https://github.com/jusso-dev/lookout
+sources:
+  - https://github.com/jusso-dev/lookout
+keywords:
+  - monitoring
+  - website
+  - defacement
+  - change-detection
+  - security
+maintainers:
+  - name: jusso-dev
+    url: https://github.com/jusso-dev
+annotations:
+  org.opencontainers.image.source: https://github.com/jusso-dev/lookout
+  org.opencontainers.image.licenses: MIT

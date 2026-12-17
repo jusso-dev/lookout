@@ -1,0 +1,45 @@
+# Example Ingress + TLS values using ingress-nginx and cert-manager.
+#
+# Prerequisites:
+#   - ingress-nginx installed in the cluster
+#   - cert-manager with a ClusterIssuer named `letsencrypt-prod`
+#     (or create the TLS Secret `lookout-tls` manually)
+#   - Pre-created Secrets `lookout-postgres` and `lookout-secrets`
+#
+# Note: Only the `web` service is exposed via Ingress. `/readyz` and `/metrics`
+# are never exposed publicly.
+
+postgres:
+  existingSecret: lookout-postgres
+
+secrets:
+  secretKey:
+    existingSecret: lookout-secrets
+    key: secret-key
+
+config:
+  env: production
+  publicUrl: https://lookout.example.com
+  authMode: password
+  # Set to the pod/service CIDRs of your Ingress controller and web pods so
+  # rate limiting and sign-in lockout identify individual clients.
+  trustedProxies: "10.244.0.0/16"
+
+ingress:
+  enabled: true
+  className: nginx
+  # Automatically sets SSE-friendly timeouts (3600s), disables proxy buffering,
+  # and sets proxy-body-size to 50m for watch imports.
+  sseFriendlyAnnotations: true
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+  hosts:
+    - host: lookout.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: lookout-tls
+      hosts:
+        - lookout.example.com

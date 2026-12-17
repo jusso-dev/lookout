@@ -1,0 +1,106 @@
+{{- if .Values.migration.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "lookout.fullname" . }}-migrate
+  labels:
+    {{- include "lookout.componentLabels" (dict "root" . "component" "migration") | nindent 4 }}
+  annotations:
+    "helm.sh/hook": {{ include "lookout.migrationHook" . | quote }}
+    "helm.sh/hook-weight": {{ .Values.migration.hookWeight | quote }}
+    "helm.sh/hook-delete-policy": {{ .Values.migration.hookDeletePolicy | quote }}
+    {{- with .Values.commonAnnotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  parallelism: 1
+  completions: 1
+  backoffLimit: {{ .Values.migration.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migration.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: {{ .Values.migration.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      {{- with .Values.migration.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "lookout.componentLabels" (dict "root" . "component" "migration") | nindent 8 }}
+        {{- with .Values.migration.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      restartPolicy: OnFailure
+      {{- if and (not .Values.serviceAccount.create) .Values.serviceAccount.name }}
+      serviceAccountName: {{ .Values.serviceAccount.name }}
+      {{- end }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: migrate
+          image: {{ include "lookout.backendImage" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - migrate
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            # Passed inline (not via ConfigMap) because pre-install hooks run
+            # before regular chart resources exist. Only DB and encryption-key
+            # secrets are mounted (least privilege).
+            - name: LOOKOUT_ENV
+              value: {{ .Values.config.env | quote }}
+            - name: LOOKOUT_PUBLIC_URL
+              value: {{ .Values.config.publicUrl | quote }}
+            - name: LOOKOUT_AUTH_MODE
+              value: {{ .Values.config.authMode | quote }}
+            - name: LOOKOUT_ALLOW_INSECURE
+              value: {{ .Values.config.allowInsecure | quote }}
+            - name: LOOKOUT_LOG_FORMAT
+              value: {{ .Values.config.logFormat | quote }}
+            - name: RUST_LOG
+              value: {{ .Values.config.rustLog | quote }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "lookout.postgresSecretName" . }}
+                  key: {{ include "lookout.postgresSecretKey" . }}
+                  optional: false
+            {{- $secretKeySecret := .Values.secrets.secretKey.existingSecret | default .Values.secrets.existingSecret }}
+            {{- if $secretKeySecret }}
+            - name: LOOKOUT_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretKeySecret }}
+                  key: {{ .Values.secrets.secretKey.key | default "secret-key" }}
+                  optional: {{ ne .Values.config.env "production" }}
+            {{- end }}
+          {{- with .Values.migration.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ .Values.migration.tmpSizeLimit }}
+      {{- with .Values.migration.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.migration.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.migration.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

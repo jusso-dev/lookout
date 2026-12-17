@@ -34,7 +34,15 @@ with open(path, "w") as f:
     f.write("\n")
 PY
 
+# deploy/helm/lookout/Chart.yaml
+awk -v v="$version" '
+  /^version:/ { $0 = "version: " v }
+  /^appVersion:/ { $0 = "appVersion: \"" v "\"" }
+  { print }
+' deploy/helm/lookout/Chart.yaml > deploy/helm/lookout/Chart.yaml.tmp \
+  && mv deploy/helm/lookout/Chart.yaml.tmp deploy/helm/lookout/Chart.yaml
+
 git cliff --tag "v$version" -o CHANGELOG.md
 
-echo "Set version $version in backend/Cargo.toml, backend/Cargo.lock and frontend/package.json; updated CHANGELOG.md."
+echo "Set version $version in backend/Cargo.toml, backend/Cargo.lock, frontend/package.json and deploy/helm/lookout/Chart.yaml; updated CHANGELOG.md."
 echo "Next: review the diff, commit \"chore(release): v$version\", open a PR, merge, then tag the merge commit."
