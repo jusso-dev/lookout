@@ -17,9 +17,11 @@ if ! [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za
 fi
 cd "$(git rev-parse --show-toplevel)"
 
-# backend/Cargo.toml: the first `version =` is the package version.
-awk -v v="$version" '!done && /^version = "/ { $0 = "version = \"" v "\""; done = 1 } { print }' \
-    backend/Cargo.toml > backend/Cargo.toml.tmp && mv backend/Cargo.toml.tmp backend/Cargo.toml
+# backend/Cargo.toml and lookoutctl crate: the first `version =` is the package version.
+for manifest in backend/Cargo.toml backend/crates/lookoutctl/Cargo.toml; do
+    awk -v v="$version" '!done && /^version = "/ { $0 = "version = \"" v "\""; done = 1 } { print }' \
+        "$manifest" > "${manifest}.tmp" && mv "${manifest}.tmp" "$manifest"
+done
 (cd backend && cargo update --workspace --quiet)
 
 # frontend/package.json

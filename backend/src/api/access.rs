@@ -56,6 +56,7 @@ pub const POLICY: &[(&str, &str, Role)] = &[
     ("POST", "/changes/{id}/review", Role::Editor),
     ("DELETE", "/changes/{id}/review", Role::Editor),
     ("GET", "/changes/{id}/deliveries", Role::Viewer),
+    ("GET", "/events", Role::Viewer),
     ("PUT", "/watches/{id}/baseline", Role::Editor),
     ("DELETE", "/watches/{id}/baseline", Role::Editor),
     ("PUT", "/watches/{id}/tags", Role::Editor),
@@ -203,6 +204,22 @@ impl<S: Send + Sync> FromRequestParts<S> for WorkspaceId {
     }
 }
 
+/// Drain small unread request bodies before returning an early rejection so
+/// reverse proxies with `proxy_request_buffering off` (such as nginx on
+/// `/api/v1/import`) receive our RFC 9457 error instead of EPIPE -> 502.
+async fn reject_cleanly(request: Request, err: ApiError) -> Result<Response, ApiError> {
+    const MAX_DRAIN: usize = 256 * 1024;
+    let content_len = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok());
+    if content_len.is_none_or(|n| n <= MAX_DRAIN) {
+        let _ = axum::body::to_bytes(request.into_body(), MAX_DRAIN).await;
+    }
+    Err(err)
+}
+
 /// Authenticate, check CSRF and the route's role, then run the handler.
 pub async fn require(
     State(state): State<AppState>,
@@ -217,39 +234,51 @@ pub async fn require(
     let Some(needed) = required_role(request.method(), &route) else {
         let path = route.strip_prefix("/api/v1").unwrap_or(&route);
         if POLICY.iter().any(|(_, r, _)| *r == path) {
-            return Err(super::method_not_allowed().await);
+            return reject_cleanly(request, super::method_not_allowed().await).await;
         }
         tracing::error!(route, method = %request.method(), "route has no access policy");
-        return Err(ApiError::forbidden());
+        return reject_cleanly(request, ApiError::forbidden()).await;
     };
-    let (access, csrf) = authenticate(&state, request.headers()).await?;
+    let (access, csrf) = match authenticate(&state, request.headers()).await {
+        Ok(pair) => pair,
+        Err(err) => return reject_cleanly(request, err).await,
+    };
     if let Some(stored) = csrf
         && !is_safe(request.method())
+        && let Err(err) = check_csrf(request.headers(), &stored)
     {
-        check_csrf(request.headers(), &stored)?;
+        return reject_cleanly(request, err).await;
     }
     if access.role < needed
         || (listed(INSTANCE_ADMIN, request.method(), &route) && !access.is_instance_admin())
     {
-        return Err(ApiError::forbidden());
+        return reject_cleanly(request, ApiError::forbidden()).await;
     }
     if listed(SESSION_ONLY, request.method(), &route) {
         match access.via {
             Via::Session(_) => {}
             Via::Token(_) => {
-                return Err(ApiError::new(
-                    StatusCode::FORBIDDEN,
-                    "session_required",
-                    "API tokens cannot do this; sign in to the UI instead",
-                ));
+                return reject_cleanly(
+                    request,
+                    ApiError::new(
+                        StatusCode::FORBIDDEN,
+                        "session_required",
+                        "API tokens cannot do this; sign in to the UI instead",
+                    ),
+                )
+                .await;
             }
             // Auth off: no accounts may be created or changed, or the
             // first one would use up first-run setup with no owner.
             Via::Open => {
-                return Err(ApiError::bad_request(
-                    "auth_disabled",
-                    "accounts cannot be changed while LOOKOUT_AUTH_MODE=none",
-                ));
+                return reject_cleanly(
+                    request,
+                    ApiError::bad_request(
+                        "auth_disabled",
+                        "accounts cannot be changed while LOOKOUT_AUTH_MODE=none",
+                    ),
+                )
+                .await;
             }
         }
     }

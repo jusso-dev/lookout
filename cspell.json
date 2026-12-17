@@ -63,6 +63,7 @@
     "rustls",
     "RUSTSEC",
     "SARIF",
+    "Schemathesis",
     "severities",
     "smtps",
     "sqlx",

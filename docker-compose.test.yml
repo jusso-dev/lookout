@@ -25,6 +25,7 @@ services:
       LOOKOUT_SSRF_ALLOW: webhook-echo,mailpit
       LOOKOUT_SMTP_URL: smtp://mailpit:1025
       LOOKOUT_SMTP_FROM: lookout@example.test
+      LOOKOUT_RATE_LIMIT_PER_MIN: "6000"
 
   worker:
     environment:

@@ -14,7 +14,10 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
+use utoipa::openapi::content::ContentBuilder;
+use utoipa::openapi::response::ResponseBuilder;
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::openapi::{Ref, RefOr};
 use utoipa::{Modify, OpenApi, ToSchema};
 use uuid::Uuid;
 
@@ -104,10 +107,26 @@ impl Modify for SecurityAndProblems {
 
         let mut desc = String::from(
             "Public HTTP API for Lookout (website change and defacement monitor).\n\n\
+             ## Stability and deprecation policy\n\n\
+             Within `/api/v1`, changes are strictly additive. Breaking changes move to `/api/v2` \
+             with at least one minor release of overlap, signalled via `Deprecation`, `Sunset` and \
+             `Link` response headers. See the full [API stability and deprecation policy]\
+             (https://github.com/jusso-dev/lookout/blob/main/docs/api-stability.md).\n\n\
              ## Authentication\n\n\
              Protected endpoints accept either a Bearer API token (`Authorization: Bearer lk_...`) \
              or a browser session cookie (`lookout_session`). Unsafe methods authenticated with a \
              session cookie must also send the session's `X-CSRF-Token` header.\n\n\
+             ## Concurrency and idempotency\n\n\
+             Mutable resources (watches, alert channels and tags) return a strong `ETag` header. \
+             Send `If-Match: \"<etag>\"` on `PATCH` requests for optimistic concurrency control \
+             (`412 precondition_failed` on mismatch). Send `Idempotency-Key` on create endpoints \
+             (`POST /watches`, `POST /channels`, `POST /tags`, `POST /workspaces`) to safely replay \
+             retries for 24 hours (`Idempotency-Replayed: true`, or `409 idempotency_conflict` on \
+             payload mismatch).\n\n\
+             ## Live change feed (SSE)\n\n\
+             `GET /api/v1/events` streams workspace changes as Server-Sent Events (`text/event-stream`) \
+             with monotonic `id:` sequence numbers for `Last-Event-ID` resume, periodic heartbeats, \
+             and per-token connection limits (`429 too_many_streams`).\n\n\
              ## Pagination\n\n\
              List endpoints support opaque cursor pagination (`?limit=&cursor=`) and return \
              `next_cursor` (`null` on the last page). Malformed or mismatched cursors return \
@@ -125,6 +144,36 @@ impl Modify for SecurityAndProblems {
             ));
         }
         openapi.info.description = Some(desc);
+
+        // Ensure every operation documents the default RFC 9457 ProblemDetails
+        // response so contract testers (Schemathesis) and generated clients
+        // know all non-2xx error responses share the ProblemDetails envelope.
+        let default_problem = ResponseBuilder::new()
+            .description("RFC 9457 problem details error response")
+            .content(
+                super::error::PROBLEM_JSON,
+                ContentBuilder::new()
+                    .schema(Some(RefOr::Ref(Ref::from_schema_name("ProblemDetails"))))
+                    .build(),
+            )
+            .build();
+        for item in openapi.paths.paths.values_mut() {
+            for op in [
+                item.get.as_mut(),
+                item.post.as_mut(),
+                item.put.as_mut(),
+                item.patch.as_mut(),
+                item.delete.as_mut(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                op.responses
+                    .responses
+                    .entry("default".to_owned())
+                    .or_insert_with(|| RefOr::T(default_problem.clone()));
+            }
+        }
     }
 }
 
@@ -141,6 +190,7 @@ impl Modify for SecurityAndProblems {
         (name = "Account", description = "Current user, sessions, workspaces, API tokens and workspace members"),
         (name = "Watches", description = "Monitored URLs, baselines, tags, channels and immediate checks"),
         (name = "Changes", description = "Detected changes, diffs, signals, review state and AI analysis"),
+        (name = "Events", description = "Live Server-Sent Events change stream with Last-Event-ID resume"),
         (name = "Snapshots", description = "Stored snapshot metadata and sandboxed text bodies"),
         (name = "Channels", description = "Webhook, Slack, Teams, Discord and email alert channels"),
         (name = "Tags", description = "Coloured watch tags and accessible palette"),
@@ -205,6 +255,8 @@ impl Modify for SecurityAndProblems {
         op_changes_unreview,
         op_changes_deliveries,
         op_changes_analyse,
+        // Events
+        op_events_stream,
         // Snapshots
         op_snapshots_body,
         // Tags
@@ -1321,11 +1373,15 @@ fn op_me_workspace() {}
     tag = "Account",
     summary = "Create a new workspace",
     security(("session_cookie" = [], "csrf_token" = [])),
+    params(
+        ("Idempotency-Key" = Option<String>, Header, description = "Optional idempotency key (1-255 printable ASCII chars) for 24-hour create replay"),
+    ),
     request_body = CreateWorkspaceRequest,
     responses(
         (status = 201, description = "Workspace created", body = WorkspaceSchema),
         (status = 400, description = "Validation failed", content_type = "application/problem+json", body = ProblemDetails),
         (status = 403, description = "Owner session required", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 409, description = "Idempotency key conflict", content_type = "application/problem+json", body = ProblemDetails),
     )
 )]
 fn op_workspaces_create() {}
@@ -1477,12 +1533,16 @@ fn op_watches_list() {}
     tag = "Watches",
     summary = "Create a watch",
     security(("bearer_auth" = []), ("session_cookie" = [], "csrf_token" = [])),
+    params(
+        ("Idempotency-Key" = Option<String>, Header, description = "Optional idempotency key (1-255 printable ASCII chars) for 24-hour create replay"),
+    ),
     request_body = WatchCreateRequest,
     responses(
-        (status = 201, description = "Watch created", body = WatchSchema),
+        (status = 201, description = "Watch created (returns Location and strong ETag)", body = WatchSchema),
         (status = 400, description = "Validation failed", content_type = "application/problem+json", body = ProblemDetails),
         (status = 401, description = "Unauthenticated", content_type = "application/problem+json", body = ProblemDetails),
         (status = 403, description = "Editor role required", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 409, description = "Idempotency key conflict", content_type = "application/problem+json", body = ProblemDetails),
     )
 )]
 fn op_watches_create() {}
@@ -1495,7 +1555,7 @@ fn op_watches_create() {}
     security(("bearer_auth" = []), ("session_cookie" = [])),
     params(("id" = Uuid, Path, description = "Watch ID")),
     responses(
-        (status = 200, description = "Watch", body = WatchSchema),
+        (status = 200, description = "Watch (includes strong ETag header)", body = WatchSchema),
         (status = 404, description = "Watch not found", content_type = "application/problem+json", body = ProblemDetails),
     )
 )]
@@ -1507,12 +1567,16 @@ fn op_watches_get() {}
     tag = "Watches",
     summary = "Update a watch",
     security(("bearer_auth" = []), ("session_cookie" = [], "csrf_token" = [])),
-    params(("id" = Uuid, Path, description = "Watch ID")),
+    params(
+        ("id" = Uuid, Path, description = "Watch ID"),
+        ("If-Match" = Option<String>, Header, description = "Optional strong ETag for optimistic concurrency control"),
+    ),
     request_body = WatchUpdateRequest,
     responses(
-        (status = 200, description = "Updated watch", body = WatchSchema),
+        (status = 200, description = "Updated watch (returns new ETag)", body = WatchSchema),
         (status = 400, description = "Validation failed", content_type = "application/problem+json", body = ProblemDetails),
         (status = 404, description = "Watch not found", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 412, description = "Precondition failed (If-Match ETag mismatch)", content_type = "application/problem+json", body = ProblemDetails),
     )
 )]
 fn op_watches_update() {}
@@ -1758,10 +1822,14 @@ fn op_channels_list() {}
     tag = "Channels",
     summary = "Create an alert channel",
     security(("bearer_auth" = []), ("session_cookie" = [], "csrf_token" = [])),
+    params(
+        ("Idempotency-Key" = Option<String>, Header, description = "Optional idempotency key (1-255 printable ASCII chars) for 24-hour create replay"),
+    ),
     request_body = ChannelCreateRequest,
     responses(
-        (status = 201, description = "Channel created", body = ChannelSchema),
+        (status = 201, description = "Channel created (returns Location and strong ETag)", body = ChannelSchema),
         (status = 400, description = "Validation failed", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 409, description = "Idempotency key conflict", content_type = "application/problem+json", body = ProblemDetails),
         (status = 503, description = "LOOKOUT_SECRET_KEY not configured", content_type = "application/problem+json", body = ProblemDetails),
     )
 )]
@@ -1775,7 +1843,7 @@ fn op_channels_create() {}
     security(("bearer_auth" = []), ("session_cookie" = [])),
     params(("id" = Uuid, Path, description = "Channel ID")),
     responses(
-        (status = 200, description = "Channel", body = ChannelSchema),
+        (status = 200, description = "Channel (includes strong ETag header)", body = ChannelSchema),
         (status = 404, description = "Channel not found", content_type = "application/problem+json", body = ProblemDetails),
     )
 )]
@@ -1787,12 +1855,16 @@ fn op_channels_get() {}
     tag = "Channels",
     summary = "Update an alert channel",
     security(("bearer_auth" = []), ("session_cookie" = [], "csrf_token" = [])),
-    params(("id" = Uuid, Path, description = "Channel ID")),
+    params(
+        ("id" = Uuid, Path, description = "Channel ID"),
+        ("If-Match" = Option<String>, Header, description = "Optional strong ETag for optimistic concurrency control"),
+    ),
     request_body = ChannelUpdateRequest,
     responses(
-        (status = 200, description = "Updated channel", body = ChannelSchema),
+        (status = 200, description = "Updated channel (returns new ETag)", body = ChannelSchema),
         (status = 400, description = "Validation failed", content_type = "application/problem+json", body = ProblemDetails),
         (status = 404, description = "Channel not found", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 412, description = "Precondition failed (If-Match ETag mismatch)", content_type = "application/problem+json", body = ProblemDetails),
         (status = 503, description = "LOOKOUT_SECRET_KEY not configured", content_type = "application/problem+json", body = ProblemDetails),
     )
 )]
@@ -1994,11 +2066,14 @@ fn op_tags_list() {}
     tag = "Tags",
     summary = "Create a tag",
     security(("bearer_auth" = []), ("session_cookie" = [], "csrf_token" = [])),
+    params(
+        ("Idempotency-Key" = Option<String>, Header, description = "Optional idempotency key (1-255 printable ASCII chars) for 24-hour create replay"),
+    ),
     request_body = TagRequest,
     responses(
-        (status = 201, description = "Tag created", body = TagSchema),
+        (status = 201, description = "Tag created (returns Location and strong ETag)", body = TagSchema),
         (status = 400, description = "Validation failed", content_type = "application/problem+json", body = ProblemDetails),
-        (status = 409, description = "Tag already exists", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 409, description = "Tag already exists or idempotency conflict", content_type = "application/problem+json", body = ProblemDetails),
     )
 )]
 fn op_tags_create() {}
@@ -2009,16 +2084,44 @@ fn op_tags_create() {}
     tag = "Tags",
     summary = "Update a tag",
     security(("bearer_auth" = []), ("session_cookie" = [], "csrf_token" = [])),
-    params(("id" = Uuid, Path, description = "Tag ID")),
+    params(
+        ("id" = Uuid, Path, description = "Tag ID"),
+        ("If-Match" = Option<String>, Header, description = "Optional strong ETag for optimistic concurrency control"),
+    ),
     request_body = TagRequest,
     responses(
-        (status = 200, description = "Updated tag", body = TagSchema),
+        (status = 200, description = "Updated tag (returns new ETag)", body = TagSchema),
         (status = 400, description = "Validation failed", content_type = "application/problem+json", body = ProblemDetails),
         (status = 404, description = "Tag not found", content_type = "application/problem+json", body = ProblemDetails),
         (status = 409, description = "Tag already exists", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 412, description = "Precondition failed (If-Match ETag mismatch)", content_type = "application/problem+json", body = ProblemDetails),
     )
 )]
 fn op_tags_update() {}
+
+// --- Events (SSE) ---
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/events",
+    tag = "Events",
+    summary = "Stream live workspace changes (Server-Sent Events)",
+    description = "Streams new changes for the caller's workspace as `text/event-stream` (`event: change` with `ChangeSummary` JSON data and monotonic integer `id:`). Supports `Last-Event-ID` resume, periodic `: heartbeat` comments and per-token connection limits.",
+    security(("bearer_auth" = []), ("session_cookie" = [])),
+    params(
+        ("Last-Event-ID" = Option<i64>, Header, description = "Resume strictly after this event sequence number"),
+        ("watch_id" = Option<Uuid>, Query, description = "Filter events to one watch"),
+        ("severity" = Option<SeveritySchema>, Query, description = "Filter events to one severity"),
+        ("last_event_id" = Option<i64>, Query, description = "Query fallback when Last-Event-ID header is not set"),
+    ),
+    responses(
+        (status = 200, description = "Server-Sent Events stream (`event: change` frames carrying `ChangeSummary` JSON)", content_type = "text/event-stream", body = String),
+        (status = 400, description = "Invalid header or query parameter", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 401, description = "Unauthenticated", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 429, description = "Per-token concurrent stream limit exceeded", content_type = "application/problem+json", body = ProblemDetails),
+    )
+)]
+fn op_events_stream() {}
 
 #[utoipa::path(
     delete,

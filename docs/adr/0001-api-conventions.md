@@ -19,7 +19,8 @@ clients later. Nothing has shipped yet, so there are no old routes to keep.
 - Within `v1` we only make additive changes: new endpoints, new optional
   request fields, new response fields. Clients must ignore unknown fields.
 - A breaking change means `/api/v2`, with `v1` kept for at least one minor
-  release and marked with `Deprecation` and `Sunset` headers (#128).
+  release and marked with `Deprecation`, `Sunset` and `Link` headers. See the
+  [API stability and deprecation policy](../api-stability.md).
 - No unversioned `/api/*` aliases: nothing used them.
 
 ### Requests and responses

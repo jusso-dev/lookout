@@ -41,8 +41,23 @@ COPY --from=planner /app/recipe.json recipe.json
 RUN cargo chef cook --release --locked --recipe-path recipe.json
 # Application layer.
 COPY . .
-RUN cargo build --release --locked --bin lookout \
-    && install -D -m 0755 target/release/lookout /out/lookout
+RUN cargo build --release --locked --bin lookout --bin lookoutctl \
+    && install -D -m 0755 target/release/lookout /out/lookout \
+    && install -D -m 0755 target/release/lookoutctl /out/lookoutctl
+
+# ---- cli: distroless image for lookoutctl (#126) ---------------------------
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS cli
+
+LABEL org.opencontainers.image.title="lookout-cli" \
+      org.opencontainers.image.description="Lookout command-line client (lookoutctl)" \
+      org.opencontainers.image.source="https://github.com/jusso-dev/lookout" \
+      org.opencontainers.image.licenses="MIT"
+
+COPY --from=builder /out/lookoutctl /usr/local/bin/lookoutctl
+
+USER 10001:10001
+
+ENTRYPOINT ["/usr/local/bin/lookoutctl"]
 
 # ---- runtime ---------------------------------------------------------------
 # distroless/cc: glibc, libgcc, CA certificates and tzdata. No shell, no

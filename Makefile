@@ -10,7 +10,7 @@ WEB_PORT ?= $(or $(LOOKOUT_WEB_PORT),8080)
 SMOKE_URL ?= http://localhost:$(WEB_PORT)
 
 .PHONY: help env up down logs ps build pull smoke clean dev backup restore \
-        test test-backend test-frontend test-helm test-env test-env-down e2e load-test ai-eval \
+        test test-backend test-frontend test-helm test-env test-env-down e2e e2e-cli contract-test load-test ai-eval \
         lint lint-backend lint-frontend lint-ci lint-shell lint-docker lint-docs audit \
         config-reference openapi ts-client changelog check-hardening docs
 
@@ -101,6 +101,12 @@ e2e: ## Smoke and alerting end-to-end checks (a fresh `make test-env`, or with L
 		SMOKE_SETUP=1 SMOKE_TOKEN_FILE=.e2e-token scripts/smoke.sh $(SMOKE_URL) && \
 		LOOKOUT_TOKEN=$$(cat .e2e-token) scripts/e2e-alerting.sh $(SMOKE_URL); \
 	fi
+
+e2e-cli: ## CLI lookoutctl end-to-end checks against the test stack (needs LOOKOUT_TOKEN)
+	scripts/e2e-cli.sh $(SMOKE_URL)
+
+contract-test: ## OpenAPI 3.1 contract tests with Schemathesis against the test stack (needs LOOKOUT_TOKEN)
+	scripts/contract-test.sh $(SMOKE_URL)
 
 lint: lint-backend lint-frontend lint-ci lint-shell lint-docker ## Run every linter
 

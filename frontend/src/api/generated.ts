@@ -266,6 +266,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/events": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Stream live workspace changes (Server-Sent Events)
+     * @description Streams new changes for the caller's workspace as `text/event-stream` (`event: change` with `ChangeSummary` JSON data and monotonic integer `id:`). Supports `Last-Event-ID` resume, periodic `: heartbeat` comments and per-token connection limits.
+     */
+    get: operations["op_events_stream"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/export": {
     parameters: {
       query?: never;
@@ -1725,6 +1745,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_ai_status: {
@@ -1743,6 +1772,15 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["AiStatus"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
     };
@@ -1805,6 +1843,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_auth_logout: {
@@ -1841,6 +1888,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_auth_session: {
@@ -1859,6 +1915,15 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["SessionState"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
     };
@@ -1896,6 +1961,15 @@ export interface operations {
       };
       /** @description Setup already completed */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -1951,6 +2025,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_changes_export: {
@@ -1995,6 +2078,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_changes_get: {
@@ -2020,6 +2112,15 @@ export interface operations {
       };
       /** @description Change not found */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -2061,6 +2162,15 @@ export interface operations {
       };
       /** @description AI disabled globally or for watch */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -2114,6 +2224,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_changes_review: {
@@ -2146,6 +2265,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_changes_unreview: {
@@ -2169,6 +2297,15 @@ export interface operations {
       };
       /** @description Change not found */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -2212,12 +2349,24 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_channels_create: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional idempotency key (1-255 printable ASCII chars) for 24-hour create replay */
+        "Idempotency-Key"?: string | null;
+      };
       path?: never;
       cookie?: never;
     };
@@ -2227,7 +2376,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Channel created */
+      /** @description Channel created (returns Location and strong ETag) */
       201: {
         headers: {
           [name: string]: unknown;
@@ -2245,8 +2394,26 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description Idempotency key conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
       /** @description LOOKOUT_SECRET_KEY not configured */
       503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -2268,7 +2435,7 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Channel */
+      /** @description Channel (includes strong ETag header) */
       200: {
         headers: {
           [name: string]: unknown;
@@ -2279,6 +2446,15 @@ export interface operations {
       };
       /** @description Channel not found */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -2316,12 +2492,24 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_channels_update: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional strong ETag for optimistic concurrency control */
+        "If-Match"?: string | null;
+      };
       path: {
         /** @description Channel ID */
         id: string;
@@ -2334,7 +2522,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Updated channel */
+      /** @description Updated channel (returns new ETag) */
       200: {
         headers: {
           [name: string]: unknown;
@@ -2361,8 +2549,26 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description Precondition failed (If-Match ETag mismatch) */
+      412: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
       /** @description LOOKOUT_SECRET_KEY not configured */
       503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -2411,6 +2617,81 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+    };
+  };
+  op_events_stream: {
+    parameters: {
+      query?: {
+        /** @description Filter events to one watch */
+        watch_id?: string;
+        /** @description Filter events to one severity */
+        severity?: components["schemas"]["Severity"];
+        /** @description Query fallback when Last-Event-ID header is not set */
+        last_event_id?: number;
+      };
+      header?: {
+        /** @description Resume strictly after this event sequence number */
+        "Last-Event-ID"?: number | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Server-Sent Events stream (`event: change` frames carrying `ChangeSummary` JSON) */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/event-stream": string;
+        };
+      };
+      /** @description Invalid header or query parameter */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description Unauthenticated */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description Per-token concurrent stream limit exceeded */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_export: {
@@ -2436,6 +2717,15 @@ export interface operations {
       };
       /** @description Invalid include section */
       400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -2496,6 +2786,15 @@ export interface operations {
       };
       /** @description Upstream fetch failed */
       502: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -2569,6 +2868,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_import_changedetection: {
@@ -2635,6 +2943,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_import_jobs_list: {
@@ -2662,6 +2979,15 @@ export interface operations {
       };
       /** @description Invalid query or cursor */
       400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -2704,6 +3030,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_me: {
@@ -2726,6 +3061,15 @@ export interface operations {
       };
       /** @description Unauthenticated */
       401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -2800,6 +3144,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_me_sessions: {
@@ -2843,6 +3196,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_me_session_delete: {
@@ -2875,6 +3237,15 @@ export interface operations {
       };
       /** @description Session not found */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -2924,6 +3295,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_members_list: {
@@ -2960,6 +3340,15 @@ export interface operations {
       };
       /** @description Unauthenticated */
       401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -3018,6 +3407,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_members_remove: {
@@ -3059,6 +3457,15 @@ export interface operations {
       };
       /** @description Cannot remove the last owner */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -3120,6 +3527,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_openapi_json: {
@@ -3149,6 +3565,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_rules_list: {
@@ -3167,6 +3592,15 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["RuleList"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
     };
@@ -3202,6 +3636,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_settings_retention_get: {
@@ -3220,6 +3663,15 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["RetentionSettings"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
     };
@@ -3257,6 +3709,15 @@ export interface operations {
       };
       /** @description Instance admin required */
       403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -3305,6 +3766,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_storage_summary: {
@@ -3323,6 +3793,15 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["StorageSummary"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
     };
@@ -3359,12 +3838,24 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_tags_create: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional idempotency key (1-255 printable ASCII chars) for 24-hour create replay */
+        "Idempotency-Key"?: string | null;
+      };
       path?: never;
       cookie?: never;
     };
@@ -3374,7 +3865,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Tag created */
+      /** @description Tag created (returns Location and strong ETag) */
       201: {
         headers: {
           [name: string]: unknown;
@@ -3392,8 +3883,17 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
-      /** @description Tag already exists */
+      /** @description Tag already exists or idempotency conflict */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -3431,12 +3931,24 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_tags_update: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional strong ETag for optimistic concurrency control */
+        "If-Match"?: string | null;
+      };
       path: {
         /** @description Tag ID */
         id: string;
@@ -3449,7 +3961,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Updated tag */
+      /** @description Updated tag (returns new ETag) */
       200: {
         headers: {
           [name: string]: unknown;
@@ -3478,6 +3990,24 @@ export interface operations {
       };
       /** @description Tag already exists */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description Precondition failed (If-Match ETag mismatch) */
+      412: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -3528,6 +4058,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_tokens_create: {
@@ -3570,6 +4109,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_tokens_revoke: {
@@ -3593,6 +4141,15 @@ export interface operations {
       };
       /** @description Token not found */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -3657,12 +4214,24 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_watches_create: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional idempotency key (1-255 printable ASCII chars) for 24-hour create replay */
+        "Idempotency-Key"?: string | null;
+      };
       path?: never;
       cookie?: never;
     };
@@ -3672,7 +4241,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Watch created */
+      /** @description Watch created (returns Location and strong ETag) */
       201: {
         headers: {
           [name: string]: unknown;
@@ -3701,6 +4270,24 @@ export interface operations {
       };
       /** @description Editor role required */
       403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description Idempotency key conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -3771,6 +4358,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_watches_get: {
@@ -3785,7 +4381,7 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Watch */
+      /** @description Watch (includes strong ETag header) */
       200: {
         headers: {
           [name: string]: unknown;
@@ -3796,6 +4392,15 @@ export interface operations {
       };
       /** @description Watch not found */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -3833,12 +4438,24 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_watches_update: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional strong ETag for optimistic concurrency control */
+        "If-Match"?: string | null;
+      };
       path: {
         /** @description Watch ID */
         id: string;
@@ -3851,7 +4468,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Updated watch */
+      /** @description Updated watch (returns new ETag) */
       200: {
         headers: {
           [name: string]: unknown;
@@ -3871,6 +4488,24 @@ export interface operations {
       };
       /** @description Watch not found */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description Precondition failed (If-Match ETag mismatch) */
+      412: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -3923,6 +4558,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_watches_baseline_clear: {
@@ -3948,6 +4592,15 @@ export interface operations {
       };
       /** @description Watch not found */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -4013,6 +4666,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_watches_channels_get: {
@@ -4038,6 +4700,15 @@ export interface operations {
       };
       /** @description Watch not found */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -4090,6 +4761,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_watches_check: {
@@ -4113,6 +4793,15 @@ export interface operations {
       };
       /** @description Watch not found */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -4145,6 +4834,15 @@ export interface operations {
       };
       /** @description Watch not found */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -4233,6 +4931,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_watches_snapshots: {
@@ -4281,6 +4988,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_watches_storage: {
@@ -4306,6 +5022,15 @@ export interface operations {
       };
       /** @description Watch not found */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
@@ -4358,12 +5083,24 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_workspaces_create: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional idempotency key (1-255 printable ASCII chars) for 24-hour create replay */
+        "Idempotency-Key"?: string | null;
+      };
       path?: never;
       cookie?: never;
     };
@@ -4393,6 +5130,24 @@ export interface operations {
       };
       /** @description Owner session required */
       403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description Idempotency key conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };

@@ -32,6 +32,8 @@ Read by `lookout serve` (api), `lookout worker` and `lookout migrate`. In compos
 | `LOOKOUT_CORS_ORIGIN` | unset | api | Comma-separated origins (for example `https://lookout.example.com`) allowed to call the API from a browser. Only needed when the UI is served from another origin. |
 | `LOOKOUT_API_MAX_PAGE_SIZE` | `200` | api | Largest `limit` a list endpoint accepts (1 to 1000). |
 | `LOOKOUT_API_DOCS_ENABLED` | `true` | api | Serve interactive API docs at `/api/docs` and the OpenAPI 3.1 spec at `/api/v1/openapi.json`. Set `false` to return 404 on both. |
+| `LOOKOUT_SSE_MAX_CONNECTIONS_PER_TOKEN` | `5` | api | Maximum concurrent `/api/v1/events` SSE streams per API token or session (1 to 100). |
+| `LOOKOUT_SSE_HEARTBEAT_SECS` | `15` | api | Seconds between SSE heartbeat comments on `/api/v1/events` (1 to 300). |
 | `LOOKOUT_LOG_FORMAT` | `json` | api, worker | `json` (one object per line) or `text`. |
 | `RUST_LOG` | `info,sqlx=warn,hyper=warn,reqwest=warn` | api, worker | Log filter in `tracing` `EnvFilter` syntax. |
 | `LOOKOUT_SECRET_KEY` | unset | api, worker | 32 bytes, base64 (`openssl rand -base64 32`). Encrypts alert channel secrets at rest. Required in production; back it up. **Secret:** also `LOOKOUT_SECRET_KEY_FILE`. |

@@ -7,7 +7,10 @@ pub mod changes;
 pub mod channels;
 pub mod docs;
 pub mod error;
+pub mod etag;
+pub mod events;
 pub mod extract;
+pub mod idempotency;
 pub mod limit;
 pub mod openapi;
 pub mod preview;
@@ -133,17 +136,29 @@ pub fn router_with_limits(
         )
         .route("/import/jobs", get(transfer::jobs))
         .route("/import/jobs/{id}", get(transfer::job))
+        .route("/events", get(events::stream))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed);
     // Every route above and in `auth::protected` needs a session or token
     // and an entry in `access::POLICY`; only `auth::public` (and, when
     // enabled, `/openapi.json`) is open. The rate limit covers all of `/api/v1`.
+    let event_hub = events::EventHub::new(
+        state.pool.clone(),
+        limits.sse_max_connections_per_token,
+        limits.sse_heartbeat,
+        limits.sse_poll_interval,
+    );
     let mut v1 = v1
         .merge(auth::protected())
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
+            idempotency::middleware,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
             access::require,
         ))
+        .layer(axum::Extension(event_hub))
         .merge(auth::public());
     if limits.docs_enabled {
         v1 = v1.route("/openapi.json", get(openapi::spec_json));
@@ -217,12 +232,17 @@ fn cors(origins: Vec<axum::http::HeaderValue>) -> CorsLayer {
         .allow_headers([
             header::CONTENT_TYPE,
             header::AUTHORIZATION,
+            header::IF_MATCH,
+            idempotency::IDEMPOTENCY_KEY.clone(),
+            events::LAST_EVENT_ID.clone(),
             request_id::X_REQUEST_ID.clone(),
             access::X_CSRF_TOKEN.clone(),
         ])
         .expose_headers([
             request_id::X_REQUEST_ID.clone(),
             header::LOCATION,
+            header::ETAG,
+            idempotency::IDEMPOTENCY_REPLAYED.clone(),
             header::RETRY_AFTER,
         ])
         .max_age(std::time::Duration::from_secs(600))

@@ -2,14 +2,15 @@
 //! `PUT /api/v1/watches/{id}/tags`; filter with `GET /api/v1/watches?tag=`.
 
 use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
 use super::AppState;
 use super::error::{ApiError, FieldErrors};
+use super::etag;
 use super::extract::{CursorParams, Json, Path, Query, page_size, parse_text_cursor};
 use crate::db::WorkspaceId;
 use crate::db::tags::{self, PALETTE, Tag};
@@ -77,12 +78,13 @@ pub async fn create(
     let tag = tags::create(&state.pool, ws, &name, &colour)
         .await?
         .ok_or_else(|| duplicate(&name))?;
+    let tag_etag = etag::tag(tag.id, &tag.name, &tag.colour);
     Ok((
         StatusCode::CREATED,
-        [(
-            axum::http::header::LOCATION,
-            format!("/api/v1/tags/{}", tag.id),
-        )],
+        [
+            (header::LOCATION, format!("/api/v1/tags/{}", tag.id)),
+            (header::ETAG, tag_etag),
+        ],
         Json(tag),
     ))
 }
@@ -91,8 +93,16 @@ pub async fn update(
     State(state): State<AppState>,
     ws: WorkspaceId,
     Path(id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<TagBody>,
-) -> Result<Json<Tag>, ApiError> {
+) -> Result<Response, ApiError> {
+    if headers.contains_key(header::IF_MATCH) {
+        let current = tags::get(&state.pool, ws, id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("tag"))?;
+        let current_etag = etag::tag(current.id, &current.name, &current.colour);
+        etag::check_if_match(&headers, &current_etag)?;
+    }
     let mut errors = FieldErrors::default();
     let name = body
         .name
@@ -104,7 +114,10 @@ pub async fn update(
         .and_then(|v| errors.check("colour", validate_colour(v)));
     errors.into_result()?;
     match tags::update(&state.pool, ws, id, name.as_deref(), colour.as_deref()).await? {
-        Ok(Some(tag)) => Ok(Json(tag)),
+        Ok(Some(tag)) => {
+            let new_etag = etag::tag(tag.id, &tag.name, &tag.colour);
+            Ok(([(header::ETAG, new_etag)], Json(tag)).into_response())
+        }
         Ok(None) => Err(ApiError::not_found("tag")),
         Err(()) => Err(duplicate(name.as_deref().unwrap_or_default())),
     }

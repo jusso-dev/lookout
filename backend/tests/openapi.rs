@@ -154,6 +154,10 @@ fn openapi_spec_is_valid_3_1_and_covers_all_public_routes() {
     let schemas = doc["components"]["schemas"].as_object().expect("schemas");
     assert!(schemas.contains_key("ProblemDetails"));
     let description = doc["info"]["description"].as_str().expect("description");
+    assert!(
+        description.contains("api-stability.md"),
+        "OpenAPI description must link to docs/api-stability.md (#128)"
+    );
     for problem in PROBLEM_TYPES {
         let uri = format!("{PROBLEM_BASE_URL}{}", problem.code);
         assert!(

@@ -9,6 +9,7 @@ pub mod channels;
 pub mod cursor;
 pub mod deliveries;
 pub mod hosts;
+pub mod idempotency;
 pub mod settings;
 pub mod snapshots;
 pub mod storage;

@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::types::Json;
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use super::WorkspaceId;
@@ -69,13 +69,32 @@ pub async fn create(pool: &PgPool, ws: WorkspaceId, new: &NewChannel) -> sqlx::R
     get(pool, ws, new.id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
-pub async fn get(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result<Option<Channel>> {
+pub async fn get(
+    db: impl PgExecutor<'_>,
+    ws: WorkspaceId,
+    id: Uuid,
+) -> sqlx::Result<Option<Channel>> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM alert_channels WHERE id = $1 AND workspace_id = $2"
     )))
     .bind(id)
     .bind(ws)
-    .fetch_optional(pool)
+    .fetch_optional(db)
+    .await
+}
+
+/// Lock an alert channel row for an atomic ETag-checked update.
+pub async fn lock(
+    conn: &mut PgConnection,
+    ws: WorkspaceId,
+    id: Uuid,
+) -> sqlx::Result<Option<Channel>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM alert_channels WHERE id = $1 AND workspace_id = $2 FOR UPDATE"
+    )))
+    .bind(id)
+    .bind(ws)
+    .fetch_optional(conn)
     .await
 }
 
@@ -135,6 +154,16 @@ pub async fn update(
     id: Uuid,
     patch: &ChannelPatch,
 ) -> sqlx::Result<Option<Channel>> {
+    let mut conn = pool.acquire().await?;
+    update_on(&mut conn, ws, id, patch).await
+}
+
+pub async fn update_on(
+    conn: &mut PgConnection,
+    ws: WorkspaceId,
+    id: Uuid,
+    patch: &ChannelPatch,
+) -> sqlx::Result<Option<Channel>> {
     let updated = sqlx::query(
         "UPDATE alert_channels SET \
              name = COALESCE($2, name), \
@@ -142,7 +171,7 @@ pub async fn update(
              secret_ciphertext = COALESCE($4, secret_ciphertext), \
              min_severity = COALESCE($5, min_severity), \
              enabled = COALESCE($6, enabled), \
-             updated_at = now() \
+             updated_at = GREATEST(now(), updated_at + interval '1 microsecond') \
          WHERE id = $1 AND workspace_id = $7",
     )
     .bind(id)
@@ -152,12 +181,12 @@ pub async fn update(
     .bind(&patch.min_severity)
     .bind(patch.enabled)
     .bind(ws)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     if updated.rows_affected() == 0 {
         return Ok(None);
     }
-    get(pool, ws, id).await
+    get(&mut *conn, ws, id).await
 }
 
 /// Delete a channel. Its mappings and any unsent deliveries go with it.

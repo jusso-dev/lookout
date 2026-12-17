@@ -18,6 +18,8 @@
 - [AI change analysis and data handling](ai.md)
 - [Accounts, API tokens and workspaces](auth.md)
 - [Import and export](export-format.md)
+- [CLI (`lookoutctl`)](cli.md)
+- [API stability and deprecation policy](api-stability.md)
 - [API additions in v0.2](api-v0.2.md)
 
 # Security & Compliance

@@ -4,14 +4,15 @@
 //! database and responses only say whether one is set (`secret_set`).
 
 use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::AppState;
 use super::error::{ApiError, FieldErrors};
+use super::etag;
 use super::extract::{
     CursorParams, Json, Path, Query, page_size, parse_cursor, parse_timestamp_text_cursor,
 };
@@ -150,9 +151,10 @@ pub async fn create(
     };
     let channel = channels::create(&state.pool, ws, &new).await?;
     let location = format!("/api/v1/channels/{}", channel.id);
+    let tag = etag::channel(channel.id, channel.updated_at);
     Ok((
         StatusCode::CREATED,
-        [(axum::http::header::LOCATION, location)],
+        [(header::LOCATION, location), (header::ETAG, tag)],
         Json(channel),
     ))
 }
@@ -245,22 +247,27 @@ pub async fn get(
     State(state): State<AppState>,
     ws: WorkspaceId,
     Path(id): Path<Uuid>,
-) -> Result<Json<Channel>, ApiError> {
-    channels::get(&state.pool, ws, id)
+) -> Result<Response, ApiError> {
+    let channel = channels::get(&state.pool, ws, id)
         .await?
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found("channel"))
+        .ok_or_else(|| ApiError::not_found("channel"))?;
+    let tag = etag::channel(channel.id, channel.updated_at);
+    Ok(([(header::ETAG, tag)], Json(channel)).into_response())
 }
 
 pub async fn update(
     State(state): State<AppState>,
     ws: WorkspaceId,
     Path(id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<ChannelBody>,
-) -> Result<Json<Channel>, ApiError> {
-    let current = channels::get(&state.pool, ws, id)
+) -> Result<Response, ApiError> {
+    let mut tx = state.pool.begin().await?;
+    let current = channels::lock(&mut tx, ws, id)
         .await?
         .ok_or_else(|| ApiError::not_found("channel"))?;
+    let current_etag = etag::channel(current.id, current.updated_at);
+    etag::check_if_match(&headers, &current_etag)?;
     let mut errors = FieldErrors::default();
     if body.kind.is_some() {
         errors.add("kind", "cannot be changed; create a new channel instead");
@@ -286,10 +293,12 @@ pub async fn update(
         min_severity,
         enabled,
     };
-    channels::update(&state.pool, ws, id, &patch)
+    let updated = channels::update_on(&mut tx, ws, id, &patch)
         .await?
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found("channel"))
+        .ok_or_else(|| ApiError::not_found("channel"))?;
+    tx.commit().await?;
+    let new_etag = etag::channel(updated.id, updated.updated_at);
+    Ok(([(header::ETAG, new_etag)], Json(updated)).into_response())
 }
 
 pub async fn delete(

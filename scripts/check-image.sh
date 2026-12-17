@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Check a locally built Lookout image against the image contract (#92, #197, #199).
 #
-#   scripts/check-image.sh <backend|web> <image-ref> <amd64|arm64> <budget-mb>
+#   scripts/check-image.sh <backend|web|cli> <image-ref> <amd64|arm64> <budget-mb>
 #
 # - architecture matches
 # - runs as uid 10001, never root
@@ -13,7 +13,7 @@
 # seconds) adds the build time to the report.
 set -euo pipefail
 
-kind=${1:?kind (backend|web)}
+kind=${1:?kind (backend|web|cli)}
 ref=${2:?image ref}
 arch=${3:?arch}
 budget_mb=${4:?budget in MB}
@@ -54,6 +54,15 @@ case $kind in
             fail "runtime image has a shell (/bin/sh); it should be distroless"
         fi
         ok "no shell in runtime image"
+        ;;
+    cli)
+        version=$(docker run --rm "${hardening[@]}" "$ref" --version)
+        [[ $version == lookoutctl\ * ]] || fail "unexpected --version output: $version"
+        ok "starts: $version"
+        if docker run --rm --entrypoint /bin/sh "$ref" -c true > /dev/null 2>&1; then
+            fail "cli image has a shell (/bin/sh); it should be distroless"
+        fi
+        ok "no shell in cli image"
         ;;
     web)
         name="lookout-check-$$"
