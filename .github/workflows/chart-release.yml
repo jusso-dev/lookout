@@ -1,0 +1,179 @@
+name: chart-release
+
+# Publishes the Lookout Helm chart as a signed OCI artefact to GHCR (#188):
+#   oci://ghcr.io/jusso-dev/charts/lookout:<version>
+#
+# Called by release.yml on version tags (workflow_call). Can also be run
+# manually via workflow_dispatch with dry_run=true to validate packaging
+# without pushing.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: SemVer version without leading v (e.g. 0.2.0)
+        required: true
+        type: string
+    outputs:
+      chart-digest:
+        description: Digest of the published Helm chart OCI artefact
+        value: ${{ jobs.publish.outputs.chart-digest }}
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Chart version to package (e.g. 0.2.0)
+        required: true
+        type: string
+      dry_run:
+        description: Package and lint only; do not push or sign
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chart-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  HELM_VERSION: v4.3.3
+  HELM_SHA256: 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+
+jobs:
+  publish:
+    name: Package, push and sign Helm chart
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      chart-digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve publish mode
+        id: mode
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          version=${INPUT_VERSION#v}
+          if ! [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::invalid version '$version'"; exit 1
+          fi
+          if [ "$EVENT" = workflow_call ]; then
+            publish=true
+          elif [ "$INPUT_DRY_RUN" = true ]; then
+            publish=false
+          else
+            publish=true
+          fi
+          {
+            echo "version=$version"
+            echo "publish=$publish"
+            echo "chart_repo=${REGISTRY}/${OWNER,,}/charts"
+            echo "chart_ref=${REGISTRY}/${OWNER,,}/charts/lookout"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install Helm (checksum verified)
+        run: |
+          set -euo pipefail
+          tarball="helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" "https://get.helm.sh/${tarball}"
+          echo "${HELM_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" linux-amd64/helm
+          mv "$RUNNER_TEMP/linux-amd64/helm" "$RUNNER_TEMP/helm"
+          chmod +x "$RUNNER_TEMP/helm"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Lint and package chart
+        env:
+          VERSION: ${{ steps.mode.outputs.version }}
+        run: |
+          set -euo pipefail
+          helm lint --strict deploy/helm/lookout
+          mkdir -p dist/chart
+          helm package deploy/helm/lookout \
+            --version "$VERSION" \
+            --app-version "$VERSION" \
+            --destination dist/chart
+          ls -la dist/chart
+
+      - name: Push chart to GHCR OCI registry
+        id: push
+        if: steps.mode.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.mode.outputs.version }}
+          CHART_REPO: ${{ steps.mode.outputs.chart_repo }}
+          CHART_REF: ${{ steps.mode.outputs.chart_ref }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | helm registry login "$REGISTRY" --username "$GHCR_USER" --password-stdin
+          out=$(helm push "dist/chart/lookout-${VERSION}.tgz" "oci://${CHART_REPO}" 2>&1)
+          echo "$out"
+          digest=$(printf '%s\n' "$out" | sed -n 's/^Digest: \(sha256:[0-9a-f]\{64\}\)$/\1/p' | head -n1)
+          if [ -z "$digest" ]; then
+            echo "::error::could not extract OCI digest from helm push output"
+            exit 1
+          fi
+          {
+            echo "digest=$digest"
+            echo "ref=${CHART_REF}@${digest}"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Helm chart published"
+            echo
+            echo "- Reference: \`oci://${CHART_REF}:${VERSION}\`"
+            echo "- Digest: \`${digest}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest chart build provenance
+        if: steps.mode.outputs.publish == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.mode.outputs.chart_ref }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Install cosign
+        if: steps.mode.outputs.publish == 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign chart OCI digest (keyless, GitHub OIDC)
+        if: steps.mode.outputs.publish == 'true'
+        env:
+          REF: ${{ steps.push.outputs.ref }}
+        run: cosign sign --yes "$REF"
+
+      - name: Verify chart signature
+        if: steps.mode.outputs.publish == 'true'
+        env:
+          REF: ${{ steps.push.outputs.ref }}
+          REPO: ${{ github.repository }}
+        run: |
+          cosign verify "$REF" \
+            --certificate-identity-regexp "^https://github.com/${REPO}/\.github/workflows/(chart-release|release)\.yml@" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          echo "signature verified for $REF"
+
+      - name: Upload chart package (dry run)
+        if: steps.mode.outputs.publish != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: helm-chart-dry-run
+          path: dist/chart/*.tgz
+          retention-days: 7

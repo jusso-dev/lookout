@@ -1,0 +1,65 @@
+{{- if .Values.api.pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "lookout.fullname" . }}-api
+  labels:
+    {{- include "lookout.componentLabels" (dict "root" . "component" "api") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if ne (toString .Values.api.pdb.maxUnavailable) "" }}
+  maxUnavailable: {{ .Values.api.pdb.maxUnavailable }}
+  {{- else }}
+  minAvailable: {{ .Values.api.pdb.minAvailable }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+{{- end }}
+{{- if .Values.web.pdb.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "lookout.fullname" . }}-web
+  labels:
+    {{- include "lookout.componentLabels" (dict "root" . "component" "web") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if ne (toString .Values.web.pdb.maxUnavailable) "" }}
+  maxUnavailable: {{ .Values.web.pdb.maxUnavailable }}
+  {{- else }}
+  minAvailable: {{ .Values.web.pdb.minAvailable }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "web") | nindent 6 }}
+{{- end }}
+{{- if .Values.worker.pdb.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "lookout.fullname" . }}-worker
+  labels:
+    {{- include "lookout.componentLabels" (dict "root" . "component" "worker") | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if ne (toString .Values.worker.pdb.maxUnavailable) "" }}
+  maxUnavailable: {{ .Values.worker.pdb.maxUnavailable }}
+  {{- else }}
+  minAvailable: {{ .Values.worker.pdb.minAvailable }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "lookout.componentSelectorLabels" (dict "root" . "component" "worker") | nindent 6 }}
+{{- end }}

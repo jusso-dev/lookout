@@ -346,6 +346,10 @@ Running needs far less: the compose file caps `api` and `worker` at 512 MB each 
 | `web` exits with `lookout-render: error: ...` | An invalid `LOOKOUT_WEB_*` value. The message names it. |
 | Watches stay in error with a "blocked" message | The SSRF guard refuses private, loopback and metadata addresses by design. Allow specific ranges with `LOOKOUT_SSRF_ALLOW` only if you really mean to monitor internal sites. |
 
+## Kubernetes (optional Helm chart)
+
+Docker Compose is the primary supported path. If you run Kubernetes, an optional Helm chart is available in [`deploy/helm/lookout`](../deploy/helm/lookout/README.md) and published on releases as a signed OCI artefact at `oci://ghcr.io/jusso-dev/charts/lookout`. It supports external Postgres via existing Kubernetes Secrets, `restricted` Pod Security Standards, deny-by-default NetworkPolicies (including worker egress isolation), SSE-friendly Ingress/TLS, Prometheus `ServiceMonitor` and `PrometheusRule`, and worker HPA/PDBs.
+
 ## Uninstall
 
 ```bash

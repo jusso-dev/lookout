@@ -1,0 +1,79 @@
+# Production example values for Lookout on Kubernetes.
+#
+# Prerequisites (create these Secrets in the target namespace first):
+#   kubectl create secret generic lookout-postgres \
+#     --from-literal=database-url='postgres://lookout:<strong-password>@db.example.internal:5432/lookout?sslmode=require'
+#   kubectl create secret generic lookout-secrets \
+#     --from-literal=secret-key="$(openssl rand -base64 32)" \
+#     --from-literal=metrics-token="$(openssl rand -hex 24)"
+
+postgres:
+  existingSecret: lookout-postgres
+  existingSecretKey: database-url
+  port: 5432
+
+secrets:
+  secretKey:
+    existingSecret: lookout-secrets
+    key: secret-key
+  metrics:
+    existingSecret: lookout-secrets
+    key: metrics-token
+
+config:
+  env: production
+  publicUrl: https://lookout.example.com
+  authMode: password
+  allowInsecure: false
+  # Trust the cluster pod CIDR so rate limiting and sign-in lockouts see real
+  # client IPs forwarded by web and the Ingress controller.
+  trustedProxies: "10.244.0.0/16"
+
+api:
+  replicas: 2
+  pdb:
+    enabled: true
+    minAvailable: 1
+
+web:
+  replicas: 2
+  pdb:
+    enabled: true
+    minAvailable: 1
+
+worker:
+  replicas: 2
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 8
+    queueLag:
+      enabled: true
+      metricType: Pods
+      metricName: lookout_queue_lag_seconds
+      targetAverageValue: "60"
+  pdb:
+    enabled: true
+    minAvailable: 1
+
+metrics:
+  enabled: true
+  serviceMonitor:
+    enabled: true
+  prometheusRule:
+    enabled: true
+
+networkPolicy:
+  enabled: true
+  postgres:
+    # Restrict Postgres egress to your external DB CIDR (or set namespaceSelector/podSelector).
+    cidrs:
+      - 10.0.10.0/24
+  ingressController:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: ingress-nginx
+  metrics:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: monitoring

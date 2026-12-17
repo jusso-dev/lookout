@@ -10,7 +10,7 @@ WEB_PORT ?= $(or $(LOOKOUT_WEB_PORT),8080)
 SMOKE_URL ?= http://localhost:$(WEB_PORT)
 
 .PHONY: help env up down logs ps build pull smoke clean dev \
-        test test-backend test-frontend test-env test-env-down e2e \
+        test test-backend test-frontend test-helm test-env test-env-down e2e \
         lint lint-backend lint-frontend lint-ci lint-shell lint-docker audit \
         config-reference openapi ts-client changelog check-hardening
 
@@ -71,6 +71,9 @@ test-backend: ## cargo test (integration tests need DATABASE_URL)
 
 test-frontend: ## Vitest suite
 	cd frontend && pnpm test
+
+test-helm: ## Lint and validate the Helm chart with helm and kubeconform
+	scripts/test-helm-chart.sh deploy/helm/lookout
 
 test-env: ## Start the stack plus the test services (webhook-echo, Mailpit, db on :55432)
 	$(TEST_COMPOSE) up -d --build --wait

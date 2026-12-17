@@ -1,0 +1,567 @@
+# Default values for Lookout.
+#
+# Security note: this chart intentionally contains NO default secret values.
+# Provide all credentials via pre-existing Kubernetes Secrets (see `postgres`
+# and `secrets` below). See README.md for full documentation and examples/.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Global image pull secrets (names of existing Secrets in the release namespace).
+imagePullSecrets: []
+
+# Container image configuration.
+# Tag defaults to `.Chart.AppVersion` when empty.
+image:
+  pullPolicy: IfNotPresent
+  tag: ""
+  backend:
+    repository: ghcr.io/jusso-dev/lookout-backend
+    tag: ""
+    digest: ""
+  web:
+    repository: ghcr.io/jusso-dev/lookout-web
+    tag: ""
+    digest: ""
+
+# Common labels and annotations applied across chart resources.
+commonLabels: {}
+commonAnnotations: {}
+
+# ServiceAccount configuration.
+# API token mounting is disabled by default for least privilege.
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  automountServiceAccountToken: false
+
+# Pod-level SecurityContext compliant with the `restricted` Pod Security Standard.
+# Matches the Lookout image contract (Epic 17: uid/gid 10001).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+# Container-level SecurityContext compliant with the `restricted` Pod Security Standard.
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+# External Postgres configuration (recommended for all real deployments).
+# Create a Kubernetes Secret containing your DATABASE_URL before installing:
+#   kubectl create secret generic lookout-postgres \
+#     --from-literal=database-url='postgres://lookout:<strong-password>@db.example.internal:5432/lookout?sslmode=require'
+postgres:
+  # Name of an existing Secret containing the Postgres connection URL.
+  # Defaults to `<fullname>-postgres` when empty and `postgresql.enabled` is false.
+  existingSecret: ""
+  # Key inside `existingSecret` holding the full `DATABASE_URL`.
+  existingSecretKey: database-url
+  # Postgres TCP port (used by NetworkPolicies).
+  port: 5432
+
+# Optional dev-only in-cluster Postgres (single-replica, non-HA).
+# Do NOT use this for production workloads; point `postgres.existingSecret` at
+# an external managed or operator-backed Postgres instead.
+postgresql:
+  enabled: false
+  image:
+    repository: docker.io/library/postgres
+    tag: "17.12-trixie"
+    digest: "sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"
+    pullPolicy: IfNotPresent
+  auth:
+    username: lookout
+    database: lookout
+    # Name of an existing Secret containing both `postgres-password` (for Postgres)
+    # and `database-url` (for Lookout api/worker/migration).
+    existingSecret: ""
+    passwordKey: postgres-password
+    databaseUrlKey: database-url
+  storage:
+    # When false, uses an emptyDir volume (ephemeral, dev/CI only).
+    persistence: false
+    size: 5Gi
+    storageClassName: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 512Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podAnnotations: {}
+
+# Existing Kubernetes Secret references for Lookout application secrets.
+# No secret values are ever stored in values.yaml.
+secrets:
+  # Optional single shared Secret name used as a fallback if individual
+  # `*.existingSecret` fields below are omitted and `useSharedSecret` is true.
+  existingSecret: ""
+  # LOOKOUT_SECRET_KEY (32-byte base64 key; REQUIRED when config.env=production).
+  secretKey:
+    existingSecret: ""
+    key: secret-key
+  # LOOKOUT_SECRET_KEY_PREVIOUS (only set while rotating LOOKOUT_SECRET_KEY).
+  secretKeyPrevious:
+    existingSecret: ""
+    key: secret-key-previous
+  # LOOKOUT_SMTP_URL (optional email alerts).
+  smtp:
+    existingSecret: ""
+    key: smtp-url
+  # LOOKOUT_AI_API_KEY (optional AI analysis provider key).
+  ai:
+    existingSecret: ""
+    key: ai-api-key
+  # LOOKOUT_METRICS_TOKEN (optional bearer token for /metrics scraping).
+  metrics:
+    existingSecret: ""
+    key: metrics-token
+
+# Application configuration mapped to Lookout environment variables (docs/configuration.md).
+config:
+  # `production` or `development`. In production, Lookout refuses to start with
+  # default DB passwords or without LOOKOUT_SECRET_KEY.
+  env: production
+  # External URL of the UI (used for links in alerts and Secure cookie default).
+  publicUrl: http://localhost:8080
+  # `password` (recommended) or `none` (requires allowInsecure: true in production / non-loopback).
+  authMode: password
+  allowInsecure: false
+  sessionTtlHours: 168
+  # Leave empty to derive automatically from `publicUrl` scheme (`https` -> true).
+  cookieSecure: ""
+  loginMaxAttempts: 10
+  loginLockoutMinutes: 15
+  corsOrigin: ""
+  apiMaxPageSize: 200
+  apiDocsEnabled: true
+  # `json` (recommended for log collectors) or `text`.
+  logFormat: json
+  rustLog: info,sqlx=warn,hyper=warn,reqwest=warn
+  shutdownGraceSecs: 25
+  rateLimitPerMin: 600
+  # Comma-separated CIDRs/IPs whose X-Forwarded-For is trusted by the API
+  # (e.g. your cluster pod CIDR for the web proxy and ingress controller).
+  trustedProxies: ""
+  maxRequestBytes: 65536
+  defaultTz: UTC
+  allowedMethods: GET,HEAD,POST
+  allowPostRequests: true
+  maxImportBytes: 52428800
+  exportIncludeHistoryDefault: false
+  worker:
+    tickSecs: 15
+    batch: 20
+    concurrency: 8
+    perHostConcurrency: 2
+    leaseSecs: 300
+    hostMinGapMs: 1000
+    respectRobots: true
+  fetch:
+    timeoutSecs: 20
+    maxBodyBytes: 5242880
+    maxRedirects: 5
+    retries: 3
+    userAgent: ""
+  ssrf:
+    allow: ""
+    allowPrivate: false
+  alerts:
+    tickSecs: 5
+    maxAttempts: 6
+    timeoutSecs: 10
+    throttleSecs: 900
+    smtpFrom: ""
+  ai:
+    provider: none
+    baseUrl: ""
+    model: ""
+    timeoutSecs: 30
+    maxInputChars: 12000
+    dailyCallBudget: 200
+    allowPrivateBaseUrl: false
+  retention:
+    days: 90
+    snapshots: 200
+    errorsDays: 30
+    deliveriesDays: 90
+    auditDays: 365
+    pruneIntervalSecs: 3600
+    pruneBatch: 500
+  # Extra non-secret environment variables rendered into the backend ConfigMap.
+  extraEnv: {}
+
+# API Deployment and Service (`lookout serve`).
+api:
+  replicas: 1
+  port: 8080
+  terminationGracePeriodSeconds: 30
+  service:
+    type: ClusterIP
+    port: 8080
+    annotations: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 1000m
+      memory: 512Mi
+  startupProbe:
+    enabled: true
+    initialDelaySeconds: 2
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 30
+  livenessProbe:
+    enabled: true
+    initialDelaySeconds: 0
+    periodSeconds: 15
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readinessProbe:
+    enabled: true
+    initialDelaySeconds: 0
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  pdb:
+    enabled: true
+    minAvailable: 1
+    maxUnavailable: ""
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  tmpSizeLimit: 16Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  extraEnv: []
+
+# Worker Deployment (`lookout worker`).
+worker:
+  replicas: 1
+  terminationGracePeriodSeconds: 30
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 1000m
+      memory: 512Mi
+  # Worker has no HTTP API listener; when `metrics.enabled` is true, TCP probes
+  # check the metrics listener port.
+  probes:
+    enabled: true
+    startupProbe:
+      initialDelaySeconds: 2
+      periodSeconds: 5
+      timeoutSeconds: 3
+      failureThreshold: 20
+    livenessProbe:
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 3
+    readinessProbe:
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 3
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 10
+    # Optional HPA metric based on Prometheus/custom metrics queue lag
+    # (requires prometheus-adapter or KEDA exposing `lookout_queue_lag_seconds`).
+    queueLag:
+      enabled: true
+      # `Pods` (per-pod custom metric) or `External` (cluster-level external metric).
+      metricType: Pods
+      metricName: lookout_queue_lag_seconds
+      targetAverageValue: "60"
+    targetCPUUtilizationPercentage: null
+    targetMemoryUtilizationPercentage: null
+    customMetrics: []
+    behavior:
+      scaleDown:
+        stabilizationWindowSeconds: 300
+        policies:
+          - type: Pods
+            value: 1
+            periodSeconds: 60
+      scaleUp:
+        stabilizationWindowSeconds: 30
+        policies:
+          - type: Pods
+            value: 2
+            periodSeconds: 60
+  pdb:
+    enabled: false
+    minAvailable: 1
+    maxUnavailable: ""
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 1
+  tmpSizeLimit: 16Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  extraEnv: []
+
+# Web UI Deployment and Service (unprivileged nginx serving the React SPA and
+# proxying /api/ and /healthz to the API service).
+web:
+  replicas: 1
+  port: 8080
+  terminationGracePeriodSeconds: 20
+  config:
+    # Override upstream URL; defaults to `http://<fullname>-api:<api.service.port>`.
+    apiUpstream: ""
+    apiBaseUrl: /api/v1
+    # Leave empty to derive automatically from `config.ai.provider != "none"`.
+    aiEnabled: ""
+    cspConnectSrc: ""
+    # Leave empty to auto-detect from /etc/resolv.conf (Kubernetes CoreDNS).
+    nginxResolver: ""
+  service:
+    type: ClusterIP
+    port: 8080
+    annotations: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+  startupProbe:
+    enabled: true
+    initialDelaySeconds: 1
+    periodSeconds: 3
+    timeoutSeconds: 3
+    failureThreshold: 20
+  livenessProbe:
+    enabled: true
+    initialDelaySeconds: 0
+    periodSeconds: 15
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readinessProbe:
+    enabled: true
+    initialDelaySeconds: 0
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  pdb:
+    enabled: true
+    minAvailable: 1
+    maxUnavailable: ""
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  tmpSizeLimit: 32Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  extraEnv: []
+
+# Database migration Job (`lookout migrate`).
+# Runs once per install/upgrade via Helm hooks. Sqlx acquires a Postgres
+# advisory lock so concurrent invocations cannot race.
+migration:
+  enabled: true
+  # Helm hook lifecycle. When `postgresql.enabled` is true, defaults to
+  # `post-install,pre-upgrade` so the in-chart Postgres exists first.
+  hook: pre-install,pre-upgrade
+  hookWeight: "-5"
+  hookDeletePolicy: before-hook-creation,hook-succeeded
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 600
+  tmpSizeLimit: 16Mi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Optional headless browser sidecar (Epic 8) with strict isolation.
+browser:
+  enabled: false
+  replicas: 1
+  image:
+    repository: ghcr.io/jusso-dev/lookout-browser
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  port: 3000
+  terminationGracePeriodSeconds: 30
+  service:
+    type: ClusterIP
+    port: 3000
+    annotations: {}
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  tmpSizeLimit: 128Mi
+  shmSizeLimit: 256Mi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  extraEnv: []
+
+# Optional Ingress routing traffic to `web` ONLY (never exposes /readyz or /metrics).
+ingress:
+  enabled: false
+  className: ""
+  # Adds NGINX SSE-friendly annotations (disables proxy buffering and extends
+  # proxy read/send timeouts for live SSE streams, plus 50m import body limit).
+  sseFriendlyAnnotations: true
+  annotations: {}
+  hosts:
+    - host: lookout.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  # Example TLS configuration (see examples/values-ingress-tls.yaml):
+  #   - secretName: lookout-tls
+  #     hosts:
+  #       - lookout.example.com
+
+# Prometheus metrics & monitoring.
+# Never expose the metrics port through Ingress.
+metrics:
+  enabled: false
+  port: 9090
+  service:
+    annotations: {}
+  serviceMonitor:
+    enabled: false
+    namespace: ""
+    interval: 30s
+    scrapeTimeout: 10s
+    additionalLabels: {}
+  prometheusRule:
+    enabled: false
+    namespace: ""
+    additionalLabels: {}
+
+# NetworkPolicies (deny-by-default with explicit allow rules).
+# Workers are prevented from reaching cluster-internal / RFC1918 / metadata
+# ranges (SSRF defence in depth).
+networkPolicy:
+  enabled: false
+  # Cluster DNS egress rule (needed for name resolution).
+  dns:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: kube-system
+    podSelector:
+      matchLabels:
+        k8s-app: kube-dns
+    port: 53
+  # Ingress controller allowed to reach `web` on port 8080.
+  # Leave both selectors empty to allow ingress to `web` from any source.
+  ingressController:
+    namespaceSelector: {}
+    podSelector: {}
+  # External Postgres target (used by api, worker, and migration job).
+  # Configure either `cidrs` (for external/managed DB) or `namespaceSelector`/`podSelector`
+  # (for an in-cluster Postgres in another namespace). When `postgresql.enabled` is true,
+  # egress to the in-chart Postgres pod is added automatically.
+  postgres:
+    cidrs: []
+    namespaceSelector: {}
+    podSelector: {}
+  # Prometheus scraper allowed to reach port `metrics.port` on api and worker.
+  metrics:
+    namespaceSelector: {}
+    podSelector: {}
+  # Worker egress rules (SSRF defence in depth).
+  worker:
+    allowedPorts:
+      - 80
+      - 443
+    # Private, loopback, link-local (cloud metadata) and CGNAT CIDRs blocked from worker egress.
+    blockedCidrs:
+      - 10.0.0.0/8
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+      - 169.254.0.0/16
+      - 100.64.0.0/10
+      - 127.0.0.0/8
+    # Additional egress rules (e.g. SMTP relay, private AI provider, or custom webhook ports).
+    extraEgress: []
+  # API egress rules (filter previews fetch public URLs with SSRF guard).
+  api:
+    allowInternetEgress: true
+    allowedPorts:
+      - 80
+      - 443
+    blockedCidrs:
+      - 10.0.0.0/8
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+      - 169.254.0.0/16
+      - 100.64.0.0/10
+      - 127.0.0.0/8
+    extraIngress: []
+    extraEgress: []
+  # Additional egress rules for the optional browser sidecar.
+  browser:
+    allowedPorts:
+      - 80
+      - 443
+    blockedCidrs:
+      - 10.0.0.0/8
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+      - 169.254.0.0/16
+      - 100.64.0.0/10
+      - 127.0.0.0/8
+    extraEgress: []

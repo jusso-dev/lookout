@@ -1,0 +1,51 @@
+Lookout {{ .Chart.AppVersion }} has been deployed to namespace "{{ .Release.Namespace }}".
+
+1. Access Lookout:
+{{- if .Values.ingress.enabled }}
+{{- range $host := .Values.ingress.hosts }}
+  {{- range .paths }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host.host }}{{ .path }}
+  {{- end }}
+{{- end }}
+{{- else }}
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "lookout.fullname" . }}-web 8080:{{ .Values.web.service.port }}
+  Then open http://127.0.0.1:8080
+{{- end }}
+
+2. First-run setup:
+{{- if eq .Values.config.authMode "password" }}
+  Open the Lookout UI and create the initial owner account before exposing the
+  instance publicly. Whoever completes first-run setup becomes the workspace owner.
+{{- else }}
+  WARNING: Authentication is DISABLED (config.authMode=none)!
+  Anyone who can reach Lookout can read, create and modify watches and alerts.
+  Only use `none` on an isolated, trusted network. For any shared or internet-facing
+  deployment, set `config.authMode=password` and `config.allowInsecure=false`.
+{{- end }}
+
+{{- if and (not .Values.postgres.existingSecret) (not .Values.secrets.existingSecret) (not .Values.postgresql.enabled) }}
+
+3. Required Secrets reminder:
+  Ensure the external Postgres Secret "{{ include "lookout.postgresSecretName" . }}"
+  exists with key "{{ include "lookout.postgresSecretKey" . }}" before pods start:
+
+    kubectl --namespace {{ .Release.Namespace }} create secret generic {{ include "lookout.postgresSecretName" . }} \
+      --from-literal={{ include "lookout.postgresSecretKey" . }}='postgres://lookout:<strong-password>@<pg-host>:5432/lookout?sslmode=require'
+{{- end }}
+{{- if and (eq .Values.config.env "production") (not .Values.secrets.secretKey.existingSecret) (not .Values.secrets.existingSecret) }}
+
+  Production mode (config.env=production) requires LOOKOUT_SECRET_KEY.
+  Create a Secret and set `secrets.secretKey.existingSecret`:
+
+    kubectl --namespace {{ .Release.Namespace }} create secret generic {{ include "lookout.fullname" . }}-secrets \
+      --from-literal=secret-key="$(openssl rand -base64 32)"
+{{- end }}
+{{- if .Values.postgresql.enabled }}
+
+  NOTE: Dev-only in-cluster Postgres (`postgresql.enabled=true`) is enabled.
+  Do not use this for production workloads; configure an external Postgres
+  with `postgres.existingSecret` instead.
+{{- end }}
+
+Security reminder:
+  Never expose `/readyz` or the Prometheus `/metrics` port publicly through Ingress.
