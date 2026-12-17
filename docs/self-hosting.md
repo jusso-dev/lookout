@@ -343,7 +343,7 @@ Common install-time issues are below; for day-2 errors (lockouts, migrations, re
 
 ## Kubernetes (optional Helm chart)
 
-Docker Compose is the primary supported path. If you run Kubernetes, an optional Helm chart is available in [`deploy/helm/lookout`](../deploy/helm/lookout/README.md) and published on releases as a signed OCI artefact at `oci://ghcr.io/jusso-dev/charts/lookout`. It supports external Postgres via existing Kubernetes Secrets, `restricted` Pod Security Standards, deny-by-default `NetworkPolicy` rules (including worker egress isolation), SSE-friendly Ingress and TLS, Prometheus `ServiceMonitor` and `PrometheusRule` resources, and worker `HPA` and `PodDisruptionBudget` manifests.
+Docker Compose is the primary supported path. If you run Kubernetes, an optional Helm chart is available in [`deploy/helm/lookout`](https://github.com/jusso-dev/lookout/blob/main/deploy/helm/lookout/README.md) and published on releases as a signed OCI artefact at `oci://ghcr.io/jusso-dev/charts/lookout`. It supports external Postgres via existing Kubernetes Secrets, `restricted` Pod Security Standards, deny-by-default `NetworkPolicy` rules (including worker egress isolation), SSE-friendly Ingress and TLS, Prometheus `ServiceMonitor` and `PrometheusRule` resources, and worker `HPA` and `PodDisruptionBudget` manifests.
 
 ## Uninstall
 
