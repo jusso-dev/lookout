@@ -17,7 +17,7 @@ import { useToast } from "../../components/toast-context";
 import { useCreateToken, useRevokeToken, useTokens } from "../../features/auth/hooks";
 import { useFormErrors } from "../../features/auth/form";
 import { useCurrentSession } from "../../features/auth/session-context";
-import { t, type MessageKey } from "../../i18n";
+import { roleLabel, t, type MessageKey } from "../../i18n";
 import { describeError } from "../../lib/errors";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
 
@@ -240,7 +240,7 @@ function TokenTable({ tokens }: { tokens: ApiToken[] }) {
             key: "role",
             header: t("tokens.accessLabel"),
             label: t("tokens.accessLabel"),
-            cell: (tok) => tok.role,
+            cell: (tok) => roleLabel(tok.role),
           },
           {
             key: "used",

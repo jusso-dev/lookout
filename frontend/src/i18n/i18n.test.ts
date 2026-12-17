@@ -13,12 +13,16 @@ import {
 import {
   browserLocale,
   CATALOGUES,
+  channelKindLabel,
   DEFAULT_LOCALE,
   enAU,
   formatNumber,
   formatPercent,
   plural,
   resolveCatalogue,
+  resolveLocale,
+  roleLabel,
+  severityLabel,
   t,
   type MessageKey,
 } from "./index";
@@ -31,7 +35,7 @@ function collectSourceFiles(dir: string): string[] {
     const full = join(dir, entry);
     const stat = statSync(full);
     if (stat.isDirectory()) {
-      if (entry === "i18n" || entry === "test" || entry === "mocks" || entry === "__tests__") {
+      if (entry === "test" || entry === "mocks" || entry === "__tests__") {
         continue;
       }
       out.push(...collectSourceFiles(full));
@@ -39,6 +43,7 @@ function collectSourceFiles(dir: string): string[] {
       (entry.endsWith(".ts") || entry.endsWith(".tsx")) &&
       !entry.endsWith(".test.ts") &&
       !entry.endsWith(".test.tsx") &&
+      entry !== "en-AU.ts" &&
       entry !== "generated.ts" &&
       entry !== "vite-env.d.ts"
     ) {
@@ -52,6 +57,10 @@ describe("i18n catalogue and helpers", () => {
   it("resolves exact, case-insensitive, language-prefix and fallback locales", () => {
     expect(DEFAULT_LOCALE).toBe("en-AU");
     expect(CATALOGUES["en-AU"]).toBe(enAU);
+    expect(resolveLocale("en-AU")).toBe("en-AU");
+    expect(resolveLocale("en-au")).toBe("en-AU");
+    expect(resolveLocale("en-GB")).toBe("en-AU");
+    expect(resolveLocale("fr-FR")).toBe("en-AU");
     expect(resolveCatalogue("en-AU")).toBe(enAU);
     expect(resolveCatalogue("en-au")).toBe(enAU);
     expect(resolveCatalogue("en-GB")).toBe(enAU);
@@ -67,7 +76,7 @@ describe("i18n catalogue and helpers", () => {
     expect(t("app.footerVersion", {})).toBe("Lookout UI {version}");
   });
 
-  it("selects singular and plural forms with Intl.PluralRules", () => {
+  it("selects singular and plural forms using the matched catalogue locale", () => {
     expect(plural(1, "watches.countSingular", "watches.countPlural", undefined, "en-AU")).toBe(
       "1 watch",
     );
@@ -80,6 +89,26 @@ describe("i18n catalogue and helpers", () => {
     expect(plural(1234, "watches.countSingular", "watches.countPlural", undefined, "de-DE")).toBe(
       "1.234 watches",
     );
+    // Non-English browser locales falling back to en-AU keep English singular/plural grammar.
+    expect(plural(1, "watches.countSingular", "watches.countPlural", undefined, "ja-JP")).toBe(
+      "1 watch",
+    );
+    expect(plural(0, "watches.countSingular", "watches.countPlural", undefined, "fr-FR")).toBe(
+      "0 watches",
+    );
+  });
+
+  it("translates known role, severity, and channel kind labels with raw fallback", () => {
+    expect(roleLabel("owner")).toBe("Owner");
+    expect(roleLabel("editor")).toBe("Editor");
+    expect(roleLabel("viewer")).toBe("Viewer");
+    expect(roleLabel("custom")).toBe("custom");
+    expect(severityLabel("high")).toBe("high");
+    expect(severityLabel("unknown")).toBe("unknown");
+    expect(channelKindLabel("webhook")).toBe("Webhook");
+    expect(channelKindLabel("email")).toBe("Email");
+    expect(channelKindLabel("slack")).toBe("Slack");
+    expect(channelKindLabel("pagerduty")).toBe("pagerduty");
   });
 
   it("formats numbers, percentages, bytes, intervals and dates using Intl with locale", () => {

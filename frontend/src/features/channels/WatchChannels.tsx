@@ -5,7 +5,7 @@ import { ErrorState } from "../../components/ErrorState";
 import { Link } from "../../components/Link";
 import { Skeleton } from "../../components/Skeleton";
 import { useToast } from "../../components/toast-context";
-import { t } from "../../i18n";
+import { severityLabel, t } from "../../i18n";
 import { useChannels, useSetWatchChannels, useWatchChannels } from "./hooks";
 
 /** Per-watch channel picker: which channels alert for this watch. */
@@ -75,7 +75,7 @@ export function WatchChannels({ watchId }: { watchId: string }) {
                   c.enabled ? null : t("common.disabledLower"),
                   c.min_severity === "none"
                     ? t("severity.everyChangeLower")
-                    : t("severity.andAboveLower", { severity: c.min_severity }),
+                    : t("severity.andAboveLower", { severity: severityLabel(c.min_severity) }),
                 ]
                   .filter(Boolean)
                   .join(", ")}

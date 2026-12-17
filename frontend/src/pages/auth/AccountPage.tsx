@@ -20,7 +20,7 @@ import {
 } from "../../features/auth/hooks";
 import { MIN_PASSWORD, useFormErrors, validateNewPassword } from "../../features/auth/form";
 import { useCurrentSession } from "../../features/auth/session-context";
-import { t } from "../../i18n";
+import { formatNumber, roleLabel, t } from "../../i18n";
 import { describeError } from "../../lib/errors";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
 
@@ -86,7 +86,7 @@ function Profile() {
           <dd>{me.data.workspace.name}</dd>
           <dt>{t("account.roleLabel")}</dt>
           <dd>
-            <Badge>{me.data.role}</Badge>
+            <Badge>{roleLabel(me.data.role)}</Badge>
           </dd>
         </dl>
       )}
@@ -148,7 +148,7 @@ function PasswordForm() {
           label={t("account.newPasswordLabel")}
           type="password"
           autoComplete="new-password"
-          hint={t("account.passwordMinHint", { min: MIN_PASSWORD })}
+          hint={t("account.passwordMinHint", { min: formatNumber(MIN_PASSWORD) })}
           value={next}
           error={form.errors.new_password}
           onChange={(e) => {

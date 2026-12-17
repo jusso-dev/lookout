@@ -15,24 +15,31 @@ export function browserLocale(): string {
 }
 
 /**
+ * Resolve the catalogue locale tag for `locale`: exact match, then matching
+ * language subtag (for example `en-GB` -> `en-AU`), then `DEFAULT_LOCALE`.
+ */
+export function resolveLocale(locale?: string): string {
+  const tag = (locale ?? browserLocale()).trim();
+  if (tag && Object.prototype.hasOwnProperty.call(CATALOGUES, tag)) return tag;
+  const lower = tag.toLowerCase();
+  for (const key of Object.keys(CATALOGUES)) {
+    if (key.toLowerCase() === lower) return key;
+  }
+  const lang = lower.split("-")[0];
+  if (lang) {
+    for (const key of Object.keys(CATALOGUES)) {
+      if (key.toLowerCase().split("-")[0] === lang) return key;
+    }
+  }
+  return DEFAULT_LOCALE;
+}
+
+/**
  * Pick the best message catalogue for `locale`: exact match, then matching
  * language subtag (for example `en-GB` -> `en-AU`), then `en-AU`.
  */
 export function resolveCatalogue(locale?: string): MessageCatalogue {
-  const tag = (locale ?? browserLocale()).trim();
-  const exact = CATALOGUES[tag];
-  if (exact) return exact;
-  const lower = tag.toLowerCase();
-  for (const [key, cat] of Object.entries(CATALOGUES)) {
-    if (key.toLowerCase() === lower) return cat;
-  }
-  const lang = lower.split("-")[0];
-  if (lang) {
-    for (const [key, cat] of Object.entries(CATALOGUES)) {
-      if (key.toLowerCase().split("-")[0] === lang) return cat;
-    }
-  }
-  return enAU;
+  return CATALOGUES[resolveLocale(locale)] ?? enAU;
 }
 
 /**
@@ -49,7 +56,8 @@ export function t(key: MessageKey, params?: MessageParams, locale?: string): str
 
 /**
  * Pick singular or plural catalogue key using `Intl.PluralRules` for the
- * browser locale and interpolate `{count}` via `Intl.NumberFormat`.
+ * matched catalogue's locale (so grammar always matches the rendered copy)
+ * and interpolate `{count}` via `Intl.NumberFormat` in the browser locale.
  */
 export function plural(
   count: number,
@@ -58,7 +66,7 @@ export function plural(
   params?: MessageParams,
   locale?: string,
 ): string {
-  const category = new Intl.PluralRules(locale).select(count);
+  const category = new Intl.PluralRules(resolveLocale(locale)).select(count);
   const key = category === "one" ? singularKey : pluralKey;
   return t(key, { count: formatNumber(count, undefined, locale), ...params }, locale);
 }
@@ -78,4 +86,42 @@ export function formatPercent(fraction: number, locale?: string): string {
     style: "percent",
     maximumFractionDigits: 0,
   }).format(fraction);
+}
+
+const ROLE_KEYS: Record<string, MessageKey> = {
+  owner: "role.owner",
+  editor: "role.editor",
+  viewer: "role.viewer",
+};
+
+/** Translate a workspace role value using the active catalogue, falling back to the raw value. */
+export function roleLabel(role: string, locale?: string): string {
+  const key = ROLE_KEYS[role];
+  return key ? t(key, undefined, locale) : role;
+}
+
+const SEVERITY_KEYS: Record<string, MessageKey> = {
+  none: "severity.none",
+  low: "severity.low",
+  medium: "severity.medium",
+  high: "severity.high",
+  critical: "severity.critical",
+};
+
+/** Translate a severity value using the active catalogue, falling back to the raw value. */
+export function severityLabel(severity: string, locale?: string): string {
+  const key = SEVERITY_KEYS[severity];
+  return key ? t(key, undefined, locale) : severity;
+}
+
+const CHANNEL_KIND_KEYS: Record<string, MessageKey> = {
+  webhook: "channelForm.kindWebhook",
+  email: "channelForm.kindEmail",
+  slack: "channelForm.kindSlack",
+};
+
+/** Translate an alert channel kind using the active catalogue, falling back to the raw value. */
+export function channelKindLabel(kind: string, locale?: string): string {
+  const key = CHANNEL_KIND_KEYS[kind];
+  return key ? t(key, undefined, locale) : kind;
 }

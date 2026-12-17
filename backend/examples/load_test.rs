@@ -146,25 +146,48 @@ impl EphemeralDb {
             .await?;
         conn.close().await?;
 
-        let pool = PgPoolOptions::new()
+        let pool = match PgPoolOptions::new()
             .max_connections(max_connections)
             .connect_with(admin.clone().database(&name))
-            .await?;
-        lookout::db::migrate(&pool).await?;
+            .await
+        {
+            Ok(pool) => pool,
+            Err(err) => {
+                let _ = Self::drop_named(&admin, &name).await;
+                return Err(err.into());
+            }
+        };
+
+        if let Err(err) = lookout::db::migrate(&pool).await {
+            pool.close().await;
+            let _ = Self::drop_named(&admin, &name).await;
+            return Err(err.into());
+        }
+
         Ok(Self { pool, admin, name })
     }
 
-    async fn drop_db(self) {
+    async fn drop_named(
+        admin: &PgConnectOptions,
+        name: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut conn = admin.connect().await?;
+        let drop_res = conn
+            .execute(sqlx::AssertSqlSafe(format!(
+                "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
+            )))
+            .await;
+        let close_res = conn.close().await;
+        drop_res?;
+        close_res?;
+        Ok(())
+    }
+
+    async fn drop_db(self) -> Result<(), Box<dyn std::error::Error>> {
         self.pool.close().await;
-        if let Ok(mut conn) = self.admin.connect().await {
-            let _ = conn
-                .execute(sqlx::AssertSqlSafe(format!(
-                    "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-                    self.name
-                )))
-                .await;
-            let _ = conn.close().await;
-        }
+        Self::drop_named(&self.admin, &self.name)
+            .await
+            .map_err(|err| format!("failed to drop temporary database {}: {err}", self.name).into())
     }
 }
 
@@ -249,8 +272,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = EphemeralDb::create(&db_url, cfg.db_max_conns).await?;
 
     let run_result = run_load_test(&db.pool, &cfg, fixture_addr, fixture_requests).await;
-    db.drop_db().await;
-    run_result
+    let drop_result = db.drop_db().await;
+    match (run_result, drop_result) {
+        (Err(run_err), Err(drop_err)) => {
+            eprintln!("warning: {drop_err}");
+            Err(run_err)
+        }
+        (Err(run_err), Ok(())) => Err(run_err),
+        (Ok(()), Err(drop_err)) => Err(drop_err),
+        (Ok(()), Ok(())) => Ok(()),
+    }
 }
 
 async fn run_load_test(
@@ -361,6 +392,14 @@ async fn run_load_test(
     let _ = stop_tx.send(());
     worker_handle.await?;
     let steady_elapsed = run_start.elapsed().as_secs_f64();
+
+    // Verify no watches were left leased after the worker drained (which
+    // indicates a check failed to record in the database).
+    let leased_after_stop: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM watches WHERE lease_until IS NOT NULL")
+            .fetch_one(pool)
+            .await?;
+    let http_requests = fixture_requests.load(Ordering::Relaxed);
 
     sampled_overdue_secs.sort_by(f64::total_cmp);
     sampled_due_depth.sort_by(f64::total_cmp);
@@ -488,8 +527,21 @@ async fn run_load_test(
         )
         .into());
     }
+    let claimed_checks = lag_count.round() as u64;
     if error_checks > 0 {
         return Err(format!("expected 0 failed checks, got {error_checks}").into());
+    }
+    if leased_after_stop > 0 {
+        return Err(format!(
+            "expected 0 watches still leased after worker drain, got {leased_after_stop}"
+        )
+        .into());
+    }
+    if total_checks != claimed_checks {
+        return Err(format!(
+            "worker claimed {claimed_checks} checks but recorded {total_checks} (fixture HTTP requests: {http_requests})"
+        )
+        .into());
     }
     if total_checks == 0 {
         return Err("expected steady-state worker to complete checks, got 0".into());

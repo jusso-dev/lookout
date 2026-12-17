@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { isApiError } from "../../api/client";
 import type { ErrorSummaryItem } from "../../components/ErrorSummary";
-import { t } from "../../i18n";
+import { formatNumber, t } from "../../i18n";
 import { describeError } from "../../lib/errors";
 
 export const MIN_PASSWORD = 12;
@@ -60,7 +60,7 @@ export function validateEmail(value: string): string | undefined {
 export function validateNewPassword(value: string): string | undefined {
   return value.length >= MIN_PASSWORD
     ? undefined
-    : t("auth.passwordTooShort", { min: MIN_PASSWORD });
+    : t("auth.passwordTooShort", { min: formatNumber(MIN_PASSWORD) });
 }
 
 /** Only same-app paths, so `?next=` cannot send people to another site. */

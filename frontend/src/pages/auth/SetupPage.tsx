@@ -10,7 +10,7 @@ import {
   validateEmail,
   validateNewPassword,
 } from "../../features/auth/form";
-import { t } from "../../i18n";
+import { formatNumber, t } from "../../i18n";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
 import "../../features/auth/auth.css";
 
@@ -95,7 +95,7 @@ export function SetupPage() {
             type="password"
             autoComplete="new-password"
             required
-            hint={t("auth.passwordHintPassphrase", { min: MIN_PASSWORD })}
+            hint={t("auth.passwordHintPassphrase", { min: formatNumber(MIN_PASSWORD) })}
             value={values.password}
             error={form.errors.password}
             onChange={set("password")}

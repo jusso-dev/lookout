@@ -26,7 +26,7 @@ import {
   validateNewPassword,
 } from "../../features/auth/form";
 import { isOwner, useCurrentSession } from "../../features/auth/session-context";
-import { t, type MessageKey } from "../../i18n";
+import { formatNumber, roleLabel, t, type MessageKey } from "../../i18n";
 import { describeError } from "../../lib/errors";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
 
@@ -114,7 +114,7 @@ function AddMemberForm() {
           setValues({ email: "", display_name: "", role: "viewer", password: "" });
           toast.push({
             tone: "success",
-            message: t("members.addedToast", { email: m.email, role: m.role }),
+            message: t("members.addedToast", { email: m.email, role: roleLabel(m.role) }),
           });
         },
         onError: form.fail,
@@ -164,7 +164,7 @@ function AddMemberForm() {
           label={t("members.initialPasswordLabel")}
           type="password"
           autoComplete="new-password"
-          hint={t("members.initialPasswordHint", { min: MIN_PASSWORD })}
+          hint={t("members.initialPasswordHint", { min: formatNumber(MIN_PASSWORD) })}
           value={values.password}
           error={form.errors.password}
           onChange={(e) => {
@@ -244,7 +244,7 @@ function MemberTable({
                             tone: "success",
                             message: t("members.roleUpdatedToast", {
                               email: u.email,
-                              role: u.role,
+                              role: roleLabel(u.role),
                             }),
                           });
                         },
@@ -254,7 +254,7 @@ function MemberTable({
                   }}
                 />
               ) : (
-                m.role
+                roleLabel(m.role)
               ),
           },
           {

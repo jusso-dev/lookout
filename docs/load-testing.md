@@ -88,5 +88,5 @@ Command: `LOAD_INTERVAL_SECS=60 LOAD_DURATION_SECS=20` (all other settings defau
 ## Observations
 
 - At both 33.5 checks/s and 167.8 checks/s, queue lag is dominated solely by the worker's 250 ms polling tick (`mean ≈ 0.125 s`, `max live lag ≈ 0.25 s`, histogram p95 `0.475 s` because the smallest `lookout_queue_lag_seconds` histogram bucket upper bound is `0.5 s`).
-- `claim_due_for` sustains 40,000–53,000 watch claims/sec with sub-5 ms p99 batch latency even when all 10,000 rows are simultaneously due, confirming the partial index on due watches avoids table scans and lock contention.
+- Sequential `claim_due_for` batches sustain 40,000–53,000 watch claims/sec with sub-5 ms p99 batch latency across all 10,000 simultaneously due watches in this single-claimer pass.
 - In production with slower external origin responses (e.g. 200–500 ms per site), size `LOOKOUT_WORKER_CONCURRENCY` using Little's Law (`concurrency >= arrival_rate * avg_check_seconds`, e.g. `>= 17` for 10,000 watches at 5-minute intervals and 500 ms average latency, or `>= 85` at 1-minute intervals).

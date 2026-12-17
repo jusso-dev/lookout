@@ -272,7 +272,7 @@ function RetentionSection({ canEdit }: { canEdit: boolean }) {
       if (raw === "") {
         body[f.key] = null;
       } else if (!/^\d+$/.test(raw) || Number(raw) > f.max) {
-        errs[f.key] = t("settings.retention.fieldRangeError", { max: f.max });
+        errs[f.key] = t("settings.retention.fieldRangeError", { max: formatNumber(f.max) });
       } else {
         body[f.key] = Number(raw);
       }

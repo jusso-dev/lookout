@@ -14,7 +14,7 @@ import { Table, type Column } from "../components/Table";
 import { useToast } from "../components/toast-context";
 import { ChannelForm } from "../features/channels/ChannelForm";
 import { useChannels, useDeleteChannel, useTestChannel } from "../features/channels/hooks";
-import { t } from "../i18n";
+import { channelKindLabel, t } from "../i18n";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 
 type Editing = { mode: "new" } | { mode: "edit"; channel: Channel } | null;
@@ -107,7 +107,7 @@ export function ChannelsPage() {
       key: "kind",
       label: t("channels.colKind"),
       header: t("channels.colKind"),
-      cell: (c) => c.kind,
+      cell: (c) => channelKindLabel(c.kind),
     },
     {
       key: "severity",

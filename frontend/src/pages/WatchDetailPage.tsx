@@ -37,7 +37,7 @@ import {
   useWatchSnapshots,
   useWatchStorage,
 } from "../features/watches/hooks";
-import { formatNumber, plural, t } from "../i18n";
+import { formatNumber, plural, severityLabel, t } from "../i18n";
 import { unreviewedFirst } from "../lib/changes";
 import { formatBytes, formatInterval } from "../lib/format";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
@@ -241,7 +241,7 @@ function Settings({
             <ul className="selector-list">
               {overrides.map(([rule, sev]) => (
                 <li key={rule}>
-                  <code>{rule}</code>: {sev}
+                  <code>{rule}</code>: {severityLabel(sev)}
                 </li>
               ))}
             </ul>

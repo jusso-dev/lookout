@@ -8,7 +8,7 @@ import type {
   WatchInput,
   WatchRequestInput,
 } from "../../api/types";
-import { t } from "../../i18n";
+import { formatNumber, t } from "../../i18n";
 import {
   MIN_INTERVAL_SECS,
   partsToSecs,
@@ -113,7 +113,9 @@ export type WatchErrors = Partial<Record<WatchField, string>>;
 export function validateUrl(raw: string): string | undefined {
   const url = raw.trim();
   if (!url) return t("validation.urlRequired");
-  if (url.length > MAX_URL_LENGTH) return t("validation.urlTooLong", { max: MAX_URL_LENGTH });
+  if (url.length > MAX_URL_LENGTH) {
+    return t("validation.urlTooLong", { max: formatNumber(MAX_URL_LENGTH) });
+  }
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -138,9 +140,11 @@ function isXPath(selector: string): boolean {
 /** Client-side selector checks, shared with the filter preview. Supports CSS and XPath. */
 export function validateSelectorField(list: string[]): string | undefined {
   const cleaned = cleanList(list);
-  if (cleaned.length > MAX_SELECTORS) return t("validation.selectorsMax", { max: MAX_SELECTORS });
+  if (cleaned.length > MAX_SELECTORS) {
+    return t("validation.selectorsMax", { max: formatNumber(MAX_SELECTORS) });
+  }
   const long = cleaned.find((s) => s.length > MAX_SELECTOR_LENGTH);
-  if (long) return t("validation.selectorTooLong", { max: MAX_SELECTOR_LENGTH });
+  if (long) return t("validation.selectorTooLong", { max: formatNumber(MAX_SELECTOR_LENGTH) });
   if (typeof document !== "undefined") {
     for (const s of cleaned) {
       if (isXPath(s)) continue;
@@ -175,7 +179,9 @@ export function isValidAllowlistHost(raw: string): boolean {
 
 export function validateAllowlistField(list: string[]): string | undefined {
   const cleaned = cleanList(list);
-  if (cleaned.length > MAX_ALLOWLIST) return t("validation.allowlistMax", { max: MAX_ALLOWLIST });
+  if (cleaned.length > MAX_ALLOWLIST) {
+    return t("validation.allowlistMax", { max: formatNumber(MAX_ALLOWLIST) });
+  }
   for (const h of cleaned) {
     if (!isValidAllowlistHost(h)) {
       return t("validation.allowlistInvalid", { host: h });
@@ -187,10 +193,10 @@ export function validateAllowlistField(list: string[]): string | undefined {
 function validatePatternList(list: string[], label: string): string | undefined {
   const cleaned = cleanList(list);
   if (cleaned.length > MAX_PATTERNS) {
-    return t("validation.patternsMax", { label, max: MAX_PATTERNS });
+    return t("validation.patternsMax", { label, max: formatNumber(MAX_PATTERNS) });
   }
   const long = cleaned.find((s) => s.length > MAX_PATTERN_LENGTH);
-  if (long) return t("validation.patternTooLong", { max: MAX_PATTERN_LENGTH });
+  if (long) return t("validation.patternTooLong", { max: formatNumber(MAX_PATTERN_LENGTH) });
   return undefined;
 }
 
@@ -202,9 +208,21 @@ function validateWholeNumber(
 ): string | undefined {
   const tVal = raw.trim();
   if (!tVal) return undefined;
-  if (!/^\d+$/.test(tVal)) return t("validation.wholeNumberRange", { label, min, max });
+  if (!/^\d+$/.test(tVal)) {
+    return t("validation.wholeNumberRange", {
+      label,
+      min: formatNumber(min),
+      max: formatNumber(max),
+    });
+  }
   const n = Number(tVal);
-  if (n < min || n > max) return t("validation.wholeNumberRange", { label, min, max });
+  if (n < min || n > max) {
+    return t("validation.wholeNumberRange", {
+      label,
+      min: formatNumber(min),
+      max: formatNumber(max),
+    });
+  }
   return undefined;
 }
 
@@ -236,12 +254,12 @@ export function validateWatch(v: WatchFormValues): WatchErrors {
   const url = validateUrl(v.url);
   if (url) errors.url = url;
   if (v.name.trim().length > MAX_NAME_LENGTH) {
-    errors.name = t("validation.nameTooLong", { max: MAX_NAME_LENGTH });
+    errors.name = t("validation.nameTooLong", { max: formatNumber(MAX_NAME_LENGTH) });
   }
   const secs = partsToSecs(v.interval);
   if (secs === null) errors.interval = t("validation.intervalWholeNumber");
   else if (secs < MIN_INTERVAL_SECS) {
-    errors.interval = t("validation.intervalMin", { min: MIN_INTERVAL_SECS });
+    errors.interval = t("validation.intervalMin", { min: formatNumber(MIN_INTERVAL_SECS) });
   }
 
   for (const field of ["include_selectors", "exclude_selectors", "ignore_selectors"] as const) {
@@ -250,7 +268,7 @@ export function validateWatch(v: WatchFormValues): WatchErrors {
   }
 
   if (v.extract_mode === "json" && v.json_path.trim().length > 500) {
-    errors.json_path = t("validation.jsonPathTooLong", { max: 500 });
+    errors.json_path = t("validation.jsonPathTooLong", { max: formatNumber(500) });
   }
 
   const ignoreTextErr = validatePatternList(v.ignore_text, t("watchForm.ignoreTextLabel"));

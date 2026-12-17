@@ -5,7 +5,7 @@ import { Link } from "../../components/Link";
 import { Skeleton } from "../../components/Skeleton";
 import { Table, type Column } from "../../components/Table";
 import { Time } from "../../components/Time";
-import { formatNumber, t, type MessageKey } from "../../i18n";
+import { channelKindLabel, formatNumber, t, type MessageKey } from "../../i18n";
 import { useChangeDeliveries } from "./hooks";
 
 const STATUS_TONE: Record<string, BadgeTone> = {
@@ -15,6 +15,13 @@ const STATUS_TONE: Record<string, BadgeTone> = {
   dead: "danger",
 };
 
+const STATUS_LABEL_KEY: Record<string, MessageKey> = {
+  sent: "delivery.status.sent",
+  pending: "delivery.status.pending",
+  failed: "delivery.status.failed",
+  dead: "delivery.status.dead",
+};
+
 const STATUS_HELP_KEY: Record<string, MessageKey> = {
   pending: "delivery.help.pending",
   failed: "delivery.help.failed",
@@ -22,9 +29,10 @@ const STATUS_HELP_KEY: Record<string, MessageKey> = {
 };
 
 export function DeliveryStatusBadge({ status }: { status: string }) {
+  const labelKey = STATUS_LABEL_KEY[status];
   return (
     <Badge tone={STATUS_TONE[status] ?? "neutral"} srPrefix={t("delivery.statusPrefix")}>
-      {status}
+      {labelKey ? t(labelKey) : status}
     </Badge>
   );
 }
@@ -38,7 +46,7 @@ const COLUMNS: Column<Delivery>[] = [
     cell: (d) => (
       <span className="watch-cell">
         <Link to="/channels">{d.channel_name}</Link>
-        <span className="muted">{d.channel_kind}</span>
+        <span className="muted">{channelKindLabel(d.channel_kind)}</span>
       </span>
     ),
   },

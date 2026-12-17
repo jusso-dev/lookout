@@ -34,7 +34,7 @@ import {
   useImportJobs,
   useRunImport,
 } from "../features/transfer/hooks";
-import { formatNumber, t } from "../i18n";
+import { formatNumber, t, type MessageKey } from "../i18n";
 import { INTERVAL_PRESETS } from "../lib/interval";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 
@@ -112,6 +112,28 @@ function formatImportError(err: unknown): string {
   return err.message;
 }
 
+const REPORT_STATUS_KEYS: Record<string, MessageKey> = {
+  mapped: "transfer.statusFilter.mapped",
+  mapped_with_changes: "transfer.statusFilter.mapped_with_changes",
+  skipped: "transfer.statusFilter.skipped",
+};
+
+const REPORT_ACTION_KEYS: Record<string, MessageKey> = {
+  create: "transfer.action.create",
+  overwrite: "transfer.action.overwrite",
+  none: "transfer.action.none",
+};
+
+function reportStatusLabel(status: string): string {
+  const key = REPORT_STATUS_KEYS[status];
+  return key ? t(key) : status.replaceAll("_", " ");
+}
+
+function reportActionLabel(action: string): string {
+  const key = REPORT_ACTION_KEYS[action];
+  return key ? t(key) : action;
+}
+
 function ReportTable({ report }: { report: ImportReport }) {
   const [filter, setFilter] = useState<StatusFilter>("all");
   const items = report.report.items;
@@ -144,7 +166,7 @@ function ReportTable({ report }: { report: ImportReport }) {
       header: t("common.status"),
       cell: (item) => (
         <Badge tone={statusTone(item.status)} srPrefix={t("common.statusPrefix")}>
-          {item.status.replaceAll("_", " ")}
+          {reportStatusLabel(item.status)}
         </Badge>
       ),
     },
@@ -152,7 +174,7 @@ function ReportTable({ report }: { report: ImportReport }) {
       key: "action",
       label: t("transfer.colAction"),
       header: t("transfer.colAction"),
-      cell: (item) => item.action,
+      cell: (item) => reportActionLabel(item.action),
     },
     {
       key: "reasons",

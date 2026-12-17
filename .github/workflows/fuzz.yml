@@ -69,12 +69,10 @@ jobs:
           FUZZ_SECONDS_RAW: ${{ inputs.seconds || '120' }}
         run: |
           set -euo pipefail
-          case "$FUZZ_SECONDS_RAW" in
-            ''|*[!0-9]*)
-              echo "::error::seconds input must be a positive integer"
-              exit 1
-              ;;
-          esac
+          if [[ ! "$FUZZ_SECONDS_RAW" =~ ^[0-9]+$ ]] || (( 10#$FUZZ_SECONDS_RAW <= 0 )); then
+            echo "::error::seconds input must be a positive integer"
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/corpus-$TARGET"
           cargo +nightly fuzz run "$TARGET" \
             "$RUNNER_TEMP/corpus-$TARGET" \

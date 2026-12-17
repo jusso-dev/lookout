@@ -141,7 +141,7 @@ Toasts render into two live regions that exist from first paint: `role=status` (
 
 All user-facing UI copy lives in `src/i18n/en-AU.ts` (Australian English first, `#117`). Components, pages, validation rules, and API client fallbacks look up strings with `t(key, params)` and `plural(count, singularKey, pluralKey)` from `src/i18n/index.ts`.
 
-- **Dates and numbers:** every date, relative time, count, percentage, byte size, and plural rule uses the standard browser `Intl` APIs (`Intl.DateTimeFormat`, `Intl.RelativeTimeFormat`, `Intl.NumberFormat`, `Intl.PluralRules`) with the browser's active locale by default (`src/i18n/index.ts` and `src/lib/format.ts`).
+- **Dates, numbers and plurals:** every date, relative time, count, percentage, and byte size uses the standard browser `Intl` APIs (`Intl.DateTimeFormat`, `Intl.RelativeTimeFormat`, `Intl.NumberFormat`) with the browser's active locale by default (`src/i18n/index.ts` and `src/lib/format.ts`). `plural()` selects singular/plural keys using `Intl.PluralRules` for the matched catalogue's locale so plural grammar always matches the rendered message text.
 - **Catalogue integrity:** `src/i18n/i18n.test.ts` checks that every referenced key exists in `en-AU`, every key in `en-AU` is used (no orphan strings), and no source file calls `.toLocaleString()` directly.
 - **Adding a locale:** add a new file typed as `MessageCatalogue` (e.g. `src/i18n/fr-FR.ts`) and register it in `CATALOGUES` in `src/i18n/en-AU.ts`; `resolveCatalogue()` matches exact locale tags, language prefixes, and falls back to `en-AU`.
 

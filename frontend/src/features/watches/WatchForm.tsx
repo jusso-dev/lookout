@@ -21,7 +21,7 @@ import { ListInput } from "../../components/ListInput";
 import { Select } from "../../components/Select";
 import { Switch } from "../../components/Switch";
 import { Tabs, type TabItem } from "../../components/Tabs";
-import { formatNumber, t } from "../../i18n";
+import { formatNumber, severityLabel, t } from "../../i18n";
 import {
   CUSTOM_PRESET,
   INTERVAL_PRESETS,
@@ -176,7 +176,7 @@ const METHOD_OPTIONS = REQUEST_METHODS.map((m) => ({ value: m, label: m }));
 
 const ALERT_SEVERITY_OPTIONS = [
   { value: "inherit", label: t("watchForm.useChannelDefault") },
-  ...SEVERITIES.map((s) => ({ value: s, label: s })),
+  ...SEVERITIES.map((s) => ({ value: s, label: severityLabel(s) })),
 ];
 
 export interface WatchFormProps {
@@ -424,7 +424,7 @@ export function WatchForm({
             id={FIELD_IDS.ignore_text}
             label={t("watchForm.ignoreTextLabel")}
             itemLabel={t("watchForm.ignoreTextLabel")}
-            hint={t("watchForm.ignoreTextHint", { max: MAX_PATTERNS })}
+            hint={t("watchForm.ignoreTextHint", { max: formatNumber(MAX_PATTERNS) })}
             error={errors.ignore_text}
             values={values.ignore_text}
             onChange={(v) => {
@@ -437,7 +437,7 @@ export function WatchForm({
             id={FIELD_IDS.ignore_regex}
             label={t("watchForm.ignoreRegexLabel")}
             itemLabel={t("watchForm.ignoreRegexLabel")}
-            hint={t("watchForm.ignoreRegexHint", { max: MAX_PATTERNS })}
+            hint={t("watchForm.ignoreRegexHint", { max: formatNumber(MAX_PATTERNS) })}
             error={errors.ignore_regex}
             values={values.ignore_regex}
             onChange={(v) => {
@@ -509,7 +509,7 @@ export function WatchForm({
               <Select
                 id={FIELD_IDS.interval}
                 label={t("watchForm.checkIntervalLabel")}
-                hint={t("watchForm.checkIntervalHint", { min: MIN_INTERVAL_SECS })}
+                hint={t("watchForm.checkIntervalHint", { min: formatNumber(MIN_INTERVAL_SECS) })}
                 error={customInterval ? undefined : errors.interval}
                 value={values.interval.preset}
                 options={PRESET_OPTIONS}
@@ -686,7 +686,7 @@ export function WatchForm({
           />
           <Input
             label={t("watchForm.timeoutLabel")}
-            hint={t("watchForm.timeoutHint", { max: MAX_TIMEOUT_SECS })}
+            hint={t("watchForm.timeoutHint", { max: formatNumber(MAX_TIMEOUT_SECS) })}
             inputMode="numeric"
             placeholder="30"
             value={values.request_timeout_secs}
@@ -722,7 +722,7 @@ export function WatchForm({
                 {values.request_headers.map((row, idx) => (
                   <li key={row.id} className="header-editor-row">
                     <Input
-                      label={t("watchForm.headerNameLabel", { index: idx + 1 })}
+                      label={t("watchForm.headerNameLabel", { index: formatNumber(idx + 1) })}
                       placeholder="Authorization"
                       value={row.name}
                       disabled={row.stored}
@@ -734,7 +734,7 @@ export function WatchForm({
                       }}
                     />
                     <Input
-                      label={t("watchForm.headerValueLabel", { index: idx + 1 })}
+                      label={t("watchForm.headerValueLabel", { index: formatNumber(idx + 1) })}
                       type="password"
                       autoComplete="off"
                       placeholder={
@@ -975,13 +975,13 @@ export function WatchForm({
                           {
                             value: "default",
                             label: t("watchForm.ruleDefaultOption", {
-                              severity: rule.default_severity,
+                              severity: severityLabel(rule.default_severity),
                             }),
                           },
                           { value: "none", label: t("watchForm.ruleOffOption") },
                           ...SEVERITIES.filter((s) => s !== "none").map((s) => ({
                             value: s,
-                            label: s,
+                            label: severityLabel(s),
                           })),
                         ]}
                         onChange={(e) => {

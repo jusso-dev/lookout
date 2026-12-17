@@ -5,7 +5,7 @@ import {
   type ChannelUpdateInput,
   type Severity,
 } from "../../api/types";
-import { t } from "../../i18n";
+import { formatNumber, t } from "../../i18n";
 import { validateUrl } from "../watches/validation";
 
 export const MIN_SECRET = 16;
@@ -60,7 +60,9 @@ function isEmailAddress(value: string): boolean {
 /** Mirrors the API: URL + secret for webhooks, recipient addresses for email. */
 export function validateChannel(v: ChannelFormValues, needSecret: boolean): ChannelErrors {
   const errors: ChannelErrors = {};
-  if (v.name.trim().length > 200) errors.name = t("validation.nameTooLong", { max: 200 });
+  if (v.name.trim().length > 200) {
+    errors.name = t("validation.nameTooLong", { max: formatNumber(200) });
+  }
   if (v.kind === "email") {
     const recipients = parseRecipients(v.to);
     if (recipients.length === 0) {
@@ -75,7 +77,10 @@ export function validateChannel(v: ChannelFormValues, needSecret: boolean): Chan
   if (v.secret || needSecret) {
     if (!v.secret) errors.secret = t("validation.secretRequired");
     else if (v.secret.length < MIN_SECRET || v.secret.length > MAX_SECRET) {
-      errors.secret = t("validation.secretLength", { min: MIN_SECRET, max: MAX_SECRET });
+      errors.secret = t("validation.secretLength", {
+        min: formatNumber(MIN_SECRET),
+        max: formatNumber(MAX_SECRET),
+      });
     } else if (/\s/.test(v.secret)) errors.secret = t("validation.secretSpaces");
   }
   return errors;

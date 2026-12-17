@@ -97,7 +97,7 @@ describe("Settings page (AI status, retention & prune)", () => {
     await user.type(daysInput, "abc");
     await user.click(within(ret).getByRole("button", { name: "Save retention settings" }));
     expect(
-      await within(ret).findByText(/Must be a whole number from 0 to 36500/),
+      await within(ret).findByText(/Must be a whole number from 0 to 36,500/),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Manage tags" }));
