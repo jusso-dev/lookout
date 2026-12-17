@@ -94,6 +94,7 @@ impl Worker {
         data: DataConfig,
         shutdown: impl std::future::Future<Output = ()>,
     ) {
+        let storage = data.storage.body_storage();
         METRICS.worker_start.set(chrono::Utc::now().timestamp());
         let mut ticker = tokio::time::interval(data.prune_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -105,13 +106,39 @@ impl Worker {
                     // Shutdown also interrupts a prune in progress. Each batch
                     // is its own statement, so finished batches stay done and
                     // the rest wait for the next run.
-                    let prune = crate::retention::prune(
-                        &pool,
-                        data.retention,
-                        data.prune_batch,
-                        false,
-                        crate::db::audit::Actor::INSTANCE,
-                    );
+                    let prune = async {
+                        let res = crate::retention::prune_with_store(
+                            &pool,
+                            data.retention,
+                            data.prune_batch,
+                            false,
+                            crate::db::audit::Actor::INSTANCE,
+                            storage.object_store.as_deref(),
+                        )
+                        .await;
+                        if res.is_ok() && storage.compress_bodies {
+                            match crate::storage::compress_plain_batch(
+                                &pool,
+                                i64::from(data.prune_batch),
+                            )
+                            .await
+                            {
+                                Ok(r) if r.snapshots_compressed > 0 || r.changes_compressed > 0 => {
+                                    tracing::info!(
+                                        snapshots = r.snapshots_compressed,
+                                        changes = r.changes_compressed,
+                                        bytes_saved = r.bytes_saved,
+                                        "compressed existing rows lazily"
+                                    );
+                                }
+                                Ok(_) => {}
+                                Err(e) => {
+                                    tracing::warn!(error = %e, "lazy compression batch failed");
+                                }
+                            }
+                        }
+                        res
+                    };
                     tokio::select! {
                         () = &mut shutdown => {
                             tracing::info!("prune interrupted by shutdown");

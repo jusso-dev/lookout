@@ -42,7 +42,7 @@
         "ignore_robots": { "type": "boolean" },
         "alert_min_severity": { "enum": ["none", "low", "medium", "high", "critical"] },
         "ai_enabled": { "type": "boolean" },
-        "extract_mode": { "enum": ["html", "text", "json"] },
+        "extract_mode": { "enum": ["html", "text", "json", "feed", "pdf"] },
         "json_path": { "type": "string", "maxLength": 500 },
         "ignore_text": { "$ref": "#/$defs/stringList", "maxItems": 20 },
         "ignore_regex": { "$ref": "#/$defs/stringList", "maxItems": 20 },

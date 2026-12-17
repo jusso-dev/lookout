@@ -116,7 +116,8 @@ async fn connect(config: &Config, max: u32) -> Result<sqlx::PgPool, BoxError> {
         .map_err(|e| format!("could not connect to the database: {e}").into())
 }
 
-async fn serve(config: Config) -> Result<(), BoxError> {
+async fn serve(mut config: Config) -> Result<(), BoxError> {
+    config.data.storage.init()?;
     let pool = connect(&config, 10).await?;
     db::migrate(&pool).await?;
     reencrypt_after_rotation(&config, &pool).await?;
@@ -212,7 +213,9 @@ async fn wait(mut rx: watch::Receiver<bool>) {
     let _ = rx.wait_for(|stop| *stop).await;
 }
 
-async fn run_worker(config: Config) -> Result<(), BoxError> {
+async fn run_worker(mut config: Config) -> Result<(), BoxError> {
+    config.data.storage.init()?;
+    let body_storage = config.data.storage.body_storage();
     let pool = connect(&config, config.worker.concurrency as u32 + 2).await?;
     let fetcher = fetch::Fetcher::new(&config.fetch, config.ssrf.clone())?;
     let dispatcher = Dispatcher::new(
@@ -247,6 +250,7 @@ async fn run_worker(config: Config) -> Result<(), BoxError> {
             analysis: config.analysis.clone(),
             data: config.data.clone(),
             keys: config.secret_keys.clone(),
+            storage: body_storage,
         },
     )
     .run(wait(stopped.clone()));

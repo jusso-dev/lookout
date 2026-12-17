@@ -51,6 +51,7 @@ pub const POLICY: &[(&str, &str, Role)] = &[
     ("DELETE", "/channels/{id}", Role::Editor),
     ("POST", "/channels/{id}/test", Role::Editor),
     ("GET", "/changes", Role::Viewer),
+    ("GET", "/changes/export", Role::Viewer),
     ("GET", "/changes/{id}", Role::Viewer),
     ("POST", "/changes/{id}/review", Role::Editor),
     ("DELETE", "/changes/{id}/review", Role::Editor),

@@ -1,7 +1,9 @@
 //! `/api/v1/changes`: the cross-watch queue, change detail and review state.
 
+use axum::body::Body;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -16,6 +18,7 @@ use crate::db::WorkspaceId;
 use crate::db::changes::{self, ChangeDetail, ChangeSummary, ListFilter};
 use crate::db::cursor::{ChangeSort, SortOrder};
 use crate::signals::Severity;
+use crate::transfer::changes_export::{self, ExportFilter, ExportFormat};
 
 #[derive(Serialize)]
 pub struct ChangeList {
@@ -99,10 +102,100 @@ pub async fn get(
     ws: WorkspaceId,
     Path(id): Path<Uuid>,
 ) -> Result<Json<ChangeDetail>, ApiError> {
-    changes::get(&state.pool, ws, id)
-        .await?
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found("change"))
+    changes::get_with_limit(
+        &state.pool,
+        ws,
+        id,
+        state.data.storage.max_decompressed_bytes,
+    )
+    .await?
+    .map(Json)
+    .ok_or_else(|| ApiError::not_found("change"))
+}
+
+#[derive(Deserialize)]
+pub struct ExportParams {
+    /// `csv` (default) or `json`.
+    pub format: Option<String>,
+    pub watch_id: Option<String>,
+    pub since: Option<String>,
+    pub until: Option<String>,
+    pub severity: Option<String>,
+    pub reviewed: Option<String>,
+    /// Include unified diffs (`true` by default).
+    pub include_diff: Option<String>,
+}
+
+/// `GET /api/v1/changes/export`: stream filtered change history as CSV or JSON (#178).
+pub async fn export(
+    State(state): State<AppState>,
+    ws: WorkspaceId,
+    Query(params): Query<ExportParams>,
+) -> Result<Response, ApiError> {
+    let format = ExportFormat::parse(params.format.as_deref())
+        .map_err(|m| ApiError::bad_request("invalid_query", m))?;
+    let watch_id = optional_uuid("watch_id", params.watch_id.as_deref())?;
+    let since = optional_datetime("since", params.since.as_deref())?;
+    let until = optional_datetime("until", params.until.as_deref())?;
+    if let (Some(s), Some(u)) = (since, until)
+        && s > u
+    {
+        return Err(ApiError::bad_request(
+            "invalid_query",
+            "since must be on or before until",
+        ));
+    }
+    let reviewed = optional_bool("reviewed", params.reviewed.as_deref())?;
+    let severity = match params.severity.as_deref() {
+        None | Some("") => None,
+        Some(raw) => Some(
+            Severity::parse(raw)
+                .map(|s| s.as_str().to_owned())
+                .ok_or_else(|| {
+                    ApiError::bad_request(
+                        "invalid_query",
+                        "severity must be one of none, low, medium, high, critical",
+                    )
+                })?,
+        ),
+    };
+    let include_diff =
+        optional_bool("include_diff", params.include_diff.as_deref())?.unwrap_or(true);
+    let filter = ExportFilter {
+        watch_id,
+        since,
+        until,
+        severity,
+        reviewed,
+        include_diff,
+        max_decompressed_bytes: Some(state.data.storage.max_decompressed_bytes),
+    };
+    let filename = format!(
+        "lookout-changes-{}.{}",
+        chrono::Utc::now().format("%Y%m%dT%H%M%SZ"),
+        format.extension()
+    );
+    let body = match format {
+        ExportFormat::Csv => {
+            Body::from_stream(changes_export::stream_csv(state.pool.clone(), ws, filter))
+        }
+        ExportFormat::Json => {
+            Body::from_stream(changes_export::stream_json(state.pool.clone(), ws, filter))
+        }
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, format.content_type().to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+        ],
+        body,
+    )
+        .into_response())
 }
 
 /// Mark reviewed. Repeating it is fine and keeps the first `reviewed_at`.

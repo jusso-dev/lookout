@@ -198,6 +198,7 @@ impl Modify for SecurityAndProblems {
         op_channels_test,
         // Changes
         op_changes_list,
+        op_changes_export,
         op_changes_get,
         op_changes_review,
         op_changes_unreview,
@@ -1806,6 +1807,29 @@ fn op_changes_list() {}
 
 #[utoipa::path(
     get,
+    path = "/api/v1/changes/export",
+    tag = "Changes",
+    summary = "Stream filtered change history as CSV or JSON",
+    description = "Streams change history filtered by watch, date range, severity and review state. CSV cells are protected against spreadsheet formula injection.",
+    security(("bearer_auth" = []), ("session_cookie" = [])),
+    params(
+        ("format" = Option<String>, Query, description = "Output format: `csv` (default) or `json`"),
+        ("watch_id" = Option<Uuid>, Query, description = "Filter to a single watch"),
+        ("since" = Option<DateTime<Utc>>, Query, description = "Include changes at or after this RFC 3339 timestamp"),
+        ("until" = Option<DateTime<Utc>>, Query, description = "Include changes at or before this RFC 3339 timestamp"),
+        ("severity" = Option<SeveritySchema>, Query, description = "Filter by severity"),
+        ("reviewed" = Option<bool>, Query, description = "Filter by review state"),
+        ("include_diff" = Option<bool>, Query, description = "Include unified diffs in exported rows (default `true`)"),
+    ),
+    responses(
+        (status = 200, description = "Streamed change history attachment (CSV or JSON)", content_type = "text/csv", body = String),
+        (status = 400, description = "Invalid query parameter", content_type = "application/problem+json", body = ProblemDetails),
+    )
+)]
+fn op_changes_export() {}
+
+#[utoipa::path(
+    get,
     path = "/api/v1/changes/{id}",
     tag = "Changes",
     summary = "Get change detail",
@@ -1891,7 +1915,8 @@ fn op_changes_analyse() {}
     params(("id" = Uuid, Path, description = "Snapshot ID")),
     responses(
         (status = 200, description = "Plain-text snapshot body served with sandbox CSP", content_type = "text/plain", body = String),
-        (status = 404, description = "Snapshot or body not found", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 404, description = "Snapshot or body not found (including when an offloaded object is missing)", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 503, description = "Object storage backend temporarily unavailable", content_type = "application/problem+json", body = ProblemDetails),
     )
 )]
 fn op_snapshots_body() {}

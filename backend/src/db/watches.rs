@@ -874,6 +874,10 @@ pub struct Deleted {
     pub changes: i64,
     pub deliveries: i64,
     pub bytes: i64,
+    /// Offloaded object keys that must be removed from object storage after commit.
+    #[sqlx(skip)]
+    #[serde(skip)]
+    pub body_refs: Vec<String>,
 }
 
 /// Hard delete a watch and everything that hangs off it (snapshots,
@@ -892,7 +896,7 @@ pub async fn delete(pool: &PgPool, actor: Actor, id: Uuid) -> sqlx::Result<Optio
     else {
         return Ok(None);
     };
-    let deleted: Deleted = sqlx::query_as(
+    let mut deleted: Deleted = sqlx::query_as(
         "SELECT \
              (SELECT count(*) FROM snapshots WHERE watch_id = $1) AS snapshots, \
              (SELECT count(*) FROM changes WHERE watch_id = $1) AS changes, \
@@ -904,6 +908,12 @@ pub async fn delete(pool: &PgPool, actor: Actor, id: Uuid) -> sqlx::Result<Optio
     )
     .bind(id)
     .fetch_one(&mut *tx)
+    .await?;
+    deleted.body_refs = sqlx::query_scalar(
+        "SELECT body_ref FROM snapshots WHERE watch_id = $1 AND body_ref IS NOT NULL",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
     .await?;
     sqlx::query("DELETE FROM watches WHERE id = $1")
         .bind(id)

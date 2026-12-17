@@ -14,7 +14,9 @@ use crate::db::changes::{self, NewChange};
 use crate::db::hosts;
 use crate::db::snapshots::{self, Baseline, NewSnapshot};
 use crate::db::watches::{self, Claimed, Finish};
-use crate::fetch::{FetchError, FetchErrorKind, FetchResult, Fetcher, Page, Validators};
+use crate::fetch::{
+    AcceptMode, FetchError, FetchErrorKind, FetchResult, Fetcher, Page, Validators,
+};
 use crate::filter::Filters;
 use crate::metrics::METRICS;
 use crate::pipeline::{self, Options};
@@ -22,6 +24,7 @@ use crate::request::{Request, RequestSecret};
 use crate::robots;
 use crate::schedule::Schedule;
 use crate::signals::{self, Comparison, Document, Signal};
+use crate::storage::BodyStorage;
 use crate::trigger::ChangeFacts;
 
 /// Warn once a watch has failed this many times in a row.
@@ -78,6 +81,8 @@ pub struct Context {
     pub data: DataConfig,
     /// Opens sealed request headers and bodies.
     pub keys: Option<Keyring>,
+    /// Transparent body/diff compression and optional object storage offload.
+    pub storage: BodyStorage,
 }
 
 impl From<&AnalysisConfig> for Context {
@@ -135,7 +140,7 @@ pub(crate) async fn run_with_on_pace(
         .and_then(|u| u.host_str())
         .unwrap_or_default()
         .to_owned();
-    let previous = snapshots::latest_good(pool, watch.id).await?;
+    let previous = snapshots::latest_good_with_storage(pool, watch.id, &context.storage).await?;
     // Validators are only sent when the last finished comparison used the
     // current configuration, so an edit (even one made while a check was
     // running) is never answered with "not modified".
@@ -159,28 +164,35 @@ pub(crate) async fn run_with_on_pace(
         (Ok(url), Ok(request)) => {
             let origin = url.origin().ascii_serialization();
             let (origin, gap) = (origin.as_str(), politeness.min_gap);
+            let accept = if watch.config.extract_mode == "pdf" {
+                AcceptMode::Pdf
+            } else {
+                AcceptMode::Text
+            };
             fetcher
-                .fetch_request(url, &request, &validators, move || {
+                .fetch_request_with_mode(url, &request, &validators, accept, move || {
                     pace(pool, origin, gap, on_pace)
                 })
                 .await
         }
     };
     let mut include_matched_nothing = false;
-    fetched.outcome = fetched
-        .outcome
-        .and_then(|page| {
-            let (page, empty) = compare(page, context, watch)?;
-            include_matched_nothing = empty;
-            Ok(page)
-        })
-        .and_then(|page| match previous {
-            None if page.not_modified() => Err(FetchError::unusable(
-                &page,
-                "304 Not Modified, but no earlier version is stored".into(),
-            )),
-            _ => Ok(page),
-        });
+    fetched.outcome = match fetched.outcome {
+        Ok(page) => match compare(page, context, watch).await {
+            Ok((page, empty)) => {
+                include_matched_nothing = empty;
+                match previous {
+                    None if page.not_modified() => Err(FetchError::unusable(
+                        &page,
+                        "304 Not Modified, but no earlier version is stored".into(),
+                    )),
+                    _ => Ok(page),
+                }
+            }
+            Err(e) => Err(e),
+        },
+        Err(e) => Err(e),
+    };
     // Database time plus elapsed time, so api, worker and Postgres agree.
     let checked_at =
         watch.claimed_at + chrono::Duration::from_std(fetched.duration).unwrap_or_default();
@@ -196,6 +208,7 @@ pub(crate) async fn run_with_on_pace(
             let outcome = record_page(
                 pool,
                 analysis,
+                &context.storage,
                 watch,
                 previous,
                 page,
@@ -206,7 +219,16 @@ pub(crate) async fn run_with_on_pace(
             (outcome, Some(page.status))
         }
         Err(err) => {
-            let outcome = record_error(pool, analysis, watch, previous.as_ref(), err, at).await?;
+            let outcome = record_error(
+                pool,
+                analysis,
+                &context.storage,
+                watch,
+                previous.as_ref(),
+                err,
+                at,
+            )
+            .await?;
             (outcome, err.status)
         }
     };
@@ -279,7 +301,11 @@ fn next_check(context: &Context, watch: &Claimed) -> Option<DateTime<Utc>> {
 /// normalisation). A page it cannot handle becomes a failed fetch, so its
 /// error is recorded instead of a change built from the unfiltered page.
 /// Also returns whether the include selectors matched nothing.
-fn compare(mut page: Page, context: &Context, watch: &Claimed) -> Result<(Page, bool), FetchError> {
+async fn compare(
+    mut page: Page,
+    context: &Context,
+    watch: &Claimed,
+) -> Result<(Page, bool), FetchError> {
     if page.not_modified() {
         return Ok((page, false));
     }
@@ -297,12 +323,17 @@ fn compare(mut page: Page, context: &Context, watch: &Claimed) -> Result<(Page, 
         ignore_whitespace: c.ignore_whitespace,
         ignore_case: c.ignore_case,
     };
-    match pipeline::run(
+    let raw_bytes = page.raw_bytes.take();
+    match pipeline::run_async(
         &page.text,
+        raw_bytes,
         page.content_type.as_deref(),
         &options,
         &context.analysis.html,
-    ) {
+        context.analysis.pdf,
+    )
+    .await
+    {
         Ok(out) => {
             if out.include_matched_nothing {
                 tracing::warn!(
@@ -419,9 +450,11 @@ struct Recorded {
     next: Option<DateTime<Utc>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn record_page(
     pool: &PgPool,
     analysis: &AnalysisConfig,
+    storage: &BodyStorage,
     watch: &Claimed,
     previous: Option<Baseline>,
     page: &Page,
@@ -431,8 +464,22 @@ async fn record_page(
     // The pipeline already normalised the text.
     let body = page.text.clone();
     let hash = content_hash(&body);
+    let unchanged = previous
+        .as_ref()
+        .is_some_and(|p| page.not_modified() || p.content_hash == hash);
+    // Prepare (compress / offload) outside the database transaction so an
+    // object-store PUT never holds a Postgres row lock.
+    let prepared_body = if unchanged {
+        None
+    } else {
+        Some(storage.prepare_body(&body).await)
+    };
     let mut tx = pool.begin().await?;
     if !watches::lock_claim(&mut tx, watch.id, watch.lease_token).await? {
+        drop(tx);
+        if let Some(p) = &prepared_body {
+            storage.discard_prepared(p).await;
+        }
         return Ok(Outcome::LeaseLost);
     }
     if !page.not_modified() {
@@ -480,7 +527,7 @@ async fn record_page(
         return Ok(Outcome::Unchanged);
     }
 
-    let snapshot_id = snapshots::insert(
+    let snapshot_id = match snapshots::insert_prepared(
         &mut *tx,
         &NewSnapshot {
             watch_id: watch.id,
@@ -495,8 +542,19 @@ async fn record_page(
             etag: page.validators.etag.as_deref(),
             last_modified: page.validators.last_modified.as_deref(),
         },
+        prepared_body.as_ref(),
     )
-    .await?;
+    .await
+    {
+        Ok(id) => id,
+        Err(e) => {
+            drop(tx);
+            if let Some(p) = &prepared_body {
+                storage.discard_prepared(p).await;
+            }
+            return Err(e);
+        }
+    };
 
     let outcome = match previous {
         None => Outcome::Baseline,
@@ -510,7 +568,7 @@ async fn record_page(
             // The trusted baseline is loaded first: parsed documents are not
             // `Send`, so no await may happen while one is alive.
             let trusted = match watch.baseline_snapshot_id.filter(|id| *id != previous.id) {
-                Some(id) => snapshots::good(&mut *tx, id).await?,
+                Some(id) => snapshots::good_with_storage(&mut *tx, id, storage).await?,
                 None => None,
             };
             let found = {
@@ -545,6 +603,7 @@ async fn record_page(
             insert_change(
                 &mut tx,
                 analysis,
+                storage,
                 watch,
                 previous.id,
                 snapshot_id,
@@ -572,7 +631,12 @@ async fn record_page(
         Some(claim(watch)),
     )
     .await?;
-    tx.commit().await?;
+    if let Err(e) = tx.commit().await {
+        if let Some(p) = &prepared_body {
+            storage.discard_prepared(p).await;
+        }
+        return Err(e);
+    }
     Ok(outcome)
 }
 
@@ -621,6 +685,7 @@ fn evaluate(
 async fn insert_change(
     tx: &mut sqlx::PgConnection,
     analysis: &AnalysisConfig,
+    storage: &BodyStorage,
     watch: &Claimed,
     from: uuid::Uuid,
     to: uuid::Uuid,
@@ -630,7 +695,7 @@ async fn insert_change(
     alert: bool,
 ) -> sqlx::Result<()> {
     let severity = signals::overall_severity(found);
-    changes::insert(
+    changes::insert_with_storage(
         &mut *tx,
         &NewChange {
             watch_id: watch.id,
@@ -647,6 +712,7 @@ async fn insert_change(
             // Status-only changes have no diff for a model to explain.
             queue_ai: analysis.queue_ai && !diff.is_empty(),
         },
+        storage,
     )
     .await?;
     for signal in found {
@@ -668,6 +734,7 @@ async fn insert_change(
 async fn record_error(
     pool: &PgPool,
     analysis: &AnalysisConfig,
+    storage: &BodyStorage,
     watch: &Claimed,
     previous: Option<&Baseline>,
     err: &FetchError,
@@ -734,6 +801,7 @@ async fn record_error(
             insert_change(
                 &mut tx,
                 analysis,
+                storage,
                 watch,
                 previous.id,
                 snapshot_id,
