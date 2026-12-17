@@ -62,6 +62,7 @@ When to use which:
 ## Fixtures and test data
 
 - Backend fixtures live in `backend/tests/fixtures/`, e2e fixtures in `e2e/fixtures/`, each with a `README.md` giving provenance and licence.
+- AI prompt regression eval fixtures live in `backend/tests/fixtures/ai/eval/cases.json`. Structural validation and a mock-provider dry run execute in default `cargo test`; live model evals (`cargo run --example ai_eval` / `cargo test --test ai_eval -- --ignored` / `make ai-eval`) are excluded from default CI to avoid API cost and are run on demand.
 - Defacement samples are synthetic or sanitised. No live malicious payloads, no real personal data.
 - Test secrets are obviously fake (`test-only-not-a-secret`) and never reused elsewhere.
 

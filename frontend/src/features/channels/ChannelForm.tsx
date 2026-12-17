@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { isApiError } from "../../api/client";
-import { SEVERITIES, type Channel } from "../../api/types";
+import { channelConfig, SEVERITIES, type Channel } from "../../api/types";
 import { Button } from "../../components/Button";
 import { Checkbox } from "../../components/Checkbox";
 import { ErrorSummary, type ErrorSummaryItem } from "../../components/ErrorSummary";
@@ -11,6 +11,7 @@ import { useSaveChannel } from "./hooks";
 import {
   channelValues,
   generateSecret,
+  isIncomingWebhookKind,
   toChannelInput,
   validateChannel,
   type ChannelErrors,
@@ -21,6 +22,9 @@ import {
 
 const KIND_OPTIONS: { value: EditableChannelKind; label: string }[] = [
   { value: "webhook", label: t("channelForm.kindWebhook") },
+  { value: "slack", label: t("channelForm.kindSlack") },
+  { value: "teams", label: t("channelForm.kindTeams") },
+  { value: "discord", label: t("channelForm.kindDiscord") },
   { value: "email", label: t("channelForm.kindEmail") },
 ];
 
@@ -34,6 +38,34 @@ const SEVERITY_OPTIONS = SEVERITIES.map((s) => ({
 
 const ORDER: ChannelField[] = ["kind", "url", "to", "name", "secret", "min_severity"];
 
+function urlHintFor(kind: EditableChannelKind): string {
+  switch (kind) {
+    case "slack":
+      return t("channelForm.slackUrlHint");
+    case "teams":
+      return t("channelForm.teamsUrlHint");
+    case "discord":
+      return t("channelForm.discordUrlHint");
+    default:
+      return t("channelForm.webhookUrlHint");
+  }
+}
+
+function nameHintFor(kind: EditableChannelKind): string {
+  switch (kind) {
+    case "email":
+      return t("channelForm.nameHintEmail");
+    case "slack":
+      return t("channelForm.nameHintSlack");
+    case "teams":
+      return t("channelForm.nameHintTeams");
+    case "discord":
+      return t("channelForm.nameHintDiscord");
+    default:
+      return t("channelForm.nameHintWebhook");
+  }
+}
+
 export interface ChannelFormProps {
   channel?: Channel;
   onDone: (saved: Channel) => void;
@@ -41,9 +73,10 @@ export interface ChannelFormProps {
 }
 
 /**
- * Add or edit an alert channel (webhook or email). Webhook signing secrets are
- * write-only: the API only says whether one is set, so editing shows "set" with
- * a replace action and never a value.
+ * Add or edit an alert channel (webhook, Slack, Microsoft Teams, Discord or
+ * email). Webhook signing secrets and incoming webhook URLs are write-only:
+ * the API only says whether one is set, so editing shows "set" with a replace
+ * action and never a secret value.
  */
 export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
   const ids = useId();
@@ -59,6 +92,8 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
     setValues((prev) => ({ ...prev, [k]: v }));
   };
 
+  const incomingWebhook = isIncomingWebhookKind(values.kind);
+  const existingHost = channel ? channelConfig(channel).host : undefined;
   const primaryField: ChannelField = values.kind === "email" ? "to" : "url";
   const summary: ErrorSummaryItem[] = ORDER.flatMap((f) => {
     const m = errors[f];
@@ -83,8 +118,8 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
         }
         save.mutate(toChannelInput(values, channel), {
           onSuccess: (saved) => {
-            // Drop the secret from memory as soon as the server has it.
-            setValues((v) => ({ ...v, secret: "" }));
+            // Drop any write-only credential from memory as soon as the server has it.
+            setValues((v) => ({ ...v, secret: "", url: incomingWebhook ? "" : v.url }));
             onDone(saved);
           },
           onError: (err) => {
@@ -133,6 +168,63 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
             set("to", e.target.value);
           }}
         />
+      ) : incomingWebhook ? (
+        replacing ? (
+          <div className="stack-sm">
+            <Input
+              id={fieldId("url")}
+              label={
+                channel ? t("channelForm.newWebhookUrlLabel") : t("channelForm.webhookUrlLabel")
+              }
+              required
+              type="url"
+              inputMode="url"
+              spellCheck={false}
+              autoComplete="off"
+              hint={urlHintFor(values.kind)}
+              error={errors.url}
+              value={values.url}
+              onChange={(e) => {
+                set("url", e.target.value);
+              }}
+            />
+            {channel ? (
+              <div className="row">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setReplacing(false);
+                    set("url", "");
+                    setErrors((e) => ({ ...e, url: undefined }));
+                  }}
+                >
+                  {t("channelForm.keepWebhookUrl")}
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <div className="field">
+            <span className="field-label" id={fieldId("url")}>
+              {t("channelForm.webhookUrlLabel")}
+            </span>
+            <div className="row">
+              <span className={`badge ${channel?.secret_set ? "badge-success" : "badge-warning"}`}>
+                {channel?.secret_set ? t("common.set") : t("common.notSetLower")}
+              </span>
+              {existingHost ? <span className="muted mono">{existingHost}</span> : null}
+              <Button
+                size="sm"
+                onClick={() => {
+                  setReplacing(true);
+                }}
+              >
+                {t("channelForm.replaceWebhookUrl")}
+              </Button>
+            </div>
+          </div>
+        )
       ) : (
         <Input
           id={fieldId("url")}
@@ -142,7 +234,7 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
           inputMode="url"
           spellCheck={false}
           autoComplete="off"
-          hint={t("channelForm.webhookUrlHint")}
+          hint={urlHintFor(values.kind)}
           error={errors.url}
           value={values.url}
           onChange={(e) => {
@@ -153,11 +245,7 @@ export function ChannelForm({ channel, onDone, onCancel }: ChannelFormProps) {
       <Input
         id={fieldId("name")}
         label={t("account.nameLabel")}
-        hint={
-          values.kind === "email"
-            ? t("channelForm.nameHintEmail")
-            : t("channelForm.nameHintWebhook")
-        }
+        hint={nameHintFor(values.kind)}
         autoComplete="off"
         error={errors.name}
         value={values.name}

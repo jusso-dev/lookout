@@ -12,6 +12,7 @@ import type {
   RetentionOverrides,
   Role,
   SchedulePreviewInput,
+  SelectorSuggestionsInput,
   SetupInput,
   WatchInput,
   WatchPatch,
@@ -163,6 +164,9 @@ export function createEndpoints(client: ApiClient) {
     unreviewChange: (id: string) => call("delete", "/changes/{id}/review", { params: { id } }),
     /** Epic 5: re-run AI analysis. */
     analyseChange: (id: string) => call("post", "/changes/{id}/analyse", { params: { id } }),
+    /** Epic 5: request validated AI ignore-selector suggestions for a watch. */
+    suggestIgnoreSelectors: (id: string, body: SelectorSuggestionsInput = {}) =>
+      call("post", "/watches/{id}/selector-suggestions", { params: { id }, body }),
     getAiStatus: (signal?: Signal) => call("get", "/ai/status", { signal }),
     listChangeDeliveries: (id: string, signal?: Signal) =>
       call("get", "/changes/{id}/deliveries", { params: { id }, signal }),

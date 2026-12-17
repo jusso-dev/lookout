@@ -75,6 +75,10 @@ pub fn router_with_limits(
         .route("/watches/{id}/snapshots", get(watches::snapshots))
         .route("/watches/{id}/changes", get(watches::changes))
         .route(
+            "/watches/{id}/selector-suggestions",
+            post(ai::selector_suggestions),
+        )
+        .route(
             "/watches/{id}/channels",
             get(channels::watch_channels).put(channels::set_watch_channels),
         )

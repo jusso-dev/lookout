@@ -1,10 +1,12 @@
 # Alerting
 
 Lookout sends an alert for each change to the channels mapped to the watch.
-There are three channel kinds:
+There are five channel kinds:
 
 - **webhook**: the JSON `ChangeEvent` below, signed with HMAC-SHA256.
 - **slack**: a short Block Kit message to a Slack incoming webhook.
+- **teams**: an Adaptive Card message to a Microsoft Teams incoming webhook.
+- **discord**: a Discord embed message with mentions disabled to a Discord incoming webhook.
 - **email**: plain text and HTML through your own SMTP server.
 
 Alerts can be throttled per watch and channel, with later changes rolled
@@ -90,7 +92,7 @@ Webhooks receive `POST` with `Content-Type: application/json` and this body:
 | `severity` | string | `none`, `low`, `medium`, `high` or `critical`. |
 | `diff_excerpt` | string | The start of the unified diff, without the `---`/`+++` file headers: at most 40 lines and about 2000 bytes. Ends with `[diff truncated]` if it was cut. This is **untrusted page content**: escape it before showing it in HTML, chat markup or a terminal. Snapshot bodies are never sent. |
 | `signals` | array | Defacement signals `{rule_id, severity, message, details, compared_to}` (Epic 4). `compared_to` is `previous` or `baseline` (the watch's trusted snapshot). The array may be empty. |
-| `ai_summary`, `ai_verdict` | null | Reserved; always null, for webhook, Slack and email alerts and digests. Alerts go out before AI analysis runs and never carry model output, so retries of the same delivery send the same payload. See [AI change analysis](ai.md). |
+| `ai_summary`, `ai_verdict` | null | Reserved; always null, for webhook, Slack, Teams, Discord and email alerts and digests. Alerts go out before AI analysis runs and never carry model output, so retries of the same delivery send the same payload. See [AI change analysis](ai.md). |
 | `digest` | array | Earlier changes rolled into this alert by throttling, oldest first: `{change_id, detected_at, severity, change_url}`. Empty for an ordinary alert. |
 | `change_url` | string | Link to the change in the Lookout UI, built from `LOOKOUT_PUBLIC_URL`. |
 
@@ -201,6 +203,35 @@ link in a page cannot ping or redirect anyone; the header is a plain-text
 block, which Slack never parses as markup. The header is cut to 150
 characters and sections to 3000. The same SSRF guard and no-redirect rule as
 webhooks apply.
+
+## Microsoft Teams
+
+Create an incoming webhook (or Power Automate Workflows webhook) in Microsoft
+Teams and give its HTTPS URL to a `teams` channel. Because the URL contains
+a credential token, it is stored encrypted like a Slack webhook URL and never
+returned by the API; `config` only exposes `{"host": ...}`.
+
+Lookout posts an Adaptive Card v1.4 payload (`application/vnd.microsoft.card.adaptive`)
+containing a severity-coloured title, a `FactSet` (severity, URL, timestamp,
+and optional digest count), up to five signals, a monospace diff excerpt block,
+and an `Action.OpenUrl` button pointing to Lookout's `change_url`. Untrusted
+page text is Markdown-escaped, code fences and `<at>` mentions are neutralised,
+and all blocks are bounded well below Teams' 28 KB webhook limit. Golden
+payload fixture: `backend/tests/fixtures/alerting/teams_adaptive_card.json`.
+
+## Discord
+
+Create an incoming webhook in a Discord channel and give its HTTPS URL to a
+`discord` channel. The URL is stored encrypted and `config` only exposes
+`{"host": ...}`.
+
+Lookout posts a short plain fallback `content`, `"allowed_mentions": {"parse": []}`
+(so page content can never ping `@everyone`, `@here`, users or roles), and a
+single rich embed coloured by severity with fields for severity, URL and
+optional digest count, up to five signals, a fenced `diff` excerpt, and
+`embed.url` pointing to `change_url`. Untrusted text has Markdown syntax and
+`@` mentions neutralised and is truncated to Discord's documented limits.
+Golden payload fixture: `backend/tests/fixtures/alerting/discord_embed.json`.
 
 ## Email
 
@@ -322,10 +353,13 @@ Fields by kind:
 | --- | --- | --- |
 | `webhook` | `url`, `secret` | `{"url": ...}` |
 | `slack` | `url` (https; stored encrypted) | `{"host": ...}` |
+| `teams` | `url` (https; stored encrypted) | `{"host": ...}` |
+| `discord` | `url` (https; stored encrypted) | `{"host": ...}` |
 | `email` | `to` (array of 1 to 20 addresses) | `{"to": [...]}` |
 
 Fields that do not belong to the kind are rejected. If `name` is left out,
-it defaults to "Webhook to <host>", "Slack" or "Email to <first address>".
+it defaults to "Webhook to <host>", "Slack", "Teams", "Discord" or
+"Email to <first address>".
 `min_severity` defaults to `none`, which alerts on every change. A watch's
 `alert_min_severity` (set with `PATCH /watches/{id}`, `null` to clear)
 replaces it for that watch. A Channel response contains `id`, `kind`,

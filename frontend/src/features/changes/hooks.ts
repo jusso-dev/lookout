@@ -124,3 +124,12 @@ export function useAnalyseChange(id: string) {
     },
   });
 }
+
+/** Request validated AI ignore-selector suggestions for a watch (Issue #68). */
+export function useSuggestIgnoreSelectors(watchId: string) {
+  const api = useApi();
+  return useMutation({
+    mutationFn: (changeId?: string) =>
+      api.suggestIgnoreSelectors(watchId, changeId ? { change_id: changeId } : {}),
+  });
+}

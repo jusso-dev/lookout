@@ -63,6 +63,7 @@ pub const POLICY: &[(&str, &str, Role)] = &[
     ("GET", "/watches/{id}/storage", Role::Viewer),
     ("POST", "/watches/bulk", Role::Editor),
     ("POST", "/changes/{id}/analyse", Role::Editor),
+    ("POST", "/watches/{id}/selector-suggestions", Role::Editor),
     ("GET", "/snapshots/{id}/body", Role::Viewer),
     ("GET", "/tags", Role::Viewer),
     ("POST", "/tags", Role::Editor),

@@ -64,7 +64,7 @@ export type AiStatus = (typeof AI_STATUSES)[number];
 export type Snapshot = Schemas["Snapshot"];
 export type SnapshotList = Schemas["SnapshotList"];
 
-export const CHANNEL_KINDS = ["webhook", "slack", "email"] as const;
+export const CHANNEL_KINDS = ["webhook", "slack", "teams", "discord", "email"] as const;
 export type ChannelKind = (typeof CHANNEL_KINDS)[number];
 
 export interface ChannelConfig {
@@ -103,6 +103,9 @@ export type RuleWeight = Schemas["RuleWeight"];
 export type RuleList = Schemas["RuleList"];
 
 export type AiStatusInfo = Schemas["AiStatus"];
+export type SelectorSuggestionsInput = Schemas["SelectorSuggestionsRequest"];
+export type ValidatedSuggestion = Schemas["ValidatedSuggestion"];
+export type SelectorSuggestionsResponse = Schemas["SelectorSuggestionsResponse"];
 
 export type RetentionPolicy = Schemas["RetentionPolicy"];
 export type RetentionOverrides = Schemas["RetentionOverrides"];

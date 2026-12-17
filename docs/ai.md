@@ -42,12 +42,10 @@ The API key lives only in the process environment or the `_FILE`. It is never st
 Each call is one `POST {LOOKOUT_AI_BASE_URL}/chat/completions` with:
 
 - `model`, `temperature: 0`, `max_tokens`, `stream: false`. Classify calls also send `response_format` with a JSON schema.
-- a **system** message: the fixed, versioned prompt ([summarise](../backend/src/ai/prompts/v1/summarise.txt), [classify](../backend/src/ai/prompts/v1/classify.txt)).
+- a **system** message: the fixed, versioned prompt ([summarise](../backend/src/ai/prompts/v1/summarise.txt), [classify](../backend/src/ai/prompts/v1/classify.txt), or [suggest_selectors](../backend/src/ai/prompts/v1/suggest_selectors.txt)).
 - a **user** message: one data block holding only:
-  - the watch URL's scheme, host, port and path, **without** query string, fragment or user info
-  - the change's heuristic severity
-  - each signal's severity, rule id and message
-  - the unified diff of the normalised page text, without file headers, with each line cut to 300 characters
+  - for **summarise** and **classify**: the watch URL's scheme, host, port and path (without query string, fragment or user info), the change's heuristic severity, each signal's severity, rule id and message, and the unified diff of the normalised page text (without file headers, each line cut to 300 characters).
+  - for **suggest_ignore_selectors**: the watch URL without query string, fragment or user info, the watch's existing `ignore_selectors`, and a **trimmed DOM outline** of the changed regions (only safe structural attributes such as `id`, `class`, `role`, `data-testid` and `aria-label`, plus short leaf text snippets; unchanged sibling subtrees are collapsed and `href`/`src`/`style`/`onclick` are never included).
 
 The request headers are `Content-Type`, `User-Agent` (Lookout's own) and, if you set a key, `Authorization`.
 
@@ -87,11 +85,13 @@ Model replies are untrusted text. They are checked, stored as plain data and nev
 
 - **Summary:** must be plain prose. Replies containing HTML-like tags, code fences, `javascript:` URLs, tool or function call JSON, or control characters are dropped. Only the first two sentences are kept, and the result must be at most 500 characters.
 - **Classification:** Lookout takes the single JSON object in the reply (tolerating prose or a code fence around it). It must have exactly `verdict`, `confidence` and `reasons`, with a known verdict, a finite number, and at most 5 plain-text reasons of up to 300 characters each. Confidence is clamped to 0 to 1. Anything else is stored as `uncertain` with the reason `bad output`. Empty replies and refusals (some providers refuse to repeat offensive defacement text) are treated the same way.
+- **Ignore selector suggestions:** Lookout parses the JSON object `{"suggestions": [{"selector", "reason"}]}` (rejecting markup, `:has()`, XPath, control characters and invalid CSS), then tests every suggested selector against the real stored HTML snapshot before returning it. Any suggestion that is already ignored, matches 0 elements, targets `html`/`head`/`body`, or matches 50% or more of the page's visible text or elements is dropped, and the API reports how many were dropped alongside each valid suggestion's match count and visible-text preview.
 
 ## API
 
 - `GET /api/v1/ai/status`: `{enabled, provider, model, prompt_version, daily_call_budget, calls_today, tokens_today, budget_remaining, budget_exhausted, resets_at}`. Never includes the key or base URL.
 - `POST /api/v1/changes/{id}/analyse`: clears the stored result and queues a new analysis. Returns `202` with the change (`ai_status: "pending"`). Returns `409 ai_disabled` when AI is not configured and `409 ai_disabled_for_watch` when the watch has `ai_enabled: false`.
+- `POST /api/v1/watches/{id}/selector-suggestions`: body `{change_id?}` (defaults to the watch's latest change). Builds a trimmed, redacted DOM outline of changed regions, consumes 1 call from the shared daily budget, validates every model suggestion against the stored HTML snapshot, and returns `{change_id, suggestions: [{selector, reason, match_count, preview}], dropped, model, prompt_version}`. Accepting a suggestion in the UI updates the watch's `ignore_selectors` via `PATCH /api/v1/watches/{id}`.
 - Watches accept and return `ai_enabled` (default `false`).
 
 ## Prompt injection
@@ -175,3 +175,26 @@ DATABASE_URL=postgres://unused cargo run --example ai_smoke
 ```
 
 Run it against a local model once per release. Automated tests never call a real AI API: they use the mock provider and a scripted fake server.
+
+### Prompt regression eval set
+
+Lookout ships a labelled eval corpus of 20 synthetic defacement, benign-churn, and uncertain change fixtures in [`backend/tests/fixtures/ai/eval/cases.json`](../backend/tests/fixtures/ai/eval/cases.json). The regression runner evaluates every registered prompt version and reports accuracy, per-verdict recall, confusion counts, bad-output rate, latency and token usage.
+
+Because running against a hosted or local LLM incurs cost and latency, live evals are **excluded from default CI** and run on demand:
+
+```sh
+# Against a local Ollama server
+LOOKOUT_AI_PROVIDER=openai-compatible LOOKOUT_AI_BASE_URL=http://127.0.0.1:11434/v1 \
+LOOKOUT_AI_MODEL=qwen2.5:3b LOOKOUT_AI_ALLOW_PRIVATE_BASE_URL=true \
+make ai-eval
+
+# Or via the ignored integration test
+LOOKOUT_AI_PROVIDER=openai-compatible LOOKOUT_AI_BASE_URL=http://127.0.0.1:11434/v1 \
+LOOKOUT_AI_MODEL=qwen2.5:3b LOOKOUT_AI_ALLOW_PRIVATE_BASE_URL=true \
+DATABASE_URL=postgres://unused cargo test --test ai_eval -- --ignored --nocapture
+
+# Free dry-run with the mock provider (no network calls)
+LOOKOUT_AI_PROVIDER=mock make ai-eval
+```
+
+See `backend/tests/fixtures/ai/eval/README.md` for `--prompt-version`, `--json` and `--min-accuracy` flags.

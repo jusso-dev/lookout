@@ -271,3 +271,95 @@ pub async fn usage(pool: &PgPool, day: NaiveDate) -> sqlx::Result<(i64, i64)> {
             .await?;
     Ok(row.map_or((0, 0), |(calls, tokens)| (i64::from(calls), tokens)))
 }
+
+/// Watch metadata needed for selector suggestions.
+#[derive(Debug, Clone, FromRow)]
+pub struct WatchSelectorMeta {
+    pub url: String,
+    pub ai_enabled: bool,
+    pub ignore_selectors: Vec<String>,
+    pub extract_mode: String,
+}
+
+/// Change metadata and snapshot ids for one change, used to build a trimmed
+/// DOM outline and validate suggested CSS selectors against the real HTML
+/// document (bodies are loaded via `snapshots::body_with_storage`).
+#[derive(Debug, Clone)]
+pub struct SelectorChangeSource {
+    pub change_id: Uuid,
+    pub diff: String,
+    pub from_snapshot_id: Option<Uuid>,
+    pub to_snapshot_id: Option<Uuid>,
+    pub after_content_type: Option<String>,
+}
+
+#[derive(Debug, FromRow)]
+struct RawSelectorChangeSource {
+    change_id: Uuid,
+    diff_encoding: String,
+    diff: Option<String>,
+    diff_compressed: Option<Vec<u8>>,
+    from_snapshot_id: Option<Uuid>,
+    to_snapshot_id: Option<Uuid>,
+    after_content_type: Option<String>,
+}
+
+pub async fn watch_selector_meta(
+    pool: &PgPool,
+    ws: super::WorkspaceId,
+    watch_id: Uuid,
+) -> sqlx::Result<Option<WatchSelectorMeta>> {
+    sqlx::query_as(
+        "SELECT url, ai_enabled, ignore_selectors, extract_mode FROM watches \
+         WHERE id = $1 AND workspace_id = $2",
+    )
+    .bind(watch_id)
+    .bind(ws)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Load a specific change (or the latest change when `change_id` is `None`)
+/// for `watch_id`, decoding compressed diffs transparently.
+pub async fn selector_change_source(
+    pool: &PgPool,
+    ws: super::WorkspaceId,
+    watch_id: Uuid,
+    change_id: Option<Uuid>,
+) -> sqlx::Result<Option<SelectorChangeSource>> {
+    let raw: Option<RawSelectorChangeSource> = sqlx::query_as(
+        "SELECT c.id AS change_id, c.diff_encoding, c.diff, c.diff_compressed, \
+                c.from_snapshot_id, c.to_snapshot_id, \
+                s_to.content_type AS after_content_type \
+         FROM changes c \
+         JOIN watches w ON w.id = c.watch_id \
+         LEFT JOIN snapshots s_to ON s_to.id = c.to_snapshot_id \
+         WHERE c.watch_id = $1 AND w.workspace_id = $2 \
+           AND ($3::uuid IS NULL OR c.id = $3) \
+         ORDER BY c.created_at DESC, c.id DESC \
+         LIMIT 1",
+    )
+    .bind(watch_id)
+    .bind(ws)
+    .bind(change_id)
+    .fetch_optional(pool)
+    .await?;
+
+    raw.map(|r| {
+        let diff = decode_diff_limited(
+            &r.diff_encoding,
+            r.diff,
+            r.diff_compressed,
+            DEFAULT_MAX_DECOMPRESSED_BYTES,
+        )
+        .map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+        Ok(SelectorChangeSource {
+            change_id: r.change_id,
+            diff,
+            from_snapshot_id: r.from_snapshot_id,
+            to_snapshot_id: r.to_snapshot_id,
+            after_content_type: r.after_content_type,
+        })
+    })
+    .transpose()
+}

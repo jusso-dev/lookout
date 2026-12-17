@@ -148,6 +148,79 @@ async fn slack_channel_posts_blocks_to_the_incoming_webhook() {
 }
 
 #[tokio::test]
+async fn teams_channel_posts_adaptive_card_to_the_incoming_webhook() {
+    let db = test_db!();
+    let server = FixtureServer::start().await;
+    server.script("/workflows/teams", [Step::new(200, "text/plain", "1")]);
+    let watch = insert_watch(&db.pool).await;
+    let url = server.url("/workflows/teams").to_string();
+    insert_channel(
+        &db.pool,
+        "teams",
+        json!({ "host": "127.0.0.1" }),
+        Some(&url),
+        "none",
+    )
+    .await;
+    record_change(&db.pool, watch, "high").await;
+    assert_eq!(
+        dispatcher(&db.pool, alert_config())
+            .run_once()
+            .await
+            .unwrap(),
+        1
+    );
+    let received = server.received("/workflows/teams");
+    assert_eq!(received.len(), 1);
+    let body: Value = serde_json::from_slice(&received[0].body).unwrap();
+    assert_eq!(body["type"], "message");
+    assert_eq!(
+        body["attachments"][0]["contentType"],
+        "application/vnd.microsoft.card.adaptive"
+    );
+    assert_eq!(body["attachments"][0]["content"]["type"], "AdaptiveCard");
+    assert_eq!(
+        body["attachments"][0]["content"]["body"][0]["color"],
+        "Attention"
+    );
+    let text = body.to_string();
+    assert!(!text.contains("<b>") && !text.contains("<i>"), "{text}");
+    assert_eq!(statuses(&db.pool).await[0].1, "sent");
+}
+
+#[tokio::test]
+async fn discord_channel_posts_embed_with_mentions_disabled() {
+    let db = test_db!();
+    let server = FixtureServer::start().await;
+    server.script("/api/webhooks/1/tok", [Step::new(204, "text/plain", "")]);
+    let watch = insert_watch(&db.pool).await;
+    let url = server.url("/api/webhooks/1/tok").to_string();
+    insert_channel(
+        &db.pool,
+        "discord",
+        json!({ "host": "127.0.0.1" }),
+        Some(&url),
+        "none",
+    )
+    .await;
+    record_change(&db.pool, watch, "critical").await;
+    assert_eq!(
+        dispatcher(&db.pool, alert_config())
+            .run_once()
+            .await
+            .unwrap(),
+        1
+    );
+    let received = server.received("/api/webhooks/1/tok");
+    assert_eq!(received.len(), 1);
+    let body: Value = serde_json::from_slice(&received[0].body).unwrap();
+    assert_eq!(body["allowed_mentions"], json!({ "parse": [] }));
+    assert_eq!(body["embeds"][0]["color"], 0xB91C1C);
+    assert_eq!(body["embeds"][0]["fields"][0]["value"], "critical");
+    assert_eq!(statuses(&db.pool).await[0].1, "sent");
+}
+
+#[tokio::test]
 async fn email_channel_sends_plain_and_html_parts() {
     let db = test_db!();
     let sink = SmtpSink::start(None).await;

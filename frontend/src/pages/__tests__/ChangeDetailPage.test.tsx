@@ -207,6 +207,68 @@ describe("Change detail", () => {
       seedDefault();
       renderApp(`/changes/${C1}`);
       expect(await screen.findByText(/AI analysis is off for this instance/)).toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: /Suggested ignore selectors/ })).toBeNull();
+    });
+
+    it("suggests validated ignore selectors and accepts or dismisses them onto the watch", async () => {
+      seedDefault();
+      db.watches[0] = { ...db.watches[0]!, ai_enabled: true };
+      const { user } = renderApp(`/changes/${C1}`, { config: { aiEnabled: true } });
+      const section = await screen.findByRole("region", { name: /Suggested ignore selectors/ });
+      await user.click(
+        await within(section).findByRole("button", { name: "Suggest ignore selectors" }),
+      );
+
+      expect(await within(section).findByText(".live-clock")).toBeInTheDocument();
+      expect(within(section).getByText(/Updated 10:05 UTC/)).toBeInTheDocument();
+      expect(
+        within(section).getByText(/1 invalid or overly broad suggestion was dropped/),
+      ).toBeInTheDocument();
+      await expectNoSeriousA11yViolations();
+
+      // Dismiss second suggestion
+      await user.click(
+        within(section).getByRole("button", {
+          name: "Dismiss selector [data-testid='promo-banner']",
+        }),
+      );
+      expect(within(section).queryByText("[data-testid='promo-banner']")).toBeNull();
+
+      // Accept first suggestion -> adds to watch ignore_selectors
+      await user.click(
+        within(section).getByRole("button", { name: "Accept selector .live-clock" }),
+      );
+      expect(
+        await screen.findByText(
+          /Added ignore selector \.live-clock\. It applies from the next check/,
+        ),
+      ).toBeInTheDocument();
+      expect(db.watches[0].ignore_selectors).toEqual([".live-clock"]);
+      expect(await within(section).findByText("Added")).toBeInTheDocument();
+    });
+
+    it("shows budget exhausted and error states for selector suggestions", async () => {
+      seedDefault();
+      db.watches[0] = { ...db.watches[0]!, ai_enabled: true };
+      server.use(
+        http.post(`${API}/watches/:id/selector-suggestions`, () =>
+          HttpResponse.json(
+            {
+              error: {
+                code: "ai_budget_exhausted",
+                message: "daily AI call budget reached",
+              },
+            },
+            { status: 429 },
+          ),
+        ),
+      );
+      const { user } = renderApp(`/changes/${C1}`, { config: { aiEnabled: true } });
+      const section = await screen.findByRole("region", { name: /Suggested ignore selectors/ });
+      await user.click(
+        await within(section).findByRole("button", { name: "Suggest ignore selectors" }),
+      );
+      expect(await within(section).findByText(/daily AI budget is used up/)).toBeInTheDocument();
     });
   });
 

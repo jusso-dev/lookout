@@ -210,6 +210,8 @@ fn kind_label(kind: &str) -> &'static str {
     match kind {
         "webhook" => "webhook",
         "slack" => "slack",
+        "teams" => "teams",
+        "discord" => "discord",
         "email" => "email",
         _ => "other",
     }

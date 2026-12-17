@@ -101,7 +101,7 @@
       "required": ["name", "kind", "config", "min_severity", "enabled"],
       "properties": {
         "name": { "type": "string" },
-        "kind": { "enum": ["webhook", "slack", "email"] },
+        "kind": { "enum": ["webhook", "slack", "teams", "discord", "email"] },
         "config": { "type": "object" },
         "min_severity": { "enum": ["none", "low", "medium", "high", "critical"] },
         "enabled": { "type": "boolean" }

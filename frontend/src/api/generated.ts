@@ -807,6 +807,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/watches/{id}/selector-suggestions": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Suggest narrow CSS ignore selectors for noisy regions of a watch's latest change */
+    post: operations["op_watches_selector_suggestions"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/watches/{id}/snapshots": {
     parameters: {
       query?: never;
@@ -1344,6 +1361,18 @@ export interface components {
       kind?: string | null;
       timezone?: string | null;
     };
+    SelectorSuggestionsRequest: {
+      /** Format: uuid */
+      change_id?: string | null;
+    };
+    SelectorSuggestionsResponse: {
+      /** Format: uuid */
+      change_id: string;
+      dropped: number;
+      model: string;
+      prompt_version: string;
+      suggestions: components["schemas"]["ValidatedSuggestion"][];
+    };
     SessionItem: {
       /** Format: date-time */
       created_at: string;
@@ -1484,6 +1513,12 @@ export interface components {
       email: string;
       /** Format: uuid */
       id: string;
+    };
+    ValidatedSuggestion: {
+      match_count: number;
+      preview: string;
+      reason: string;
+      selector: string;
     };
     Watch: {
       ai_enabled: boolean;
@@ -4110,6 +4145,87 @@ export interface operations {
       };
       /** @description Watch not found */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+    };
+  };
+  op_watches_selector_suggestions: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Watch ID */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SelectorSuggestionsRequest"];
+      };
+    };
+    responses: {
+      /** @description Validated CSS selector suggestions */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SelectorSuggestionsResponse"];
+        };
+      };
+      /** @description Invalid JSON */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description Watch or change not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description AI disabled or watch has no changes */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description Snapshot is not HTML or unavailable */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description Daily AI call budget exhausted or rate limited */
+      429: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description AI provider failed */
+      502: {
         headers: {
           [name: string]: unknown;
         };

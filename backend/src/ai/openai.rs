@@ -83,9 +83,10 @@ impl OpenAiCompatible {
             "stream": false,
         });
         if let Some(schema) = request.schema() {
+            let name = request.schema_name().unwrap_or("response");
             body["response_format"] = json!({
                 "type": "json_schema",
-                "json_schema": { "name": "classification", "strict": true, "schema": schema },
+                "json_schema": { "name": name, "strict": true, "schema": schema },
             });
         }
         body

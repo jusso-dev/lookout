@@ -142,7 +142,7 @@ impl Modify for SecurityAndProblems {
         (name = "Watches", description = "Monitored URLs, baselines, tags, channels and immediate checks"),
         (name = "Changes", description = "Detected changes, diffs, signals, review state and AI analysis"),
         (name = "Snapshots", description = "Stored snapshot metadata and sandboxed text bodies"),
-        (name = "Channels", description = "Webhook, Slack and email alert channels"),
+        (name = "Channels", description = "Webhook, Slack, Teams, Discord and email alert channels"),
         (name = "Tags", description = "Coloured watch tags and accessible palette"),
         (name = "Storage & Retention", description = "Retention policies, storage usage and on-demand pruning"),
         (name = "Import & Export", description = "Workspace exports, Lookout/changedetection.io imports and bulk add"),
@@ -183,6 +183,7 @@ impl Modify for SecurityAndProblems {
         op_watches_baseline_clear,
         op_watches_snapshots,
         op_watches_changes,
+        op_watches_selector_suggestions,
         op_watches_channels_get,
         op_watches_channels_set,
         op_watches_tags_set,
@@ -294,6 +295,9 @@ impl Modify for SecurityAndProblems {
         SchedulePreviewRequest,
         SchedulePreviewResponse,
         AiStatusSchema,
+        SelectorSuggestionsRequest,
+        ValidatedSuggestionSchema,
+        SelectorSuggestionsResponseSchema,
         RetentionPolicySchema,
         RetentionOverridesSchema,
         RetentionResolvedSchema,
@@ -972,6 +976,30 @@ struct AiStatusSchema {
 }
 
 #[derive(Serialize, ToSchema)]
+struct SelectorSuggestionsRequest {
+    change_id: Option<Uuid>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[schema(as = ValidatedSuggestion)]
+struct ValidatedSuggestionSchema {
+    selector: String,
+    reason: String,
+    match_count: usize,
+    preview: String,
+}
+
+#[derive(Serialize, ToSchema)]
+#[schema(as = SelectorSuggestionsResponse)]
+struct SelectorSuggestionsResponseSchema {
+    change_id: Uuid,
+    suggestions: Vec<ValidatedSuggestionSchema>,
+    dropped: usize,
+    model: String,
+    prompt_version: String,
+}
+
+#[derive(Serialize, ToSchema)]
 #[schema(as = RetentionPolicy)]
 struct RetentionPolicySchema {
     days: u32,
@@ -1591,6 +1619,26 @@ fn op_watches_snapshots() {}
     )
 )]
 fn op_watches_changes() {}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/watches/{id}/selector-suggestions",
+    tag = "AI",
+    summary = "Suggest narrow CSS ignore selectors for noisy regions of a watch's latest change",
+    security(("bearer_auth" = []), ("session_cookie" = [], "csrf_token" = [])),
+    params(("id" = Uuid, Path, description = "Watch ID")),
+    request_body = SelectorSuggestionsRequest,
+    responses(
+        (status = 200, description = "Validated CSS selector suggestions", body = SelectorSuggestionsResponseSchema),
+        (status = 400, description = "Invalid JSON", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 404, description = "Watch or change not found", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 409, description = "AI disabled or watch has no changes", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 422, description = "Snapshot is not HTML or unavailable", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 429, description = "Daily AI call budget exhausted or rate limited", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 502, description = "AI provider failed", content_type = "application/problem+json", body = ProblemDetails),
+    )
+)]
+fn op_watches_selector_suggestions() {}
 
 #[utoipa::path(
     get,

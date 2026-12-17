@@ -24,11 +24,11 @@ use crate::db::channels::{
 use crate::db::deliveries::{self, Delivery};
 use crate::signals::Severity;
 
-/// Channel kinds. A webhook has a URL and a signing secret; a Slack channel
-/// has an incoming webhook URL (stored encrypted, since it is a credential);
-/// an email channel has a list of recipients (`to`) and uses the server in
-/// `LOOKOUT_SMTP_URL`.
-const KINDS: &[&str] = &["webhook", "slack", "email"];
+/// Channel kinds. A webhook has a URL and a signing secret; Slack, Teams and
+/// Discord channels have an incoming webhook URL (stored encrypted, since it
+/// is a credential); an email channel has a list of recipients (`to`) and uses
+/// the server in `LOOKOUT_SMTP_URL`.
+const KINDS: &[&str] = &["webhook", "slack", "teams", "discord", "email"];
 const MIN_SECRET_LEN: usize = 16;
 const MAX_SECRET_LEN: usize = 512;
 const MAX_CHANNELS_PER_WATCH: usize = 50;
@@ -125,7 +125,10 @@ pub async fn create(
         .as_deref()
         .map(|kind| Settings::read(&mut errors, kind, &body, true));
     let name = match &body.name {
-        None | Some(Value::Null) => settings.as_ref().map(Settings::default_name),
+        None | Some(Value::Null) => kind
+            .as_deref()
+            .zip(settings.as_ref())
+            .map(|(k, s)| s.default_name(k)),
         Some(v) => errors.check("name", validate_name(v)),
     };
     errors.into_result()?;
@@ -191,10 +194,16 @@ impl Settings {
                     secret: need(creating, errors, "secret", &body.secret, validate_secret),
                 }
             }
-            "slack" => {
+            "slack" | "teams" | "discord" => {
                 unused(errors, "to", &body.to);
                 unused(errors, "secret", &body.secret);
-                let url = need(creating, errors, "url", &body.url, validate_slack_url);
+                let url = need(
+                    creating,
+                    errors,
+                    "url",
+                    &body.url,
+                    validate_incoming_webhook_url,
+                );
                 Self {
                     config: url.as_ref().map(|u| json!({ "host": host_of(u) })),
                     secret: url,
@@ -213,7 +222,7 @@ impl Settings {
         }
     }
 
-    fn default_name(&self) -> String {
+    fn default_name(&self, kind: &str) -> String {
         let config = self.config.as_ref();
         if let Some(url) = config.and_then(|c| c.get("url")).and_then(Value::as_str) {
             return default_name(url);
@@ -225,7 +234,11 @@ impl Settings {
         {
             return format!("Email to {first}");
         }
-        "Slack".into()
+        match kind {
+            "teams" => "Teams".into(),
+            "discord" => "Discord".into(),
+            _ => "Slack".into(),
+        }
     }
 }
 pub async fn get(
@@ -465,7 +478,7 @@ fn default_name(url: &str) -> String {
 fn validate_kind(value: &Value, state: &AppState) -> Result<String, String> {
     let kind = value.as_str().ok_or("must be a string")?;
     if !KINDS.contains(&kind) {
-        return Err("must be webhook, slack or email".into());
+        return Err("must be webhook, slack, teams, discord or email".into());
     }
     if !state.alerting.supports(kind) {
         return Err(format!(
@@ -475,9 +488,10 @@ fn validate_kind(value: &Value, state: &AppState) -> Result<String, String> {
     Ok(kind.to_owned())
 }
 
-/// A Slack incoming webhook: https only. Any host is accepted (Slack-
-/// compatible receivers exist); the SSRF guard still applies when sending.
-fn validate_slack_url(value: &Value) -> Result<String, String> {
+/// An incoming webhook (Slack, Teams or Discord): https only. Any host is
+/// accepted (compatible receivers and custom relays exist); the SSRF guard
+/// still applies when sending.
+fn validate_incoming_webhook_url(value: &Value) -> Result<String, String> {
     let url = validate_url(value)?;
     if !url.starts_with("https://") {
         return Err("must be an https URL".into());
@@ -530,9 +544,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slack_and_recipient_rules() {
-        assert!(validate_slack_url(&json!("https://hooks.slack.com/services/T/B/x")).is_ok());
-        assert!(validate_slack_url(&json!("http://hooks.slack.com/x")).is_err());
+    fn incoming_webhook_and_recipient_rules() {
+        assert!(
+            validate_incoming_webhook_url(&json!("https://hooks.slack.com/services/T/B/x")).is_ok()
+        );
+        assert!(
+            validate_incoming_webhook_url(&json!(
+                "https://discord.com/api/webhooks/123456789/token"
+            ))
+            .is_ok()
+        );
+        assert!(
+            validate_incoming_webhook_url(&json!(
+                "https://prod-00.eastus.logic.azure.com/workflows/abc"
+            ))
+            .is_ok()
+        );
+        assert!(validate_incoming_webhook_url(&json!("http://hooks.slack.com/x")).is_err());
         assert_eq!(
             validate_recipients(&json!([" ops@example.com "])).unwrap(),
             vec!["ops@example.com"]
