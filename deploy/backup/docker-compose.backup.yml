@@ -1,0 +1,69 @@
+# Scheduled PostgreSQL backups for Lookout (#94).
+#
+#   docker compose -f docker-compose.yml -f deploy/backup/docker-compose.backup.yml up -d
+#
+# Uses the same digest-pinned Postgres 17 image as `db` so pg_dump and pg_restore
+# always match the server major version. Writes custom-format dumps and .sha256
+# checksums to ./backups (override with LOOKOUT_BACKUP_DIR), verifies every archive
+# with `pg_restore --list`, and retains the newest LOOKOUT_BACKUP_KEEP dumps.
+#
+# Also back up LOOKOUT_SECRET_KEY (and any reverse proxy certificate volumes)
+# separately. See docs/operations.md#backups.
+
+services:
+  backup:
+    image: docker.io/library/postgres:17.12-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s
+    environment:
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:-lookout}
+      PGDATABASE: ${POSTGRES_DB:-lookout}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      BACKUP_INTERVAL_SECS: ${LOOKOUT_BACKUP_INTERVAL_SECS:-86400}
+      BACKUP_KEEP: ${LOOKOUT_BACKUP_KEEP:-14}
+    volumes:
+      - ${LOOKOUT_BACKUP_DIR:-./backups}:/backups
+    tmpfs:
+      - /tmp:size=16m
+    networks: [backend]
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint:
+      - /bin/sh
+      - -eu
+      - -c
+      - |
+        trap 'exit 0' TERM INT
+        while true; do
+          ts=$$(date -u +%Y%m%d-%H%M%SZ)
+          out="/backups/lookout-$${ts}.dump"
+          tmp="/backups/.lookout-$${ts}.dump.tmp"
+          umask 077
+          pg_dump --format=custom --no-owner --no-acl -f "$$tmp"
+          pg_restore --list "$$tmp" >/dev/null
+          mv "$$tmp" "$$out"
+          (cd /backups && sha256sum -- "lookout-$${ts}.dump") > "$${out}.sha256"
+          echo "backup: wrote $${out} (verified)"
+          # Prune older dumps beyond BACKUP_KEEP
+          ls -1t /backups/lookout-*.dump 2>/dev/null | tail -n +"$$((BACKUP_KEEP + 1))" | while IFS= read -r old; do
+            rm -f "$$old" "$${old}.sha256"
+          done
+          sleep "$$BACKUP_INTERVAL_SECS" &
+          wait $$!
+        done
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

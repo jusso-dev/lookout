@@ -5,7 +5,7 @@ container, Postgres, and the Docker Compose stack, run by one organisation on
 infrastructure it controls. It is reviewed before each minor release and
 whenever a change adds an outbound request, an input parser, a secret or a
 trust boundary. Report vulnerabilities privately as described in
-[SECURITY.md](../SECURITY.md).
+[SECURITY.md](https://github.com/jusso-dev/lookout/blob/main/SECURITY.md).
 
 Status words: **in place** (shipped and tested), **partial** (some of the
 control exists), **planned** (an open issue owns it).

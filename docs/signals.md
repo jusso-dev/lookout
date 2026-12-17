@@ -163,9 +163,9 @@ the watch has filters the check is recorded as an error.
 `backend/tests/fixtures/defacement` holds synthetic clean and defaced page
 pairs. `cargo test --test corpus` runs every rule over them, fails if too
 many clean pairs or too few defaced pairs are flagged, and checks the
-committed [report](../backend/tests/fixtures/defacement/REPORT.md) is up to
+committed [report](https://github.com/jusso-dev/lookout/blob/main/backend/tests/fixtures/defacement/REPORT.md) is up to
 date. CI adds the report to the job summary. See the corpus
-[README](../backend/tests/fixtures/defacement/README.md) for how to update it.
+[README](https://github.com/jusso-dev/lookout/blob/main/backend/tests/fixtures/defacement/README.md) for how to update it.
 
 ## Adding a rule
 

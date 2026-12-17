@@ -190,7 +190,7 @@ For maintainers, a bad published release:
 
 ## Repository settings an admin must set
 
-These cannot be committed; see also [branch-protection.md](branch-protection.md).
+These cannot be committed; see also [maintainers.md](maintainers.md).
 
 - **Packages:** after the first push from `main`, open each package
   (`lookout-backend`, `lookout-web`), set visibility to public and link it

@@ -119,3 +119,4 @@ jobs:
           docker compose -f docker-compose.yml -f docker-compose.test.yml config --quiet
           docker compose -f docker-compose.yml -f deploy/caddy/docker-compose.caddy.yml config --quiet
           docker compose -f docker-compose.yml -f deploy/traefik/docker-compose.traefik.yml config --quiet
+          docker compose -f docker-compose.yml -f deploy/backup/docker-compose.backup.yml config --quiet
