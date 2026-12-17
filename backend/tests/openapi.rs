@@ -134,6 +134,10 @@ fn openapi_spec_is_valid_3_1_and_covers_all_public_routes() {
         ("get", "/api/v1/auth/session"),
         ("post", "/api/v1/auth/setup"),
         ("post", "/api/v1/auth/login"),
+        ("post", "/api/v1/auth/password-reset/request"),
+        ("post", "/api/v1/auth/password-reset/confirm"),
+        ("get", "/api/v1/auth/oidc/start"),
+        ("get", "/api/v1/auth/oidc/callback"),
         ("get", "/api/v1/openapi.json"),
     ] {
         assert!(

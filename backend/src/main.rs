@@ -33,6 +33,11 @@ enum Command {
         #[arg(long)]
         email: String,
     },
+    /// Operator administration commands (e.g. `lookout admin reset-password`).
+    Admin {
+        #[command(subcommand)]
+        command: AdminCommand,
+    },
     /// GET a URL and exit 0 on a 2xx response, 1 otherwise.
     Healthcheck {
         #[arg(long, default_value = healthcheck::DEFAULT_URL)]
@@ -46,6 +51,16 @@ enum Command {
         /// Print the Markdown reference of every environment variable.
         #[arg(long, required = true)]
         print_reference: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum AdminCommand {
+    /// Set a user's password from stdin, end their sessions and lift any
+    /// sign-in lockout. For when SMTP is not configured or an owner is locked out.
+    ResetPassword {
+        #[arg(long)]
+        email: String,
     },
 }
 
@@ -102,7 +117,10 @@ async fn run(command: Command) -> Result<(), BoxError> {
             tracing::info!("migrations applied");
             Ok(())
         }
-        Command::ResetPassword { email } => reset_password(&config, &email).await,
+        Command::ResetPassword { email }
+        | Command::Admin {
+            command: AdminCommand::ResetPassword { email },
+        } => reset_password(&config, &email).await,
         Command::Healthcheck { .. } | Command::Config { .. } => {
             unreachable!("handled before config is loaded")
         }
@@ -190,7 +208,22 @@ async fn reset_password(config: &Config, email: &str) -> Result<(), BoxError> {
         .await?
         .ok_or_else(|| format!("no user with email {email}"))?;
     let hash = lookout::auth::hash_password(password).await;
-    db::auth::set_password(&pool, user.id, &hash, None, None).await?;
+    let ws = db::auth::user_primary_workspace(&pool, user.id).await?;
+    db::auth::set_password(
+        &pool,
+        user.id,
+        &hash,
+        None,
+        None,
+        Some(db::auth::AuditWrite {
+            actor: db::audit::Actor::system(ws, None, None),
+            action: "auth.password_reset_cli",
+            target_type: "user",
+            target_id: Some(user.id),
+            details: serde_json::json!({ "source": "cli" }),
+        }),
+    )
+    .await?;
     db::auth::unlock(&pool, &lookout::auth::email_key(email)).await?;
     tracing::info!(user_id = %user.id, "password reset from the command line");
     Ok(())

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useApi } from "../../api/context";
 import { keys } from "../../api/keys";
-import type { Role, SessionState } from "../../api/types";
+import type { AuditQuery, Role, SessionState } from "../../api/types";
 
 /** Who is signed in, the auth mode and the CSRF token. Public endpoint. */
 export function useSession() {
@@ -18,6 +18,7 @@ function useAdoptSession() {
   const qc = useQueryClient();
   return (session: SessionState) => {
     qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "auth" });
+    qc.removeQueries({ queryKey: ["auth", "audit"] });
     void qc.invalidateQueries({ queryKey: ["auth"] });
     qc.setQueryData(keys.session(), session);
   };
@@ -145,5 +146,29 @@ export function useRemoveMember() {
   return useMutation({
     mutationFn: api.removeMember,
     onSuccess: () => void qc.invalidateQueries({ queryKey: keys.members() }),
+  });
+}
+
+export function useRequestPasswordReset() {
+  const api = useApi();
+  return useMutation({ mutationFn: api.requestPasswordReset });
+}
+
+export function useConfirmPasswordReset() {
+  const api = useApi();
+  return useMutation({ mutationFn: api.confirmPasswordReset });
+}
+
+export function useAuditLog(query: AuditQuery, enabled = true) {
+  const api = useApi();
+  const session = useSession();
+  const scope = {
+    userId: session.data?.user?.id ?? null,
+    workspaceId: session.data?.workspace?.id ?? null,
+  };
+  return useQuery({
+    queryKey: keys.audit(scope, query),
+    queryFn: ({ signal }) => api.listAudit(query, signal),
+    enabled,
   });
 }

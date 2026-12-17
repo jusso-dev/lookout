@@ -19,6 +19,20 @@ export const routes: RouteObject[] = [
     lazy: async () => ({ Component: (await import("./pages/auth/SetupPage")).SetupPage }),
   },
   {
+    path: "/forgot-password",
+    errorElement: <RouteError />,
+    lazy: async () => ({
+      Component: (await import("./pages/auth/ForgotPasswordPage")).ForgotPasswordPage,
+    }),
+  },
+  {
+    path: "/reset-password",
+    errorElement: <RouteError />,
+    lazy: async () => ({
+      Component: (await import("./pages/auth/ResetPasswordPage")).ResetPasswordPage,
+    }),
+  },
+  {
     path: "/",
     element: (
       <RequireAuth>
@@ -102,6 +116,12 @@ export const routes: RouteObject[] = [
             path: "account/members",
             lazy: async () => ({
               Component: (await import("./pages/auth/MembersPage")).MembersPage,
+            }),
+          },
+          {
+            path: "account/audit",
+            lazy: async () => ({
+              Component: (await import("./pages/auth/AuditLogPage")).AuditLogPage,
             }),
           },
           {

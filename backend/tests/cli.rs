@@ -18,6 +18,7 @@ fn every_subcommand_has_help() {
         "migrate",
         "healthcheck",
         "reset-password",
+        "admin",
     ] {
         let out = lookout().args([sub, "--help"]).output().unwrap();
         assert!(out.status.success(), "{sub} --help failed");
@@ -173,4 +174,62 @@ async fn reset_password_sets_a_new_password_and_unlocks() {
         .await
         .unwrap();
     assert_eq!(locks, 0);
+
+    // Also works via `lookout admin reset-password`, ends sessions and records an audit entry.
+    let second_password = lookout::auth::random_secret();
+    let user_id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO sessions (id, token_hash, user_id, workspace_id, csrf_token, expires_at) \
+         VALUES (gen_random_uuid(), $1, $2, '00000000-0000-0000-0000-000000000001', 'c', now() + interval '1 hour')",
+    )
+    .bind(lookout::auth::sha256("sess-secret"))
+    .bind(user_id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let url = db.url.clone();
+    let stdin_line = format!("{second_password}\n");
+    let out = tokio::task::spawn_blocking(move || {
+        let mut child = lookout()
+            .args(["admin", "reset-password", "--email", "o@example.com"])
+            .env_remove("DATABASE_URL_FILE")
+            .env("DATABASE_URL", url)
+            .env("LOOKOUT_LOG_FORMAT", "json")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin_line.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    })
+    .await
+    .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert!(!stdout.contains(&second_password));
+    let hash: String = sqlx::query_scalar("SELECT password_hash FROM users")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(lookout::auth::verify_password(&second_password, Some(&hash)).await);
+    let remaining_sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining_sessions, 0);
+    let cli_audits: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_entries WHERE action = 'auth.password_reset_cli'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(cli_audits, 2);
 }

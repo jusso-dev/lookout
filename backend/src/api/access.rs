@@ -26,6 +26,7 @@ use crate::auth::{AuthMode, Role, TOKEN_PREFIX, sha256};
 use crate::db::{self, WorkspaceId};
 
 pub const SESSION_COOKIE: &str = "lookout_session";
+pub const OIDC_STATE_COOKIE: &str = "lookout_oidc_state";
 pub static X_CSRF_TOKEN: HeaderName = HeaderName::from_static("x-csrf-token");
 
 /// Minimum role per route, by method and route template (relative to
@@ -101,6 +102,7 @@ pub const POLICY: &[(&str, &str, Role)] = &[
     ("POST", "/members", Role::Owner),
     ("PATCH", "/members/{id}", Role::Owner),
     ("DELETE", "/members/{id}", Role::Owner),
+    ("GET", "/audit", Role::Owner),
 ];
 
 /// Routes that change the whole instance rather than one workspace. They
@@ -156,6 +158,8 @@ pub struct Access {
     /// `None` only when auth is off.
     pub user_id: Option<Uuid>,
     pub via: Via,
+    /// Client IP resolved using `LOOKOUT_TRUSTED_PROXIES`, for the audit trail.
+    pub ip: Option<IpAddr>,
 }
 
 impl Access {
@@ -164,6 +168,7 @@ impl Access {
         crate::db::audit::Actor {
             workspace: Some(self.workspace),
             user: self.user_id,
+            ip: self.ip,
         }
     }
 
@@ -241,10 +246,15 @@ pub async fn require(
         tracing::error!(route, method = %request.method(), "route has no access policy");
         return reject_cleanly(request, ApiError::forbidden()).await;
     };
-    let (access, csrf) = match authenticate(&state, request.headers()).await {
+    let client_ip = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| super::limit::client_ip(&state.auth.trusted_proxies, c.0.ip(), request.headers()));
+    let (mut access, csrf) = match authenticate(&state, request.headers()).await {
         Ok(pair) => pair,
         Err(err) => return reject_cleanly(request, err).await,
     };
+    access.ip = client_ip;
     if let Some(stored) = csrf
         && !is_safe(request.method())
         && let Err(err) = check_csrf(request.headers(), &stored)
@@ -303,15 +313,26 @@ async fn authenticate(
             role: Role::Owner,
             user_id: None,
             via: Via::Open,
+            ip: None,
         };
         return Ok((access, None));
     }
     let (principal, via): (_, fn(Uuid) -> Via) = match bearer(headers) {
-        Some(token) if token.starts_with(TOKEN_PREFIX) => (
-            db::auth::token(&state.pool, &sha256(token)).await?,
-            Via::Token,
-        ),
-        Some(_) => (None, Via::Token),
+        Some(token) if token.starts_with(TOKEN_PREFIX) => {
+            let p = db::auth::token(&state.pool, &sha256(token)).await?;
+            crate::metrics::METRICS
+                .token_auth
+                .get_or_create(&[("outcome", if p.is_some() { "ok" } else { "invalid" })])
+                .inc();
+            (p, Via::Token)
+        }
+        Some(_) => {
+            crate::metrics::METRICS
+                .token_auth
+                .get_or_create(&[("outcome", "invalid")])
+                .inc();
+            (None, Via::Token)
+        }
         None => match session_cookie(headers) {
             Some(secret) => (
                 db::auth::session(&state.pool, &sha256(secret)).await?,
@@ -326,6 +347,7 @@ async fn authenticate(
         role: p.role,
         user_id: Some(p.user_id),
         via: via(p.id),
+        ip: None,
     };
     Ok((access, p.csrf_token))
 }
@@ -354,17 +376,27 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .filter(|t| !t.is_empty())
 }
 
-/// The session secret from the `Cookie` header.
-pub fn session_cookie(headers: &HeaderMap) -> Option<&str> {
+/// A named cookie value from the `Cookie` header.
+pub fn cookie_value<'a>(headers: &'a HeaderMap, target: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(name, _)| *name == SESSION_COOKIE)
+        .find(|(name, _)| *name == target)
         .map(|(_, value)| value)
         .filter(|v| !v.is_empty())
+}
+
+/// The session secret from the `Cookie` header.
+pub fn session_cookie(headers: &HeaderMap) -> Option<&str> {
+    cookie_value(headers, SESSION_COOKIE)
+}
+
+/// The OIDC state binding secret from the `Cookie` header.
+pub fn oidc_state_cookie(headers: &HeaderMap) -> Option<&str> {
+    cookie_value(headers, OIDC_STATE_COOKIE)
 }
 
 /// `Set-Cookie` for a new session, or to clear it when `value` is `None`.
@@ -380,6 +412,23 @@ pub fn session_set_cookie(state: &AppState, value: Option<&str>) -> String {
             state.auth.session_ttl.as_secs()
         ),
         None => format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}"),
+    }
+}
+
+/// `Set-Cookie` for the short-lived OIDC login CSRF binding cookie.
+pub fn oidc_state_set_cookie(state: &AppState, value: Option<&str>, max_age_secs: u64) -> String {
+    let secure = if state.auth.cookie_secure {
+        "; Secure"
+    } else {
+        ""
+    };
+    match value {
+        Some(v) => format!(
+            "{OIDC_STATE_COOKIE}={v}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}{secure}"
+        ),
+        None => {
+            format!("{OIDC_STATE_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}")
+        }
     }
 }
 
@@ -447,6 +496,7 @@ mod tests {
             role,
             user_id: None,
             via: Via::Open,
+            ip: None,
         };
         assert!(admin(WorkspaceId::DEFAULT, Role::Owner).is_instance_admin());
         assert!(!admin(WorkspaceId::DEFAULT, Role::Editor).is_instance_admin());

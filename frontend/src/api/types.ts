@@ -202,8 +202,24 @@ export type MemberList = Schemas["MemberList"];
 export type SetupInput = Schemas["SetupRequest"];
 export type LoginInput = Schemas["LoginRequest"];
 export type PasswordInput = Schemas["PasswordRequest"];
+export type PasswordResetRequestInput = Schemas["PasswordResetRequest"];
+export type PasswordResetAccepted = Schemas["PasswordResetAccepted"];
+export type PasswordResetConfirmInput = Schemas["PasswordResetConfirmRequest"];
 export type CreateTokenInput = Schemas["CreateTokenRequest"];
 export type AddMemberInput = Schemas["AddMemberRequest"];
+export type AuditEntry = Schemas["AuditEntry"];
+export type AuditList = Schemas["AuditList"];
+
+export interface AuditQuery {
+  action?: string | null;
+  actor_id?: string | null;
+  target_type?: string | null;
+  target_id?: string | null;
+  since?: string | null;
+  until?: string | null;
+  cursor?: string | null;
+  limit?: number;
+}
 
 export interface Items<T> {
   items: T[];

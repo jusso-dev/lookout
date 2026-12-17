@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::AppState;
+use super::access::Access;
 use super::error::{ApiError, FieldErrors};
 use super::etag;
 use super::extract::{
@@ -108,9 +109,10 @@ pub async fn list(
 
 pub async fn create(
     State(state): State<AppState>,
-    ws: WorkspaceId,
+    access: Access,
     Json(body): Json<ChannelBody>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let ws = access.workspace;
     let mut errors = FieldErrors::default();
     let kind = required(&mut errors, "kind", &body.kind, |v| {
         validate_kind(v, &state)
@@ -150,6 +152,15 @@ pub async fn create(
         enabled: enabled.unwrap_or(true),
     };
     let channel = channels::create(&state.pool, ws, &new).await?;
+    crate::db::audit::record(
+        &state.pool,
+        access.actor(),
+        "channel.created",
+        "channel",
+        Some(channel.id),
+        &json!({ "name": channel.name, "kind": channel.kind }),
+    )
+    .await?;
     let location = format!("/api/v1/channels/{}", channel.id);
     let tag = etag::channel(channel.id, channel.updated_at);
     Ok((
@@ -257,11 +268,12 @@ pub async fn get(
 
 pub async fn update(
     State(state): State<AppState>,
-    ws: WorkspaceId,
+    access: Access,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     Json(body): Json<ChannelBody>,
 ) -> Result<Response, ApiError> {
+    let ws = access.workspace;
     let mut tx = state.pool.begin().await?;
     let current = channels::lock(&mut tx, ws, id)
         .await?
@@ -296,6 +308,15 @@ pub async fn update(
     let updated = channels::update_on(&mut tx, ws, id, &patch)
         .await?
         .ok_or_else(|| ApiError::not_found("channel"))?;
+    crate::db::audit::record(
+        &mut *tx,
+        access.actor(),
+        "channel.updated",
+        "channel",
+        Some(id),
+        &json!({ "name": updated.name, "kind": updated.kind, "enabled": updated.enabled }),
+    )
+    .await?;
     tx.commit().await?;
     let new_etag = etag::channel(updated.id, updated.updated_at);
     Ok(([(header::ETAG, new_etag)], Json(updated)).into_response())
@@ -303,10 +324,19 @@ pub async fn update(
 
 pub async fn delete(
     State(state): State<AppState>,
-    ws: WorkspaceId,
+    access: Access,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    if channels::delete(&state.pool, ws, id).await? {
+    if channels::delete(&state.pool, access.workspace, id).await? {
+        crate::db::audit::record(
+            &state.pool,
+            access.actor(),
+            "channel.deleted",
+            "channel",
+            Some(id),
+            &json!({}),
+        )
+        .await?;
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::not_found("channel"))

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use axum::http::HeaderValue;
 
-use crate::auth::{AuthConfig, AuthMode};
+use crate::auth::{AuthConfig, AuthMode, OidcConfig, OidcTokenAuthMethod, Role};
 use ipnet::IpNet;
 
 use crate::crypto::{Keyring, SecretKey};
@@ -659,26 +659,97 @@ fn parse_origins(value: &str) -> Result<Vec<HeaderValue>, String> {
         .collect()
 }
 
-/// `LOOKOUT_AUTH_MODE` and the session and sign-in settings. Cookies are
+/// `LOOKOUT_AUTH_MODE` and the session, sign-in and OIDC settings. Cookies are
 /// `Secure` by default when the public URL is https.
 fn auth_config<E: Env>(
     r: &Reader<'_, E>,
     public_url: &url::Url,
 ) -> Result<AuthConfig, ConfigError> {
     let defaults = AuthConfig::default();
+    let mode = r.parse_with("LOOKOUT_AUTH_MODE", defaults.mode, |v| match v {
+        "password" => Ok(AuthMode::Password),
+        "oidc" => Ok(AuthMode::Oidc),
+        "none" => Ok(AuthMode::None),
+        _ => Err("expected password, oidc or none".into()),
+    })?;
+    let oidc = oidc_config(r, mode)?;
     Ok(AuthConfig {
-        mode: r.parse_with("LOOKOUT_AUTH_MODE", defaults.mode, |v| match v {
-            "password" => Ok(AuthMode::Password),
-            "none" => Ok(AuthMode::None),
-            "oidc" => Err("oidc is not supported yet; use password or none".into()),
-            _ => Err("expected password or none".into()),
-        })?,
+        mode,
         session_ttl: secs(3600 * r.bounded("LOOKOUT_SESSION_TTL_HOURS", 168, 1, 8760)?),
         cookie_secure: r.parse("LOOKOUT_COOKIE_SECURE", public_url.scheme() == "https")?,
         login_max_attempts: r.bounded("LOOKOUT_LOGIN_MAX_ATTEMPTS", 10, 1, 1000)?,
         lockout: secs(60 * r.bounded("LOOKOUT_LOGIN_LOCKOUT_MINUTES", 15, 1, 1440)?),
+        password_reset_ttl: secs(
+            60 * r.bounded("LOOKOUT_PASSWORD_RESET_TTL_MINUTES", 60, 5, 1440)?,
+        ),
+        password_reset_allow_insecure_smtp: r
+            .parse("LOOKOUT_PASSWORD_RESET_ALLOW_INSECURE_SMTP", false)?,
         trusted_proxies: Vec::new(),
+        oidc,
     })
+}
+
+fn oidc_config<E: Env>(
+    r: &Reader<'_, E>,
+    mode: AuthMode,
+) -> Result<Option<OidcConfig>, ConfigError> {
+    let issuer = r.parse_with("LOOKOUT_OIDC_ISSUER", None, |v| {
+        let url = url::Url::parse(v).map_err(|e| e.to_string())?;
+        if url.scheme() != "https" || url.host().is_none() {
+            return Err("must be an https URL".into());
+        }
+        if !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err("must not contain credentials, query or fragment".into());
+        }
+        Ok(Some(v.to_owned()))
+    })?;
+    let client_id = r.raw("LOOKOUT_OIDC_CLIENT_ID").map(|s| s.trim().to_owned());
+    let client_secret = r.optional_secret("LOOKOUT_OIDC_CLIENT_SECRET")?;
+    let token_auth_method = r.parse_with(
+        "LOOKOUT_OIDC_TOKEN_AUTH_METHOD",
+        OidcTokenAuthMethod::ClientSecretBasic,
+        |v| match v {
+            "client_secret_basic" => Ok(OidcTokenAuthMethod::ClientSecretBasic),
+            "client_secret_post" => Ok(OidcTokenAuthMethod::ClientSecretPost),
+            _ => Err("expected client_secret_basic or client_secret_post".into()),
+        },
+    )?;
+    let scopes = r.parse("LOOKOUT_OIDC_SCOPES", "openid email profile".to_owned())?;
+    let allow_signup = r.parse("LOOKOUT_OIDC_ALLOW_SIGNUP", false)?;
+    let default_role = r.parse_with("LOOKOUT_OIDC_DEFAULT_ROLE", Role::Viewer, |v| {
+        Role::parse(v).ok_or_else(|| "expected viewer, editor or owner".into())
+    })?;
+    let provider_name = r.parse("LOOKOUT_OIDC_PROVIDER_NAME", "OIDC".to_owned())?;
+
+    let configured = issuer.is_some() || client_id.is_some();
+    if mode == AuthMode::Oidc || configured {
+        let Some(issuer) = issuer else {
+            return Err(ConfigError::Missing {
+                var: "LOOKOUT_OIDC_ISSUER (OIDC sign-in is enabled)".into(),
+            });
+        };
+        let Some(client_id) = client_id else {
+            return Err(ConfigError::Missing {
+                var: "LOOKOUT_OIDC_CLIENT_ID (OIDC sign-in is enabled)".into(),
+            });
+        };
+        return Ok(Some(OidcConfig {
+            issuer,
+            client_id,
+            client_secret,
+            token_auth_method,
+            scopes,
+            allow_signup,
+            default_role,
+            provider_name,
+            allow_insecure_http_loopback_for_tests: false,
+        }));
+    }
+    Ok(None)
 }
 
 /// `LOOKOUT_SECRET_KEY` (required in production) and, during a rotation,
@@ -1470,9 +1541,10 @@ mod tests {
         assert_eq!(c.auth.login_max_attempts, 3);
         assert_eq!(c.auth.lockout, Duration::from_secs(120));
         for (var, value) in [
-            ("LOOKOUT_AUTH_MODE", "oidc"),
             ("LOOKOUT_AUTH_MODE", "off"),
             ("LOOKOUT_LOGIN_MAX_ATTEMPTS", "0"),
+            ("LOOKOUT_PASSWORD_RESET_TTL_MINUTES", "1"),
+            ("LOOKOUT_OIDC_DEFAULT_ROLE", "admin"),
         ] {
             let err = Config::load(&env(&[DB, (var, value)])).unwrap_err();
             assert!(
@@ -1480,6 +1552,39 @@ mod tests {
                 "{err}"
             );
         }
+        // OIDC mode requires issuer and client id.
+        assert!(matches!(
+            Config::load(&env(&[DB, ("LOOKOUT_AUTH_MODE", "oidc")])).unwrap_err(),
+            ConfigError::Missing { .. }
+        ));
+        let mut secret_file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(secret_file, "oidc-client-secret-value").unwrap();
+        let c = Config::load(&env(&[
+            DB,
+            ("LOOKOUT_AUTH_MODE", "oidc"),
+            ("LOOKOUT_OIDC_ISSUER", "https://idp.example.com/dex"),
+            ("LOOKOUT_OIDC_CLIENT_ID", "lookout-web"),
+            (
+                "LOOKOUT_OIDC_CLIENT_SECRET_FILE",
+                secret_file.path().to_str().unwrap(),
+            ),
+            ("LOOKOUT_OIDC_ALLOW_SIGNUP", "true"),
+            ("LOOKOUT_OIDC_DEFAULT_ROLE", "editor"),
+            ("LOOKOUT_OIDC_PROVIDER_NAME", "Acme SSO"),
+        ]))
+        .unwrap();
+        assert_eq!(c.auth.mode, AuthMode::Oidc);
+        let oidc = c.auth.oidc.as_ref().unwrap();
+        assert_eq!(oidc.issuer, "https://idp.example.com/dex");
+        assert_eq!(oidc.client_id, "lookout-web");
+        assert_eq!(
+            oidc.client_secret.as_ref().unwrap().expose(),
+            "oidc-client-secret-value"
+        );
+        assert!(oidc.allow_signup);
+        assert_eq!(oidc.default_role, Role::Editor);
+        assert_eq!(oidc.provider_name, "Acme SSO");
+        assert!(!format!("{c:?}").contains("oidc-client-secret-value"));
     }
 
     #[test]

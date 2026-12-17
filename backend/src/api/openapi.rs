@@ -208,6 +208,10 @@ impl Modify for SecurityAndProblems {
         op_auth_setup,
         op_auth_login,
         op_auth_logout,
+        op_auth_password_reset_request,
+        op_auth_password_reset_confirm,
+        op_auth_oidc_start,
+        op_auth_oidc_callback,
         // Account
         op_me,
         op_me_password,
@@ -222,6 +226,7 @@ impl Modify for SecurityAndProblems {
         op_members_add,
         op_members_update,
         op_members_remove,
+        op_audit_list,
         // Watches
         op_watches_list,
         op_watches_create,
@@ -295,6 +300,9 @@ impl Modify for SecurityAndProblems {
         SessionStateSchema,
         SetupRequest,
         LoginRequest,
+        PasswordResetRequest,
+        PasswordResetAcceptedSchema,
+        PasswordResetConfirmRequest,
         MeSchema,
         PasswordRequest,
         SessionItemSchema,
@@ -309,6 +317,8 @@ impl Modify for SecurityAndProblems {
         MemberListSchema,
         AddMemberRequest,
         UpdateMemberRoleRequest,
+        AuditEntrySchema,
+        AuditListSchema,
         TagRefSchema,
         TriggerRulesSchema,
         RequestOptionsSchema,
@@ -390,6 +400,7 @@ enum RoleSchema {
 #[serde(rename_all = "lowercase")]
 enum AuthModeSchema {
     Password,
+    Oidc,
     None,
 }
 
@@ -441,10 +452,52 @@ struct SessionStateSchema {
     authenticated: bool,
     auth_mode: AuthModeSchema,
     setup_required: bool,
+    password_reset_enabled: bool,
+    oidc_enabled: bool,
+    oidc_provider_name: Option<String>,
     user: Option<UserSchema>,
     workspace: Option<WorkspaceRefSchema>,
     role: Option<RoleSchema>,
     csrf_token: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct PasswordResetRequest {
+    email: String,
+}
+
+#[derive(Serialize, ToSchema)]
+#[schema(as = PasswordResetAccepted)]
+struct PasswordResetAcceptedSchema {
+    message: String,
+}
+
+#[derive(Serialize, ToSchema)]
+struct PasswordResetConfirmRequest {
+    token: String,
+    new_password: String,
+}
+
+#[derive(Serialize, ToSchema)]
+#[schema(as = AuditEntry)]
+struct AuditEntrySchema {
+    id: Uuid,
+    workspace_id: Option<Uuid>,
+    actor_id: Option<Uuid>,
+    actor_email: Option<String>,
+    action: String,
+    target_type: String,
+    target_id: Option<Uuid>,
+    ip: Option<String>,
+    details: Value,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[schema(as = AuditList)]
+struct AuditListSchema {
+    items: Vec<AuditEntrySchema>,
+    next_cursor: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1317,6 +1370,94 @@ fn op_auth_login() {}
     )
 )]
 fn op_auth_logout() {}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/password-reset/request",
+    tag = "Auth",
+    summary = "Request a password reset email",
+    description = "Sends a single-use expiring password reset link when SMTP is configured. Always returns 202 to avoid enumerating accounts.",
+    request_body = PasswordResetRequest,
+    responses(
+        (status = 202, description = "Reset request accepted", body = PasswordResetAcceptedSchema),
+        (status = 400, description = "Validation failed, password sign-in disabled, or SMTP not configured", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 429, description = "Too many reset requests", content_type = "application/problem+json", body = ProblemDetails),
+    )
+)]
+fn op_auth_password_reset_request() {}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/password-reset/confirm",
+    tag = "Auth",
+    summary = "Confirm a password reset with a single-use token",
+    description = "Consumes a single-use reset token, updates the password, revokes all active sessions and lifts any login lockout.",
+    request_body = PasswordResetConfirmRequest,
+    responses(
+        (status = 204, description = "Password reset completed"),
+        (status = 400, description = "Validation failed or invalid/expired reset token", content_type = "application/problem+json", body = ProblemDetails),
+    )
+)]
+fn op_auth_password_reset_confirm() {}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/auth/oidc/start",
+    tag = "Auth",
+    summary = "Start OpenID Connect Authorization Code + PKCE sign-in",
+    params(
+        ("next" = Option<String>, Query, description = "Safe relative in-app path to redirect to after sign-in"),
+    ),
+    responses(
+        (status = 302, description = "Redirect to the identity provider authorisation endpoint"),
+        (status = 400, description = "OIDC or auth disabled", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 502, description = "Could not contact identity provider", content_type = "application/problem+json", body = ProblemDetails),
+    )
+)]
+fn op_auth_oidc_start() {}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/auth/oidc/callback",
+    tag = "Auth",
+    summary = "Complete OpenID Connect Authorization Code + PKCE sign-in",
+    params(
+        ("code" = Option<String>, Query, description = "Authorisation code from the identity provider"),
+        ("state" = Option<String>, Query, description = "Opaque CSRF state parameter"),
+        ("error" = Option<String>, Query, description = "Optional error code returned by the provider"),
+    ),
+    responses(
+        (status = 302, description = "Redirect to the application with a session cookie, or to /login with an error code"),
+        (status = 400, description = "OIDC or auth disabled", content_type = "application/problem+json", body = ProblemDetails),
+    )
+)]
+fn op_auth_oidc_callback() {}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/audit",
+    tag = "Account",
+    summary = "List workspace audit log entries (owner only)",
+    description = "Returns workspace-scoped audit entries newest first with keyset cursor pagination. Instance admins (owners of the Default workspace) also see instance-wide entries.",
+    security(("bearer_auth" = []), ("session_cookie" = [])),
+    params(
+        ("action" = Option<String>, Query, description = "Exact action name (for example `auth.login`, `watch.deleted`)"),
+        ("actor_id" = Option<Uuid>, Query, description = "Filter by acting user UUID"),
+        ("target_type" = Option<String>, Query, description = "Filter by target type (for example `watch`, `member`, `api_token`, `user`, `channel`, `instance`)"),
+        ("target_id" = Option<Uuid>, Query, description = "Filter by target UUID"),
+        ("since" = Option<DateTime<Utc>>, Query, description = "Include entries at or after this RFC 3339 timestamp"),
+        ("until" = Option<DateTime<Utc>>, Query, description = "Include entries at or before this RFC 3339 timestamp"),
+        ("limit" = Option<u32>, Query, description = "Page size (1..=LOOKOUT_API_MAX_PAGE_SIZE, default 50)"),
+        ("cursor" = Option<String>, Query, description = "Opaque cursor from a previous page"),
+    ),
+    responses(
+        (status = 200, description = "Paginated audit entries", body = AuditListSchema),
+        (status = 400, description = "Invalid query or cursor", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 401, description = "Unauthenticated", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 403, description = "Owner role required", content_type = "application/problem+json", body = ProblemDetails),
+    )
+)]
+fn op_audit_list() {}
 
 // --- Account ---
 

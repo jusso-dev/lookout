@@ -2,6 +2,7 @@ import type { ApiClient, Query } from "./client";
 import type { paths } from "./generated";
 import type {
   AddMemberInput,
+  AuditQuery,
   BulkImportInput,
   ChannelCreateInput,
   ChannelUpdateInput,
@@ -9,6 +10,8 @@ import type {
   FilterPreviewInput,
   LoginInput,
   PasswordInput,
+  PasswordResetConfirmInput,
+  PasswordResetRequestInput,
   RetentionOverrides,
   Role,
   SchedulePreviewInput,
@@ -234,6 +237,10 @@ export function createEndpoints(client: ApiClient) {
     setup: (body: SetupInput) => call("post", "/auth/setup", { body }),
     login: (body: LoginInput) => call("post", "/auth/login", { body }),
     logout: () => call("post", "/auth/logout"),
+    requestPasswordReset: (body: PasswordResetRequestInput) =>
+      call("post", "/auth/password-reset/request", { body }),
+    confirmPasswordReset: (body: PasswordResetConfirmInput) =>
+      call("post", "/auth/password-reset/confirm", { body }),
     getMe: (signal?: Signal) => call("get", "/me", { signal }),
     changePassword: (body: PasswordInput) => call("post", "/me/password", { body }),
     listSessions: (signal?: Signal) => call("get", "/me/sessions", { signal }),
@@ -249,6 +256,7 @@ export function createEndpoints(client: ApiClient) {
     updateMember: (userId: string, role: Role) =>
       call("patch", "/members/{id}", { params: { id: userId }, body: { role } }),
     removeMember: (userId: string) => call("delete", "/members/{id}", { params: { id: userId } }),
+    listAudit: (q: AuditQuery, signal?: Signal) => call("get", "/audit", { query: q, signal }),
   };
 }
 

@@ -52,6 +52,9 @@ pub struct Metrics {
     pub render_duration: Histogram,
     pub render_failures: Family<Labels, Counter>,
     pub browser_pool_in_use: Gauge,
+    pub logins: Family<Labels, Counter>,
+    pub token_auth: Family<Labels, Counter>,
+    pub lockouts: Counter,
     registry: Registry,
 }
 
@@ -194,6 +197,24 @@ impl Metrics {
             "Browser sidecar render slots currently in use",
             browser_pool_in_use.clone(),
         );
+        let logins = Family::<Labels, Counter>::default();
+        registry.register(
+            "logins",
+            "Sign-in attempts, by outcome (success, failed, locked, oidc_success, oidc_failed)",
+            logins.clone(),
+        );
+        let token_auth = Family::<Labels, Counter>::default();
+        registry.register(
+            "token_auth",
+            "API bearer token authentication checks, by outcome (ok, invalid)",
+            token_auth.clone(),
+        );
+        let lockouts = Counter::default();
+        registry.register(
+            "lockouts",
+            "Account or IP sign-in lockouts triggered",
+            lockouts.clone(),
+        );
         Self {
             checks,
             check_duration,
@@ -217,6 +238,9 @@ impl Metrics {
             render_duration,
             render_failures,
             browser_pool_in_use,
+            logins,
+            token_auth,
+            lockouts,
             registry,
         }
     }

@@ -23,12 +23,22 @@ Read by `lookout serve` (api), `lookout worker` and `lookout migrate`. In compos
 | `DATABASE_URL` | **required** | api, worker, migrate | Postgres connection URL. Percent-encode reserved characters in the password, or use `DATABASE_URL_FILE`. **Secret:** also `DATABASE_URL_FILE`. |
 | `LOOKOUT_BIND` | `0.0.0.0:8080` | api | Address and port the HTTP API listens on. |
 | `LOOKOUT_PUBLIC_URL` | `http://localhost:8080/` | api, worker | External URL of the UI, used for links in alerts. http or https, no query or fragment. |
-| `LOOKOUT_AUTH_MODE` | `password` | api | `password` (accounts, sessions and API tokens) or `none` (no sign-in; everyone is owner of the default workspace). See docs/auth.md. |
+| `LOOKOUT_AUTH_MODE` | `password` | api | `password` (accounts, sessions and API tokens; optionally alongside OIDC), `oidc` (OpenID Connect sign-in only) or `none` (no sign-in; everyone is owner of the default workspace). See docs/auth.md. |
 | `LOOKOUT_ALLOW_INSECURE` | `false` | api | Allow `LOOKOUT_AUTH_MODE=none` on a non-loopback `LOOKOUT_BIND` or with `LOOKOUT_ENV=production`. Only for instances reachable from a trusted network. |
 | `LOOKOUT_SESSION_TTL_HOURS` | `168` | api | How long a sign-in lasts, in hours (1 to 8760). |
 | `LOOKOUT_COOKIE_SECURE` | `true` when `LOOKOUT_PUBLIC_URL` is https, else `false` | api | `Secure` flag on the `lookout_session` cookie. |
 | `LOOKOUT_LOGIN_MAX_ATTEMPTS` | `10` | api | Failed sign-ins per account within the lockout window before it is locked. Per client IP the limit is five times this. |
 | `LOOKOUT_LOGIN_LOCKOUT_MINUTES` | `15` | api | Window for counting failed sign-ins, and how long a lockout lasts (1 to 1440). |
+| `LOOKOUT_PASSWORD_RESET_TTL_MINUTES` | `60` | api | How long an emailed password reset link stays valid, in minutes (5 to 1440). |
+| `LOOKOUT_PASSWORD_RESET_ALLOW_INSECURE_SMTP` | `false` | api | Allow sending password reset links over plaintext `smtp://` without TLS (for a trusted local relay only). By default reset emails require `smtps://` or `smtp://...?tls=required`. |
+| `LOOKOUT_OIDC_ISSUER` | unset | api | OpenID Connect provider HTTPS issuer URL (for example `https://accounts.google.com` or `https://idp.example.com/dex`). Required when `LOOKOUT_AUTH_MODE=oidc`; may also be set alongside `password` mode. |
+| `LOOKOUT_OIDC_CLIENT_ID` | unset | api | OAuth 2.0 / OIDC client ID registered with the identity provider. Required when `LOOKOUT_OIDC_ISSUER` is set or `LOOKOUT_AUTH_MODE=oidc`. |
+| `LOOKOUT_OIDC_CLIENT_SECRET` | unset | api | Optional OIDC client secret for confidential clients. Leave unset for public PKCE-only clients. **Secret:** also `LOOKOUT_OIDC_CLIENT_SECRET_FILE`. |
+| `LOOKOUT_OIDC_TOKEN_AUTH_METHOD` | `client_secret_basic` | api | Token endpoint authentication method when `LOOKOUT_OIDC_CLIENT_SECRET` is set (`client_secret_basic` or `client_secret_post`). Ignored for public PKCE clients. |
+| `LOOKOUT_OIDC_SCOPES` | `openid email profile` | api | Space-separated scopes requested during OIDC authorisation. |
+| `LOOKOUT_OIDC_ALLOW_SIGNUP` | `false` | api | Create a Lookout user on first OIDC sign-in when no account with that email exists yet. The first user on an empty instance becomes owner of the Default workspace; later users get `LOOKOUT_OIDC_DEFAULT_ROLE`. |
+| `LOOKOUT_OIDC_DEFAULT_ROLE` | `viewer` | api | Role in the Default workspace for users created automatically by OIDC sign-in (`viewer`, `editor` or `owner`). |
+| `LOOKOUT_OIDC_PROVIDER_NAME` | `OIDC` | api | Display label shown on the sign-in page button (for example `Entra ID`, `Google` or `Authentik`). |
 | `LOOKOUT_CORS_ORIGIN` | unset | api | Comma-separated origins (for example `https://lookout.example.com`) allowed to call the API from a browser. Only needed when the UI is served from another origin. |
 | `LOOKOUT_API_MAX_PAGE_SIZE` | `200` | api | Largest `limit` a list endpoint accepts (1 to 1000). |
 | `LOOKOUT_API_DOCS_ENABLED` | `true` | api | Serve interactive API docs at `/api/docs` and the OpenAPI 3.1 spec at `/api/v1/openapi.json`. Set `false` to return 404 on both. |

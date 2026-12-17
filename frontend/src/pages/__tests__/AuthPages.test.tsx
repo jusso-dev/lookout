@@ -222,3 +222,104 @@ describe("members page", () => {
     expect(screen.queryByRole("combobox", { name: /Role for/ })).not.toBeInTheDocument();
   });
 });
+
+describe("password reset pages (#83)", () => {
+  it("shows forgot-password link when SMTP is enabled and sends a non-enumerating request", async () => {
+    db.session = signedOut(false, { password_reset_enabled: true });
+    const { user } = renderApp("/login");
+    await screen.findByRole("heading", { level: 1, name: "Sign in to Lookout" });
+    await user.click(screen.getByRole("link", { name: "Forgot password?" }));
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Reset your password" }),
+    ).toBeInTheDocument();
+    await expectNoSeriousA11yViolations();
+
+    await user.type(screen.getByLabelText(/^Email/), "owner@example.com");
+    await user.click(screen.getByRole("button", { name: "Send reset link" }));
+    expect(await screen.findByText(/If an account with that email exists/)).toBeInTheDocument();
+  });
+
+  it("explains the admin CLI fallback when SMTP is not configured", async () => {
+    db.session = signedOut(false, { password_reset_enabled: false });
+    renderApp("/forgot-password");
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Reset your password" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/lookout admin reset-password/)).toBeInTheDocument();
+    await expectNoSeriousA11yViolations();
+  });
+
+  it("resets the password using the token from the URL and rejects reuse", async () => {
+    db.session = signedOut(false, { password_reset_enabled: true });
+    const { user } = renderApp("/reset-password?token=valid-reset-token-1234567890");
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Choose a new password" }),
+    ).toBeInTheDocument();
+    await expectNoSeriousA11yViolations();
+
+    await user.type(screen.getByLabelText(/^New password/), "a brand new reset password");
+    await user.type(screen.getByLabelText(/^Confirm new password/), "a brand new reset password");
+    await user.click(screen.getByRole("button", { name: "Update password" }));
+    expect(await screen.findByText(/password has been updated/i)).toBeInTheDocument();
+    expect(passwordMatches("a brand new reset password")).toBe(true);
+  });
+});
+
+describe("OIDC sign-in UI (#84)", () => {
+  it("shows OIDC-only sign-in button and error messages in oidc mode", async () => {
+    db.session = signedOut(false, {
+      auth_mode: "oidc",
+      oidc_enabled: true,
+      oidc_provider_name: "Acme SSO",
+    });
+    renderApp("/login?error=oidc_signup_disabled&next=%2Fwatches");
+    await screen.findByRole("heading", { level: 1, name: "Sign in to Lookout" });
+    const btn = screen.getByRole("link", { name: "Sign in with Acme SSO" });
+    expect(btn).toHaveAttribute(
+      "href",
+      expect.stringContaining("/auth/oidc/start?next=%2Fwatches"),
+    );
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+    expect(screen.getByText(/No Lookout account exists/)).toBeInTheDocument();
+    await expectNoSeriousA11yViolations();
+  });
+
+  it("shows both password form and OIDC button when OIDC is enabled alongside password mode", async () => {
+    db.session = signedOut(false, {
+      auth_mode: "password",
+      oidc_enabled: true,
+      oidc_provider_name: "Google",
+    });
+    renderApp("/login");
+    await screen.findByRole("heading", { level: 1, name: "Sign in to Lookout" });
+    expect(screen.getByRole("link", { name: "Sign in with Google" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Password")).toBeInTheDocument();
+  });
+});
+
+describe("audit log page (#85)", () => {
+  it("displays entries, filters by action and target, and passes axe", async () => {
+    const { user } = renderApp("/account/audit");
+    expect(await screen.findByRole("heading", { level: 1, name: "Audit log" })).toBeInTheDocument();
+    const table = await screen.findByRole("table");
+    expect(within(table).getByText("auth.login")).toBeInTheDocument();
+    expect(within(table).getByText("watch.deleted")).toBeInTheDocument();
+    await expectNoSeriousA11yViolations();
+
+    await user.selectOptions(screen.getByLabelText("Action"), "watch.deleted");
+    await waitFor(() => {
+      expect(within(screen.getByRole("table")).queryByText("auth.login")).not.toBeInTheDocument();
+    });
+    expect(within(screen.getByRole("table")).getByText("watch.deleted")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(await within(screen.getByRole("table")).findByText("auth.login")).toBeInTheDocument();
+  });
+
+  it("blocks non-owners from viewing the audit log", async () => {
+    db.session = { ...db.session, role: "viewer" };
+    renderApp("/account/audit");
+    expect(await screen.findByText("Owner access required")).toBeInTheDocument();
+  });
+});

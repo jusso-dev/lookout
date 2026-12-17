@@ -2,6 +2,7 @@
 
 pub mod access;
 pub mod ai;
+pub mod audit;
 pub mod auth;
 pub mod changes;
 pub mod channels;
@@ -12,6 +13,7 @@ pub mod events;
 pub mod extract;
 pub mod idempotency;
 pub mod limit;
+pub mod oidc;
 pub mod openapi;
 pub mod preview;
 pub mod request_id;
@@ -139,6 +141,7 @@ pub fn router_with_limits(
         .route("/import/jobs", get(transfer::jobs))
         .route("/import/jobs/{id}", get(transfer::job))
         .route("/events", get(events::stream))
+        .route("/audit", get(audit::list))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed);
     // Every route above and in `auth::protected` needs a session or token
@@ -169,6 +172,16 @@ pub fn router_with_limits(
         limit::RateLimiter::new(limits.rate_limit_per_min, limits.trusted_proxies.clone()),
         limit::middleware,
     ));
+    let v1 = match state.auth.oidc.clone() {
+        Some(cfg) => match crate::oidc::OidcClient::new(cfg) {
+            Ok(client) => v1.layer(axum::Extension(client)),
+            Err(e) => {
+                tracing::error!(error = %e, "failed to initialise OIDC HTTP client");
+                v1
+            }
+        },
+        None => v1,
+    };
 
     // Outermost last: request id wraps everything (so panics and 429s carry
     // one), then the panic catcher, then CORS, then the body limit.

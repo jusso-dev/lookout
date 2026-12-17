@@ -30,10 +30,18 @@ export function AccountPage() {
   if (session.auth_mode === "none") {
     return (
       <>
-        <PageHeader title={t("account.title")} />
+        <PageHeader
+          title={t("account.title")}
+          actions={
+            <Link to="/account/audit" variant="button">
+              {t("account.auditLogLink")}
+            </Link>
+          }
+        />
         <p className="muted">
           {t("account.disabledPrefix")} <code>LOOKOUT_AUTH_MODE=none</code>.{" "}
-          {t("account.disabledMiddle")} <code>password</code> {t("account.disabledSuffix")}
+          {t("account.disabledMiddle")} <code>password</code> {t("account.disabledOr")}{" "}
+          <code>oidc</code> {t("account.disabledSuffix")}
         </p>
       </>
     );
@@ -50,12 +58,17 @@ export function AccountPage() {
             <Link to="/account/members" variant="button">
               {t("account.membersLink")}
             </Link>
+            {session.role === "owner" ? (
+              <Link to="/account/audit" variant="button">
+                {t("account.auditLogLink")}
+              </Link>
+            ) : null}
           </>
         }
       />
       <div className="stack">
         <Profile />
-        <PasswordForm />
+        {session.auth_mode === "password" ? <PasswordForm /> : null}
         <Sessions />
         {session.role === "owner" ? <NewWorkspace /> : null}
       </div>

@@ -1,6 +1,7 @@
 import type {
   AiStatusInfo,
   ApiToken,
+  AuditEntry,
   Channel,
   ChangeDetail,
   Delivery,
@@ -59,6 +60,10 @@ export interface Db {
   csrfSeen: (string | null)[];
   /** Workspaces the signed-in user belongs to. */
   workspaces: Workspace[];
+  /** Audit log entries returned by `GET /api/v1/audit`. */
+  auditEntries: AuditEntry[];
+  /** Valid single-use password reset token in MSW tests. */
+  resetToken: string | null;
 }
 
 export { MOCK_PASSWORD } from "./credentials";
@@ -71,6 +76,9 @@ export function ownerSession(overrides: Partial<SessionState> = {}): SessionStat
     authenticated: true,
     auth_mode: "password",
     setup_required: false,
+    password_reset_enabled: false,
+    oidc_enabled: false,
+    oidc_provider_name: null,
     user: { id: "u-owner", email: "owner@example.com", display_name: "Olive Owner" },
     workspace: { id: "00000000-0000-0000-0000-000000000001", name: "Default" },
     role: "owner",
@@ -79,15 +87,22 @@ export function ownerSession(overrides: Partial<SessionState> = {}): SessionStat
   };
 }
 
-export function signedOut(setupRequired = false): SessionState {
+export function signedOut(
+  setupRequired = false,
+  overrides: Partial<SessionState> = {},
+): SessionState {
   return {
     authenticated: false,
     auth_mode: "password",
     setup_required: setupRequired,
+    password_reset_enabled: false,
+    oidc_enabled: false,
+    oidc_provider_name: null,
     user: null,
     workspace: null,
     role: null,
     csrf_token: null,
+    ...overrides,
   };
 }
 
@@ -140,6 +155,33 @@ function empty(): Db {
     ],
     csrfSeen: [],
     workspaces: [{ id: "00000000-0000-0000-0000-000000000001", name: "Default", role: "owner" }],
+    auditEntries: [
+      {
+        id: "aud-1",
+        workspace_id: "00000000-0000-0000-0000-000000000001",
+        actor_id: "u-owner",
+        actor_email: "owner@example.com",
+        action: "auth.login",
+        target_type: "user",
+        target_id: "u-owner",
+        ip: "203.0.113.5",
+        details: { method: "password" },
+        created_at: "2026-12-11T10:00:00Z",
+      },
+      {
+        id: "aud-2",
+        workspace_id: "00000000-0000-0000-0000-000000000001",
+        actor_id: "u-owner",
+        actor_email: "owner@example.com",
+        action: "watch.deleted",
+        target_type: "watch",
+        target_id: "11111111-1111-4111-8111-111111111111",
+        ip: "203.0.113.5",
+        details: { name: "Old watch" },
+        created_at: "2026-12-10T09:00:00Z",
+      },
+    ],
+    resetToken: "valid-reset-token-1234567890",
   };
 }
 
