@@ -443,6 +443,10 @@ pub async fn prune_with_store(
         "prune finished"
     );
     if !dry_run {
+        let expired_keys = crate::db::idempotency::prune_expired(pool).await?;
+        if expired_keys > 0 {
+            tracing::debug!(expired_keys, "pruned expired idempotency keys");
+        }
         let details = serde_json::to_value(&report).expect("serialisable");
         settings::put(pool, LAST_RUN_KEY, &details).await?;
         let removed = report.changes

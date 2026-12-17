@@ -1425,6 +1425,8 @@ const UNSCOPED_ROUTES: &[(&str, &str)] = &[
     ("POST", "/channels"),
     ("GET", "/changes"),
     ("GET", "/changes/export"),
+    // SSE stream has no object id; cross-workspace isolation is verified in tests/api_v1.rs.
+    ("GET", "/events"),
     ("GET", "/tags"),
     ("POST", "/tags"),
     ("GET", "/export"),

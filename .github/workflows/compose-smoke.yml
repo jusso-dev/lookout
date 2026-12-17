@@ -68,6 +68,18 @@ jobs:
           cache-from: type=gha,scope=web
           cache-to: type=gha,scope=web,mode=max
 
+      - name: Build CLI image (lookoutctl)
+        if: steps.present.outputs.yes == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: backend
+          target: cli
+          load: true
+          push: false
+          tags: ghcr.io/jusso-dev/lookout-cli:${{ env.LOOKOUT_VERSION }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,scope=backend,mode=max
+
       - name: Image sizes
         if: steps.present.outputs.yes == 'true'
         run: |
@@ -197,6 +209,32 @@ jobs:
           LOOKOUT_TOKEN=$(cat "$RUNNER_TEMP/lookout-token")
           export LOOKOUT_TOKEN
           scripts/test-backup-restore.sh "http://localhost:${LOOKOUT_WEB_PORT}"
+
+      # #126: CLI lookoutctl integration test against the live Compose stack
+      # using the distroless lookout-cli container image.
+      - name: CLI lookoutctl end to end
+        if: steps.present.outputs.yes == 'true'
+        run: |
+          LOOKOUT_TOKEN=$(cat "$RUNNER_TEMP/lookout-token")
+          export LOOKOUT_TOKEN
+          LOOKOUTCTL_IMAGE="ghcr.io/jusso-dev/lookout-cli:${LOOKOUT_VERSION}" \
+            scripts/e2e-cli.sh "http://localhost:${LOOKOUT_WEB_PORT}" http://127.0.0.1:8090
+
+      # #127: OpenAPI 3.1 contract tests with Schemathesis against the live stack.
+      - name: Install Schemathesis
+        if: steps.present.outputs.yes == 'true'
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/schemathesis-venv"
+          "$RUNNER_TEMP/schemathesis-venv/bin/pip" install --quiet "schemathesis>=4,<5"
+          echo "$RUNNER_TEMP/schemathesis-venv/bin" >> "$GITHUB_PATH"
+
+      - name: OpenAPI contract tests (Schemathesis)
+        if: steps.present.outputs.yes == 'true'
+        run: |
+          LOOKOUT_TOKEN=$(cat "$RUNNER_TEMP/lookout-token")
+          export LOOKOUT_TOKEN
+          scripts/contract-test.sh "http://localhost:${LOOKOUT_WEB_PORT}"
 
       # #80: behind web (and a TLS proxy, simulated by trusting the runner's
       # route into the stack), different clients get different lockouts.

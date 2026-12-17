@@ -48,6 +48,9 @@ on:
       web-digest:
         description: Digest of the web multi-arch manifest
         value: ${{ jobs.merge.outputs.web-digest }}
+      cli-digest:
+        description: Digest of the cli multi-arch manifest
+        value: ${{ jobs.merge.outputs.cli-digest }}
 
 permissions:
   contents: read
@@ -73,16 +76,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [backend, web]
+        image: [backend, web, cli]
         arch: [amd64, arm64]
         include:
           - image: backend
             context: backend
+            target: runtime
             # Size budgets (#199): Epic 17 says api < 120 MB, web < 60 MB.
             budget_mb: 120
           - image: web
             context: frontend
+            target: ""
             budget_mb: 60
+          - image: cli
+            context: backend
+            target: cli
+            budget_mb: 50
           - arch: amd64
             runner: ubuntu-latest
           - arch: arm64
@@ -119,6 +128,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context }}
+          target: ${{ matrix.target }}
           platforms: linux/${{ matrix.arch }}
           load: true
           push: false
@@ -143,6 +153,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context }}
+          target: ${{ matrix.target }}
           platforms: linux/${{ matrix.arch }}
           build-args: |
             LOOKOUT_BUILD_ID=${{ github.sha }}
@@ -184,10 +195,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [backend, web]
+        image: [backend, web, cli]
     outputs:
       backend-digest: ${{ steps.out.outputs.backend-digest }}
       web-digest: ${{ steps.out.outputs.web-digest }}
+      cli-digest: ${{ steps.out.outputs.cli-digest }}
     steps:
       - name: Download digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -309,7 +321,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [backend, web]
+        image: [backend, web, cli]
     env:
       TRIVY_VERSION: 0.77.0
       TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
@@ -409,7 +421,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [backend, web]
+        image: [backend, web, cli]
     steps:
       - name: Download published reference
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

@@ -1,8 +1,8 @@
 //! `/api/v1/watches`: CRUD, check-now and per-watch snapshots and changes.
 
 use axum::extract::State;
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -11,6 +11,7 @@ use super::AppState;
 use super::access::Access;
 use super::changes::ChangeList;
 use super::error::{ApiError, FieldErrors};
+use super::etag;
 use super::extract::{
     Json, Path, Query, optional_bool, optional_uuid, page_size, parse_cursor, parse_watch_cursor,
 };
@@ -348,9 +349,10 @@ pub async fn create(
         .await?
         .ok_or_else(ApiError::internal)?;
     let location = format!("/api/v1/watches/{}", watch.id);
+    let tag = etag::watch(watch.id, watch.updated_at);
     Ok((
         StatusCode::CREATED,
-        [(axum::http::header::LOCATION, location)],
+        [(header::LOCATION, location), (header::ETAG, tag)],
         Json(watch),
     ))
 }
@@ -378,24 +380,28 @@ pub async fn get(
     State(state): State<AppState>,
     ws: WorkspaceId,
     Path(id): Path<Uuid>,
-) -> Result<Json<Watch>, ApiError> {
-    watches::get(&state.pool, ws, id)
+) -> Result<Response, ApiError> {
+    let watch = watches::get(&state.pool, ws, id)
         .await?
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found("watch"))
+        .ok_or_else(|| ApiError::not_found("watch"))?;
+    let tag = etag::watch(watch.id, watch.updated_at);
+    Ok(([(header::ETAG, tag)], Json(watch)).into_response())
 }
 
 pub async fn update(
     State(state): State<AppState>,
     access: Access,
     Path(id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<WatchBody>,
-) -> Result<Json<Watch>, ApiError> {
+) -> Result<Response, ApiError> {
     let ws = access.workspace;
     let mut tx = state.pool.begin().await?;
     let stored = watches::lock_config(&mut tx, ws, id)
         .await?
         .ok_or_else(|| ApiError::not_found("watch"))?;
+    let current_etag = etag::watch(id, stored.updated_at);
+    etag::check_if_match(&headers, &current_etag)?;
     let mut config = stored.config.clone();
     let mut errors = FieldErrors::default();
     apply(&body, &mut config, id, Rules::new(&state), &mut errors);
@@ -426,10 +432,11 @@ pub async fn update(
     if allowlist_changed {
         tracing::info!(watch_id = %id, hosts = ?config.script_allowlist, "script allowlist changed");
     }
-    watches::get(&state.pool, ws, id)
+    let watch = watches::get(&state.pool, ws, id)
         .await?
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found("watch"))
+        .ok_or_else(|| ApiError::not_found("watch"))?;
+    let new_etag = etag::watch(watch.id, watch.updated_at);
+    Ok(([(header::ETAG, new_etag)], Json(watch)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -444,12 +451,13 @@ pub async fn set_baseline(
     ws: WorkspaceId,
     Path(id): Path<Uuid>,
     Json(body): Json<SetBaseline>,
-) -> Result<Json<Watch>, ApiError> {
+) -> Result<Response, ApiError> {
     match watches::set_baseline(&state.pool, ws, id, body.snapshot_id).await? {
         None => Err(ApiError::not_found("watch")),
         Some(Ok(watch)) => {
             tracing::info!(watch_id = %id, snapshot_id = %body.snapshot_id, "trusted baseline set");
-            Ok(Json(watch))
+            let tag = etag::watch(watch.id, watch.updated_at);
+            Ok(([(header::ETAG, tag)], Json(watch)).into_response())
         }
         Some(Err(())) => {
             let mut fields = FieldErrors::default();
@@ -464,11 +472,12 @@ pub async fn clear_baseline(
     State(state): State<AppState>,
     ws: WorkspaceId,
     Path(id): Path<Uuid>,
-) -> Result<Json<Watch>, ApiError> {
-    watches::clear_baseline(&state.pool, ws, id)
+) -> Result<Response, ApiError> {
+    let watch = watches::clear_baseline(&state.pool, ws, id)
         .await?
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found("watch"))
+        .ok_or_else(|| ApiError::not_found("watch"))?;
+    let tag = etag::watch(watch.id, watch.updated_at);
+    Ok(([(header::ETAG, tag)], Json(watch)).into_response())
 }
 
 /// Hard delete: the watch, its snapshots, changes and deliveries, and its
@@ -522,7 +531,7 @@ pub async fn set_tags(
     ws: WorkspaceId,
     Path(id): Path<Uuid>,
     Json(body): Json<SetTags>,
-) -> Result<Json<Watch>, ApiError> {
+) -> Result<Response, ApiError> {
     let invalid = |message: String| {
         let mut errors = FieldErrors::default();
         errors.add("tag_ids", message);

@@ -180,6 +180,20 @@ pub const ENV_VARS: &[EnvVar] = &[
         "Serve interactive API docs at `/api/docs` and the OpenAPI 3.1 spec at `/api/v1/openapi.json`. Set `false` to return 404 on both.",
     ),
     var(
+        "LOOKOUT_SSE_MAX_CONNECTIONS_PER_TOKEN",
+        Backend,
+        "api",
+        Value("5"),
+        "Maximum concurrent `/api/v1/events` SSE streams per API token or session (1 to 100).",
+    ),
+    var(
+        "LOOKOUT_SSE_HEARTBEAT_SECS",
+        Backend,
+        "api",
+        Value("15"),
+        "Seconds between SSE heartbeat comments on `/api/v1/events` (1 to 300).",
+    ),
+    var(
         "LOOKOUT_LOG_FORMAT",
         Backend,
         AW,

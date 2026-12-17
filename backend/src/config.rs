@@ -154,6 +154,12 @@ pub struct ApiLimits {
     pub trusted_proxies: Vec<IpNet>,
     /// Serve `/api/docs` and `/api/v1/openapi.json` (`LOOKOUT_API_DOCS_ENABLED`).
     pub docs_enabled: bool,
+    /// Concurrent SSE streams allowed per API token/session (`LOOKOUT_SSE_MAX_CONNECTIONS_PER_TOKEN`).
+    pub sse_max_connections_per_token: usize,
+    /// Interval between SSE heartbeat comments (`LOOKOUT_SSE_HEARTBEAT_SECS`).
+    pub sse_heartbeat: Duration,
+    /// Fallback DB poll interval for SSE streams alongside Postgres LISTEN/NOTIFY.
+    pub sse_poll_interval: Duration,
 }
 
 impl Default for ApiLimits {
@@ -163,6 +169,9 @@ impl Default for ApiLimits {
             max_request_bytes: 64 * 1024,
             trusted_proxies: Vec::new(),
             docs_enabled: true,
+            sse_max_connections_per_token: 5,
+            sse_heartbeat: Duration::from_secs(15),
+            sse_poll_interval: Duration::from_secs(1),
         }
     }
 }
@@ -502,6 +511,14 @@ impl Config {
                     parse_networks,
                 )?,
                 docs_enabled: r.parse("LOOKOUT_API_DOCS_ENABLED", true)?,
+                sse_max_connections_per_token: r.bounded(
+                    "LOOKOUT_SSE_MAX_CONNECTIONS_PER_TOKEN",
+                    5,
+                    1,
+                    100,
+                )?,
+                sse_heartbeat: secs(r.bounded("LOOKOUT_SSE_HEARTBEAT_SECS", 15, 1, 300)?),
+                sse_poll_interval: Duration::from_secs(1),
             },
             metrics: MetricsConfig {
                 bind: r.parse_with("LOOKOUT_METRICS_BIND", None, |v| {

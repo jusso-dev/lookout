@@ -679,6 +679,7 @@ pub struct Locked {
     #[sqlx(flatten)]
     pub config: WatchConfig,
     pub last_checked_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
 }
 
 pub async fn lock_config(
@@ -689,7 +690,7 @@ pub async fn lock_config(
     sqlx::query_as(concat!(
         "SELECT ",
         config_columns!(),
-        ", w.last_checked_at FROM watches w WHERE w.id = $1 AND w.workspace_id = $2 FOR UPDATE"
+        ", w.last_checked_at, w.updated_at FROM watches w WHERE w.id = $1 AND w.workspace_id = $2 FOR UPDATE"
     ))
     .bind(id)
     .bind(ws)
@@ -717,7 +718,7 @@ pub async fn write_config(
              ai_enabled = $26, \
              include_empty_checks = CASE WHEN include_selectors = $6 \
                  THEN include_empty_checks ELSE 0 END, \
-             updated_at = now() \
+             updated_at = GREATEST(now(), updated_at + interval '1 microsecond') \
          WHERE id = $1 AND workspace_id = $27",
     )
     .bind(id)
@@ -775,7 +776,8 @@ pub async fn set_baseline(
         return Ok(None);
     }
     let updated = sqlx::query(
-        "UPDATE watches SET baseline_snapshot_id = $2, updated_at = now() \
+        "UPDATE watches SET baseline_snapshot_id = $2, \
+             updated_at = GREATEST(now(), updated_at + interval '1 microsecond') \
          WHERE id = $1 AND EXISTS (SELECT 1 FROM snapshots s \
              WHERE s.id = $2 AND s.watch_id = $1 AND s.error IS NULL)",
     )
@@ -800,7 +802,8 @@ pub async fn clear_baseline(
     id: Uuid,
 ) -> sqlx::Result<Option<Watch>> {
     let updated = sqlx::query(
-        "UPDATE watches SET baseline_snapshot_id = NULL, updated_at = now() \
+        "UPDATE watches SET baseline_snapshot_id = NULL, \
+             updated_at = GREATEST(now(), updated_at + interval '1 microsecond') \
          WHERE id = $1 AND workspace_id = $2",
     )
     .bind(id)

@@ -71,6 +71,18 @@ pub const PROBLEM_TYPES: &[ProblemType] = &[
         description: "The raw request body could not be read.",
     },
     ProblemType {
+        code: "invalid_header",
+        status: 400,
+        title: "Invalid request header",
+        description: "A request header (such as Last-Event-ID) has an invalid value.",
+    },
+    ProblemType {
+        code: "invalid_idempotency_key",
+        status: 400,
+        title: "Invalid Idempotency-Key",
+        description: "The Idempotency-Key header must be 1 to 255 printable ASCII characters.",
+    },
+    ProblemType {
         code: "auth_disabled",
         status: 400,
         title: "Authentication disabled",
@@ -179,6 +191,18 @@ pub const PROBLEM_TYPES: &[ProblemType] = &[
         description: "The watch has no recorded changes to inspect for selector suggestions.",
     },
     ProblemType {
+        code: "idempotency_conflict",
+        status: 409,
+        title: "Idempotency key conflict",
+        description: "This Idempotency-Key was already used with a different request payload or path, or an identical request is still in progress.",
+    },
+    ProblemType {
+        code: "precondition_failed",
+        status: 412,
+        title: "Precondition failed",
+        description: "The If-Match ETag does not match the current resource version.",
+    },
+    ProblemType {
         code: "payload_too_large",
         status: 413,
         title: "Payload too large",
@@ -225,6 +249,12 @@ pub const PROBLEM_TYPES: &[ProblemType] = &[
         status: 429,
         title: "AI daily budget exhausted",
         description: "The instance daily AI call budget has been reached; it resets at 00:00 UTC.",
+    },
+    ProblemType {
+        code: "too_many_streams",
+        status: 429,
+        title: "Too many concurrent event streams",
+        description: "The caller has reached the maximum number of concurrent SSE connections.",
     },
     ProblemType {
         code: "internal_error",

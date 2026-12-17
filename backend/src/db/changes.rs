@@ -449,3 +449,49 @@ pub async fn exists(pool: &PgPool, ws: WorkspaceId, id: Uuid) -> sqlx::Result<bo
     .fetch_one(pool)
     .await
 }
+
+/// A change event row with its monotonic SSE sequence id (#125).
+#[derive(Debug, Clone, FromRow)]
+pub struct ChangeEventRow {
+    pub seq: i64,
+    #[sqlx(flatten)]
+    pub summary: ChangeSummary,
+}
+
+/// Current maximum change sequence number across the database (0 when empty).
+pub async fn latest_seq(pool: &PgPool) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM changes")
+        .fetch_one(pool)
+        .await
+}
+
+/// Fetch new changes strictly after `after_seq` for one workspace, in
+/// ascending sequence order, optionally filtered by `watch_id` and `severity`.
+pub async fn list_after_seq(
+    pool: &PgPool,
+    ws: WorkspaceId,
+    after_seq: i64,
+    watch_id: Option<Uuid>,
+    severity: Option<&str>,
+    limit: i64,
+) -> sqlx::Result<Vec<ChangeEventRow>> {
+    sqlx::query_as(
+        "SELECT c.seq, c.id, c.watch_id, w.name AS watch_name, w.url AS watch_url, \
+             c.created_at, c.severity, jsonb_array_length(c.signals) AS signal_count, \
+             c.added_lines, c.removed_lines, c.reviewed_at, c.ai_status, c.ai_verdict \
+         FROM changes c JOIN watches w ON w.id = c.watch_id \
+         WHERE w.workspace_id = $1 \
+           AND c.seq > $2 \
+           AND ($3::uuid IS NULL OR c.watch_id = $3) \
+           AND ($4::text IS NULL OR c.severity = $4) \
+         ORDER BY c.seq ASC \
+         LIMIT $5",
+    )
+    .bind(ws)
+    .bind(after_seq)
+    .bind(watch_id)
+    .bind(severity)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}

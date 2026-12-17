@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "crates/lookoutctl"]
+default-members = [".", "crates/lookoutctl"]
+
 [package]
 name = "lookout"
 version = "0.1.0-rc.1"
