@@ -12,3 +12,7 @@ docker-compose.override.yml
 *.swp
 # API token written by `make e2e`
 .e2e-token
+
+# Local backups and built documentation site
+backups/
+book/

@@ -1,5 +1,5 @@
 # Dependabot version updates (#132). Security updates are enabled separately
-# in repository settings (see docs/branch-protection.md).
+# in repository settings (see docs/maintainers.md).
 # Updates are grouped weekly to avoid PR storms; security updates still
 # arrive as soon as an advisory is published.
 version: 2
