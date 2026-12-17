@@ -273,7 +273,9 @@ describe("Edit watch form", () => {
     await user.type(mask1, ".carousel");
     await expectNoSeriousA11yViolations();
     await user.click(screen.getByRole("button", { name: "Add watch" }));
-    expect(await screen.findByRole("heading", { level: 1 })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "https://visual.example.com/" }),
+    ).toBeInTheDocument();
     expect(db.watches[0]).toMatchObject({
       render_mode: "browser",
       viewport_width: 1366,
