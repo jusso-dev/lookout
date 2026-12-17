@@ -121,6 +121,7 @@ async fn check_once(pool: &PgPool, id: &str) -> Outcome {
         analysis: AnalysisConfig::default(),
         data: data(),
         keys: Some(support::keyring()),
+        ..Context::default()
     };
     check::run(pool, &fetcher(), &context, &claimed)
         .await
@@ -186,9 +187,9 @@ async fn watch_options_round_trip_and_validate() {
 
     for (body, field, msg) in [
         (
-            json!({"extract_mode": "pdf"}),
+            json!({"extract_mode": "binary"}),
             "extract_mode",
-            "html, text or json",
+            "html, text, json, feed or pdf",
         ),
         (
             json!({"json_path": "$.a"}),

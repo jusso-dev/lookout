@@ -196,4 +196,45 @@ describe("Import & Export page", () => {
       await screen.findByText(/Could not export workspace: Export failed/),
     ).toBeInTheDocument();
   });
+
+  it("exports change history as CSV or JSON with watch and date filters", async () => {
+    seedDefault();
+    const { user } = renderApp("/import-export");
+    const changeSec = await screen.findByRole("region", { name: "Export change history" });
+
+    // Switch to JSON, pick watch, uncheck diffs, download.
+    await user.selectOptions(within(changeSec).getByRole("combobox", { name: "Format" }), "json");
+    const firstWatch = db.watches[0]!;
+    await user.selectOptions(
+      within(changeSec).getByRole("combobox", { name: "Watch" }),
+      firstWatch.id,
+    );
+    await user.click(within(changeSec).getByRole("checkbox", { name: /Include unified diffs/ }));
+    await user.click(within(changeSec).getByRole("button", { name: "Download change history" }));
+    expect(await screen.findByText(/Change history downloaded/)).toBeInTheDocument();
+    await expectNoSeriousA11yViolations();
+
+    // Invalid date range disables download and shows inline validation error.
+    await user.type(within(changeSec).getByLabelText("From date (UTC)"), "2026-06-10");
+    await user.type(within(changeSec).getByLabelText("To date (UTC)"), "2026-06-01");
+    expect(
+      within(changeSec).getByText("End date must be on or after start date"),
+    ).toBeInTheDocument();
+    expect(
+      within(changeSec).getByRole("button", { name: "Download change history" }),
+    ).toBeDisabled();
+
+    // Fix date range and verify error toast on failure.
+    await user.clear(within(changeSec).getByLabelText("To date (UTC)"));
+    await user.type(within(changeSec).getByLabelText("To date (UTC)"), "2026-06-20");
+    server.use(
+      http.get(`${API}/changes/export`, () =>
+        HttpResponse.json({ error: { code: "boom", message: "History failed" } }, { status: 500 }),
+      ),
+    );
+    await user.click(within(changeSec).getByRole("button", { name: "Download change history" }));
+    expect(
+      await screen.findByText(/Could not export change history: History failed/),
+    ).toBeInTheDocument();
+  });
 });

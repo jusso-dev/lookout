@@ -25,8 +25,20 @@ pub struct Page {
     pub final_url: String,
     pub content_type: Option<String>,
     pub text: String,
+    /// Raw response bytes, populated for binary extract modes such as `pdf`.
+    pub raw_bytes: Option<Vec<u8>>,
     pub truncated: bool,
     pub validators: Validators,
+}
+
+/// Which content types a fetch accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AcceptMode {
+    /// HTML, plain text, JSON and XML/RSS/Atom feeds.
+    #[default]
+    Text,
+    /// PDF documents (`application/pdf`, `application/x-pdf`, or `%PDF-` bytes).
+    Pdf,
 }
 
 impl Page {
@@ -235,7 +247,23 @@ impl Fetcher {
         validators: &Validators,
         pace: impl Fn() -> F,
     ) -> FetchResult {
-        let result = self.fetch_retrying(url, request, validators, &pace).await;
+        self.fetch_request_with_mode(url, request, validators, AcceptMode::Text, pace)
+            .await
+    }
+
+    /// Like [`Self::fetch_request`], allowing the caller to select an
+    /// [`AcceptMode`] (for example [`AcceptMode::Pdf`] for `extract_mode=pdf`).
+    pub async fn fetch_request_with_mode<F: Future<Output = ()>>(
+        &self,
+        url: &Url,
+        request: &Request,
+        validators: &Validators,
+        accept: AcceptMode,
+        pace: impl Fn() -> F,
+    ) -> FetchResult {
+        let result = self
+            .fetch_retrying(url, request, validators, accept, &pace)
+            .await;
         let is_post = request.method.eq_ignore_ascii_case("POST");
         let inconsistent = match &result.outcome {
             Ok(page) if page.not_modified() && is_post => {
@@ -262,7 +290,7 @@ impl Fetcher {
         }
         tracing::debug!("inconsistent 304; fetching in full");
         let mut full = self
-            .fetch_retrying(url, request, &Validators::default(), &pace)
+            .fetch_retrying(url, request, &Validators::default(), accept, &pace)
             .await;
         if let Ok(page) = &full.outcome
             && page.not_modified()
@@ -282,6 +310,7 @@ impl Fetcher {
         url: &Url,
         request: &Request,
         validators: &Validators,
+        accept: AcceptMode,
         pace: &impl Fn() -> F,
     ) -> FetchResult {
         let started = Instant::now();
@@ -289,7 +318,7 @@ impl Fetcher {
         let mut attempt = 1;
         loop {
             pace().await;
-            let outcome = self.fetch_once(url, request, validators).await;
+            let outcome = self.fetch_once(url, request, validators, accept).await;
             let delay = match &outcome {
                 // A POST may have been acted on before it failed.
                 Err(_) if request.method.eq_ignore_ascii_case("POST") => None,
@@ -319,6 +348,7 @@ impl Fetcher {
         url: &Url,
         options: &Request,
         validators: &Validators,
+        accept: AcceptMode,
     ) -> Result<Page, FetchError> {
         let method =
             reqwest::Method::from_bytes(options.method.as_bytes()).unwrap_or(reqwest::Method::GET);
@@ -378,7 +408,7 @@ impl Fetcher {
             return Err(err);
         }
         if let Some(ct) = &content_type
-            && !is_accepted_content_type(ct)
+            && !is_accepted_content_type_for(ct, accept)
         {
             return Err(with_meta(FetchErrorKind::UnsupportedContentType(
                 ct.clone(),
@@ -395,9 +425,15 @@ impl Fetcher {
                     err
                 })?;
 
+        let (text, raw_bytes) = match accept {
+            AcceptMode::Text => (decode(&bytes, content_type.as_deref()), None),
+            AcceptMode::Pdf => (String::new(), Some(bytes)),
+        };
+
         Ok(Page {
             status: status.as_u16(),
-            text: decode(&bytes, content_type.as_deref()),
+            text,
+            raw_bytes,
             final_url,
             content_type,
             truncated,
@@ -481,11 +517,29 @@ fn mime(content_type: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// text/*, application/xhtml+xml and application/json. A missing content
-/// type is treated as text.
+/// `text/*`, `application/xhtml+xml`, `application/json`, `application/xml`
+/// and XML feed types (`application/rss+xml`, `application/atom+xml`, etc.).
+/// A missing content type is treated as text.
 pub fn is_accepted_content_type(content_type: &str) -> bool {
     let mime = mime(content_type);
-    mime.starts_with("text/") || mime == "application/xhtml+xml" || mime == "application/json"
+    mime.starts_with("text/")
+        || mime == "application/xhtml+xml"
+        || mime == "application/json"
+        || mime == "application/xml"
+        || (mime.starts_with("application/") && mime.ends_with("+xml"))
+}
+
+/// Content-type gate taking the watch's [`AcceptMode`] into account.
+pub fn is_accepted_content_type_for(content_type: &str, accept: AcceptMode) -> bool {
+    match accept {
+        AcceptMode::Text => is_accepted_content_type(content_type),
+        AcceptMode::Pdf => {
+            let mime = mime(content_type);
+            mime == "application/pdf"
+                || mime == "application/x-pdf"
+                || mime == "application/octet-stream"
+        }
+    }
 }
 
 /// Decode with the charset from the content type, falling back to lossy

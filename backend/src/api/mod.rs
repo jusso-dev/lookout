@@ -88,6 +88,7 @@ pub fn router_with_limits(
         .route("/channels/{id}/test", post(channels::test))
         .route("/changes/{id}/deliveries", get(channels::change_deliveries))
         .route("/changes", get(changes::list))
+        .route("/changes/export", get(changes::export))
         .route("/changes/{id}", get(changes::get))
         .route(
             "/changes/{id}/review",

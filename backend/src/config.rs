@@ -17,7 +17,9 @@ use ipnet::IpNet;
 use crate::crypto::{Keyring, SecretKey};
 use crate::html::HtmlLimits;
 use crate::net::ssrf::{AllowEntry, SsrfPolicy};
+use crate::pdf::PdfLimits;
 use crate::signals;
+use crate::storage::{ObjectBackendConfig, S3Config, StorageConfig};
 
 /// Passwords that ship in examples and must never reach production.
 const DEFAULT_PASSWORDS: &[&str] = &[
@@ -198,6 +200,8 @@ pub struct DataConfig {
     pub export_history_default: bool,
     /// Imported and bulk-added URLs are checked against this policy.
     pub ssrf: SsrfPolicy,
+    /// Compression and optional object storage offloading (#168, #171).
+    pub storage: StorageConfig,
 }
 
 impl Default for DataConfig {
@@ -214,6 +218,7 @@ impl Default for DataConfig {
             max_import_bytes: 50 * 1024 * 1024,
             export_history_default: false,
             ssrf: SsrfPolicy::default(),
+            storage: StorageConfig::default(),
         }
     }
 }
@@ -222,6 +227,7 @@ impl Default for DataConfig {
 #[derive(Debug, Clone, Default)]
 pub struct AnalysisConfig {
     pub html: HtmlLimits,
+    pub pdf: PdfLimits,
     pub signals: signals::Config,
     /// Queue AI analysis for new changes on watches with `ai_enabled`.
     /// Set when an AI provider is configured.
@@ -423,6 +429,27 @@ impl Config {
                         100,
                         10_000_000,
                     )?,
+                },
+                pdf: PdfLimits {
+                    max_bytes: r.bounded(
+                        "LOOKOUT_PDF_MAX_BYTES",
+                        defaults.pdf.max_bytes,
+                        1024,
+                        100 * 1024 * 1024,
+                    )?,
+                    max_pages: r.bounded(
+                        "LOOKOUT_PDF_MAX_PAGES",
+                        defaults.pdf.max_pages,
+                        1,
+                        10_000,
+                    )?,
+                    max_output_bytes: defaults.pdf.max_output_bytes,
+                    timeout: Duration::from_millis(r.bounded(
+                        "LOOKOUT_PDF_TIMEOUT_MS",
+                        defaults.pdf.timeout.as_millis() as u64,
+                        100,
+                        60_000,
+                    )?),
                 },
                 signals: signals::Config {
                     shrink_ratio: r.bounded(
@@ -694,6 +721,99 @@ fn data_config<E: Env>(r: &Reader<'_, E>) -> Result<DataConfig, ConfigError> {
         )?,
         export_history_default: r.parse("LOOKOUT_EXPORT_INCLUDE_HISTORY_DEFAULT", false)?,
         ssrf: d.ssrf,
+        storage: storage_config(r)?,
+    })
+}
+
+fn storage_config<E: Env>(r: &Reader<'_, E>) -> Result<StorageConfig, ConfigError> {
+    let d = StorageConfig::default();
+    let compress_bodies = r.parse("LOOKOUT_COMPRESS_BODIES", d.compress_bodies)?;
+    let offload_threshold_bytes = r.bounded(
+        "LOOKOUT_BODY_OFFLOAD_THRESHOLD_BYTES",
+        d.offload_threshold_bytes,
+        0,
+        100 * 1024 * 1024,
+    )?;
+
+    let local_dir = r
+        .raw("LOOKOUT_OBJECT_STORAGE_DIR")
+        .map(|s| s.trim().to_owned());
+    let bucket = r.raw("LOOKOUT_S3_BUCKET").map(|s| s.trim().to_owned());
+    let endpoint = r.parse_with("LOOKOUT_S3_ENDPOINT", None, |v| {
+        let url = url::Url::parse(v).map_err(|e| e.to_string())?;
+        if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+            return Err("must be an http or https URL".into());
+        }
+        if !url.username().is_empty() || url.password().is_some() || url.query().is_some() {
+            return Err(
+                "must not contain credentials or a query; use LOOKOUT_S3_ACCESS_KEY and LOOKOUT_S3_SECRET_KEY"
+                    .into(),
+            );
+        }
+        Ok(Some(url))
+    })?;
+    let region = r.parse("LOOKOUT_S3_REGION", "us-east-1".to_owned())?;
+    let force_path_style = r.parse("LOOKOUT_S3_FORCE_PATH_STYLE", true)?;
+    let prefix = r.parse_with("LOOKOUT_S3_PREFIX", None, |v| {
+        let trimmed = v.trim_matches('/');
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        crate::storage::validate_key(trimmed).map_err(|e| e.to_string())?;
+        Ok(Some(trimmed.to_owned()))
+    })?;
+    let access_key = r.optional_secret("LOOKOUT_S3_ACCESS_KEY")?;
+    let secret_key = r.optional_secret("LOOKOUT_S3_SECRET_KEY")?;
+
+    let any_s3 = bucket.is_some()
+        || endpoint.is_some()
+        || access_key.is_some()
+        || secret_key.is_some()
+        || prefix.is_some();
+
+    let backend = if any_s3 {
+        if local_dir.is_some() {
+            return Err(ConfigError::Invalid {
+                var: "LOOKOUT_OBJECT_STORAGE_DIR".into(),
+                message: "cannot be set at the same time as LOOKOUT_S3_*".into(),
+            });
+        }
+        let bucket = bucket.ok_or_else(|| ConfigError::Missing {
+            var: "LOOKOUT_S3_BUCKET (LOOKOUT_S3_* is set)".into(),
+        })?;
+        let access_key = access_key.ok_or_else(|| ConfigError::Missing {
+            var: "LOOKOUT_S3_ACCESS_KEY (LOOKOUT_S3_BUCKET is set)".into(),
+        })?;
+        let secret_key = secret_key.ok_or_else(|| ConfigError::Missing {
+            var: "LOOKOUT_S3_SECRET_KEY (LOOKOUT_S3_BUCKET is set)".into(),
+        })?;
+        let s3 = S3Config {
+            endpoint,
+            bucket,
+            region,
+            access_key,
+            secret_key,
+            force_path_style,
+            prefix,
+        };
+        // Validate S3 settings upfront so misconfiguration fails fast at start.
+        crate::storage::S3ObjectStore::new(s3.clone()).map_err(|e| ConfigError::Invalid {
+            var: "LOOKOUT_S3_BUCKET".into(),
+            message: e.to_string(),
+        })?;
+        ObjectBackendConfig::S3(s3)
+    } else if let Some(dir) = local_dir {
+        ObjectBackendConfig::Local { dir: dir.into() }
+    } else {
+        ObjectBackendConfig::None
+    };
+
+    Ok(StorageConfig {
+        compress_bodies,
+        offload_threshold_bytes,
+        max_decompressed_bytes: d.max_decompressed_bytes,
+        backend,
+        object_store: None,
     })
 }
 

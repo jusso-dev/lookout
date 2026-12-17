@@ -5,6 +5,7 @@
 pub mod archive;
 pub mod bulk;
 pub mod changedetection;
+pub mod changes_export;
 pub mod export;
 pub mod import;
 

@@ -42,4 +42,12 @@ describe("Review queue", () => {
     renderApp("/");
     expect(await screen.findByRole("heading", { name: "Nothing to review" })).toBeInTheDocument();
   });
+
+  it("exports change history as CSV from the review queue", async () => {
+    seedDefault();
+    const { user } = renderApp("/");
+    await screen.findByRole("table", { name: "Review queue" });
+    await user.click(screen.getByRole("button", { name: "Export CSV" }));
+    expect(await screen.findByText(/Change history downloaded/)).toBeInTheDocument();
+  });
 });

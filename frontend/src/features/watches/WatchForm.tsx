@@ -123,9 +123,17 @@ const UNIT_OPTIONS = [
   { value: "hours", label: "hours" },
 ] as const;
 
+const EXTRACT_MODE_LABELS: Record<ExtractMode, string> = {
+  html: "HTML (default)",
+  text: "Plain text",
+  json: "JSON",
+  feed: "RSS / Atom feed",
+  pdf: "PDF text",
+};
+
 const EXTRACT_MODE_OPTIONS = EXTRACT_MODES.map((m) => ({
   value: m,
-  label: m === "html" ? "HTML (default)" : m === "text" ? "Plain text" : "JSON",
+  label: EXTRACT_MODE_LABELS[m],
 }));
 
 const SCHEDULE_KIND_OPTIONS = [

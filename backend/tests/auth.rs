@@ -79,6 +79,7 @@ struct Resp {
     status: StatusCode,
     headers: axum::http::HeaderMap,
     json: Value,
+    text: String,
 }
 
 async fn send(app: &Router, who: &Who, method: &str, uri: &str, body: Option<Value>) -> Resp {
@@ -104,10 +105,12 @@ async fn send(app: &Router, who: &Who, method: &str, uri: &str, body: Option<Val
     let headers = response.headers().clone();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     Resp {
         status,
         headers,
         json,
+        text,
     }
 }
 
@@ -1415,6 +1418,7 @@ const UNSCOPED_ROUTES: &[(&str, &str)] = &[
     ("GET", "/channels"),
     ("POST", "/channels"),
     ("GET", "/changes"),
+    ("GET", "/changes/export"),
     ("GET", "/tags"),
     ("POST", "/tags"),
     ("GET", "/export"),
@@ -1560,6 +1564,21 @@ async fn workspaces_cannot_see_or_change_each_other() {
                     && !text.contains("hooks.a.example"),
                 "{uri} leaks workspace A: {text}"
             );
+        }
+        // Change history export (JSON & CSV) is scoped to workspace B only.
+        for uri in [
+            "/api/v1/changes/export?format=json",
+            "/api/v1/changes/export?format=csv",
+        ] {
+            let r = send(&app, who, "GET", uri, None).await;
+            assert_eq!(r.status, StatusCode::OK, "{uri}");
+            assert!(
+                a_ids.iter().all(|id| !r.text.contains(id.as_str()))
+                    && !r.text.contains("a.example"),
+                "{uri} leaks workspace A: {}",
+                r.text
+            );
+            assert!(r.text.contains("b.example"), "{uri} missing workspace B");
         }
         for uri in [
             "/api/v1/watches",

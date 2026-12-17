@@ -3061,7 +3061,7 @@
     }
   },
   "info": {
-    "description": "Public HTTP API for Lookout (website change and defacement monitor).\n\n## Authentication\n\nProtected endpoints accept either a Bearer API token (`Authorization: Bearer lk_...`) or a browser session cookie (`lookout_session`). Unsafe methods authenticated with a session cookie must also send the session's `X-CSRF-Token` header.\n\n## Pagination\n\nList endpoints support opaque cursor pagination (`?limit=&cursor=`) and return `next_cursor` (`null` on the last page). Malformed or mismatched cursors return `400 invalid_cursor`.\n\n## Errors (RFC 9457)\n\nAll non-2xx API responses use `Content-Type: application/problem+json` and carry `type`, `title`, `status`, `detail`, `request_id`, `code`, and optional `details`.\n\n| Status | Code | Type URI | Description |\n| --- | --- | --- | --- |\n| 400 | `validation_failed` | `https://lookout.dev/problems/validation_failed` | One or more request fields failed validation; see `details.fields`. |\n| 400 | `invalid_json` | `https://lookout.dev/problems/invalid_json` | The request body is not valid JSON or contains unexpected fields/types. |\n| 400 | `invalid_query` | `https://lookout.dev/problems/invalid_query` | One or more query string parameters are invalid or mutually exclusive. |\n| 400 | `invalid_cursor` | `https://lookout.dev/problems/invalid_cursor` | The pagination cursor is malformed, tampered with, or does not match the current sort order. |\n| 400 | `invalid_id` | `https://lookout.dev/problems/invalid_id` | A path identifier is not a valid UUID. |\n| 400 | `invalid_body` | `https://lookout.dev/problems/invalid_body` | The raw request body could not be read. |\n| 400 | `auth_disabled` | `https://lookout.dev/problems/auth_disabled` | Account and sign-in operations are unavailable while LOOKOUT_AUTH_MODE=none. |\n| 400 | `not_a_session` | `https://lookout.dev/problems/not_a_session` | This endpoint only applies to browser sessions, not API tokens. |\n| 401 | `unauthenticated` | `https://lookout.dev/problems/unauthenticated` | No valid session cookie or Bearer API token was provided. |\n| 401 | `invalid_credentials` | `https://lookout.dev/problems/invalid_credentials` | The supplied email or password is incorrect. |\n| 403 | `forbidden` | `https://lookout.dev/problems/forbidden` | The authenticated caller does not have the role required for this action. |\n| 403 | `csrf_failed` | `https://lookout.dev/problems/csrf_failed` | The X-CSRF-Token header is missing or does not match the active session. |\n| 403 | `session_required` | `https://lookout.dev/problems/session_required` | Credential and membership changes require an interactive session rather than an API token. |\n| 403 | `no_workspace` | `https://lookout.dev/problems/no_workspace` | The user account does not belong to any workspace. |\n| 404 | `not_found` | `https://lookout.dev/problems/not_found` | The requested route or resource does not exist in this workspace. |\n| 405 | `method_not_allowed` | `https://lookout.dev/problems/method_not_allowed` | The HTTP method is not supported for this route. |\n| 409 | `tag_exists` | `https://lookout.dev/problems/tag_exists` | A tag with the same name (case-insensitive) already exists in this workspace. |\n| 409 | `setup_complete` | `https://lookout.dev/problems/setup_complete` | Initial owner setup has already been completed. |\n| 409 | `password_changed` | `https://lookout.dev/problems/password_changed` | The account password changed concurrently; sign in again. |\n| 409 | `already_member` | `https://lookout.dev/problems/already_member` | That user is already a member of this workspace. |\n| 409 | `last_owner` | `https://lookout.dev/problems/last_owner` | A workspace must keep at least one owner. |\n| 409 | `ai_disabled` | `https://lookout.dev/problems/ai_disabled` | AI analysis is not configured on this instance. |\n| 409 | `ai_disabled_for_watch` | `https://lookout.dev/problems/ai_disabled_for_watch` | Enable ai_enabled on the watch before requesting AI analysis. |\n| 413 | `payload_too_large` | `https://lookout.dev/problems/payload_too_large` | The request body exceeds the configured size limit. |\n| 415 | `unsupported_media_type` | `https://lookout.dev/problems/unsupported_media_type` | Expected a JSON request body with Content-Type: application/json. |\n| 422 | `invalid_import` | `https://lookout.dev/problems/invalid_import` | The uploaded export, archive or bulk list could not be parsed or failed safety checks. |\n| 422 | `unprocessable_page` | `https://lookout.dev/problems/unprocessable_page` | The fetched page could not be filtered within configured HTML limits. |\n| 429 | `rate_limited` | `https://lookout.dev/problems/rate_limited` | Too many API requests; honour the Retry-After header. |\n| 429 | `too_many_attempts` | `https://lookout.dev/problems/too_many_attempts` | Sign-in is temporarily locked after repeated failures. |\n| 429 | `too_many_previews` | `https://lookout.dev/problems/too_many_previews` | The server's concurrent filter preview limit has been reached. |\n| 500 | `internal_error` | `https://lookout.dev/problems/internal_error` | An unexpected server error occurred; check logs using request_id. |\n| 502 | `fetch_failed` | `https://lookout.dev/problems/fetch_failed` | The target URL could not be fetched for preview. |\n| 503 | `secret_key_missing` | `https://lookout.dev/problems/secret_key_missing` | LOOKOUT_SECRET_KEY must be configured to store or use encrypted secrets. |\n",
+    "description": "Public HTTP API for Lookout (website change and defacement monitor).\n\n## Authentication\n\nProtected endpoints accept either a Bearer API token (`Authorization: Bearer lk_...`) or a browser session cookie (`lookout_session`). Unsafe methods authenticated with a session cookie must also send the session's `X-CSRF-Token` header.\n\n## Pagination\n\nList endpoints support opaque cursor pagination (`?limit=&cursor=`) and return `next_cursor` (`null` on the last page). Malformed or mismatched cursors return `400 invalid_cursor`.\n\n## Errors (RFC 9457)\n\nAll non-2xx API responses use `Content-Type: application/problem+json` and carry `type`, `title`, `status`, `detail`, `request_id`, `code`, and optional `details`.\n\n| Status | Code | Type URI | Description |\n| --- | --- | --- | --- |\n| 400 | `validation_failed` | `https://lookout.dev/problems/validation_failed` | One or more request fields failed validation; see `details.fields`. |\n| 400 | `invalid_json` | `https://lookout.dev/problems/invalid_json` | The request body is not valid JSON or contains unexpected fields/types. |\n| 400 | `invalid_query` | `https://lookout.dev/problems/invalid_query` | One or more query string parameters are invalid or mutually exclusive. |\n| 400 | `invalid_cursor` | `https://lookout.dev/problems/invalid_cursor` | The pagination cursor is malformed, tampered with, or does not match the current sort order. |\n| 400 | `invalid_id` | `https://lookout.dev/problems/invalid_id` | A path identifier is not a valid UUID. |\n| 400 | `invalid_body` | `https://lookout.dev/problems/invalid_body` | The raw request body could not be read. |\n| 400 | `auth_disabled` | `https://lookout.dev/problems/auth_disabled` | Account and sign-in operations are unavailable while LOOKOUT_AUTH_MODE=none. |\n| 400 | `not_a_session` | `https://lookout.dev/problems/not_a_session` | This endpoint only applies to browser sessions, not API tokens. |\n| 401 | `unauthenticated` | `https://lookout.dev/problems/unauthenticated` | No valid session cookie or Bearer API token was provided. |\n| 401 | `invalid_credentials` | `https://lookout.dev/problems/invalid_credentials` | The supplied email or password is incorrect. |\n| 403 | `forbidden` | `https://lookout.dev/problems/forbidden` | The authenticated caller does not have the role required for this action. |\n| 403 | `csrf_failed` | `https://lookout.dev/problems/csrf_failed` | The X-CSRF-Token header is missing or does not match the active session. |\n| 403 | `session_required` | `https://lookout.dev/problems/session_required` | Credential and membership changes require an interactive session rather than an API token. |\n| 403 | `no_workspace` | `https://lookout.dev/problems/no_workspace` | The user account does not belong to any workspace. |\n| 404 | `not_found` | `https://lookout.dev/problems/not_found` | The requested route or resource does not exist in this workspace. |\n| 405 | `method_not_allowed` | `https://lookout.dev/problems/method_not_allowed` | The HTTP method is not supported for this route. |\n| 409 | `tag_exists` | `https://lookout.dev/problems/tag_exists` | A tag with the same name (case-insensitive) already exists in this workspace. |\n| 409 | `setup_complete` | `https://lookout.dev/problems/setup_complete` | Initial owner setup has already been completed. |\n| 409 | `password_changed` | `https://lookout.dev/problems/password_changed` | The account password changed concurrently; sign in again. |\n| 409 | `already_member` | `https://lookout.dev/problems/already_member` | That user is already a member of this workspace. |\n| 409 | `last_owner` | `https://lookout.dev/problems/last_owner` | A workspace must keep at least one owner. |\n| 409 | `ai_disabled` | `https://lookout.dev/problems/ai_disabled` | AI analysis is not configured on this instance. |\n| 409 | `ai_disabled_for_watch` | `https://lookout.dev/problems/ai_disabled_for_watch` | Enable ai_enabled on the watch before requesting AI analysis. |\n| 413 | `payload_too_large` | `https://lookout.dev/problems/payload_too_large` | The request body exceeds the configured size limit. |\n| 415 | `unsupported_media_type` | `https://lookout.dev/problems/unsupported_media_type` | Expected a JSON request body with Content-Type: application/json. |\n| 422 | `invalid_import` | `https://lookout.dev/problems/invalid_import` | The uploaded export, archive or bulk list could not be parsed or failed safety checks. |\n| 422 | `unprocessable_page` | `https://lookout.dev/problems/unprocessable_page` | The fetched page could not be filtered within configured HTML limits. |\n| 429 | `rate_limited` | `https://lookout.dev/problems/rate_limited` | Too many API requests; honour the Retry-After header. |\n| 429 | `too_many_attempts` | `https://lookout.dev/problems/too_many_attempts` | Sign-in is temporarily locked after repeated failures. |\n| 429 | `too_many_previews` | `https://lookout.dev/problems/too_many_previews` | The server's concurrent filter preview limit has been reached. |\n| 500 | `internal_error` | `https://lookout.dev/problems/internal_error` | An unexpected server error occurred; check logs using request_id. |\n| 502 | `fetch_failed` | `https://lookout.dev/problems/fetch_failed` | The target URL could not be fetched for preview. |\n| 503 | `secret_key_missing` | `https://lookout.dev/problems/secret_key_missing` | LOOKOUT_SECRET_KEY must be configured to store or use encrypted secrets. |\n| 503 | `storage_unavailable` | `https://lookout.dev/problems/storage_unavailable` | The configured object storage backend could not be reached to read an offloaded body. |\n",
     "license": {
       "identifier": "MIT",
       "name": "MIT"
@@ -3469,6 +3469,114 @@
           }
         ],
         "summary": "List changes across the workspace",
+        "tags": [
+          "Changes"
+        ]
+      }
+    },
+    "/api/v1/changes/export": {
+      "get": {
+        "description": "Streams change history filtered by watch, date range, severity and review state. CSV cells are protected against spreadsheet formula injection.",
+        "operationId": "op_changes_export",
+        "parameters": [
+          {
+            "description": "Output format: `csv` (default) or `json`",
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter to a single watch",
+            "in": "query",
+            "name": "watch_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Include changes at or after this RFC 3339 timestamp",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Include changes at or before this RFC 3339 timestamp",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by severity",
+            "in": "query",
+            "name": "severity",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Severity"
+            }
+          },
+          {
+            "description": "Filter by review state",
+            "in": "query",
+            "name": "reviewed",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Include unified diffs in exported rows (default `true`)",
+            "in": "query",
+            "name": "include_diff",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Streamed change history attachment (CSV or JSON)"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid query parameter"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "session_cookie": []
+          }
+        ],
+        "summary": "Stream filtered change history as CSV or JSON",
         "tags": [
           "Changes"
         ]
@@ -5390,7 +5498,17 @@
                 }
               }
             },
-            "description": "Snapshot or body not found"
+            "description": "Snapshot or body not found (including when an offloaded object is missing)"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Object storage backend temporarily unavailable"
           }
         },
         "security": [

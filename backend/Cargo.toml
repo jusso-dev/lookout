@@ -25,6 +25,7 @@ httpdate = "1.0.3"
 ipnet = "2.12.3"
 jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
 lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "builder", "hostname", "tokio1", "tokio1-rustls", "aws-lc-rs", "rustls-platform-verifier"] }
+lopdf = { version = "0.48", default-features = false }
 prometheus-client = "0.26"
 quick-xml = "0.42"
 rand = "0.10.5"
@@ -40,7 +41,7 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 sxd-document = "0.3"
 sxd-xpath = "0.4"
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "time", "signal", "sync"] }
+tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "rt-multi-thread", "net", "time", "signal", "sync"] }
 tower-http = { version = "0.7.1", features = ["catch-panic", "cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
@@ -48,6 +49,7 @@ url = "2.5.9"
 utoipa = { version = "6", features = ["axum_extras", "chrono", "uuid", "macros"] }
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+zstd = "0.14"
 
 [dev-dependencies]
 bytes = "1.12.2"

@@ -123,6 +123,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/changes/export": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Stream filtered change history as CSV or JSON
+     * @description Streams change history filtered by watch, date range, severity and review state. CSV cells are protected against spreadsheet formula injection.
+     */
+    get: operations["op_changes_export"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/changes/{id}": {
     parameters: {
       query?: never;
@@ -1898,6 +1918,50 @@ export interface operations {
       };
     };
   };
+  op_changes_export: {
+    parameters: {
+      query?: {
+        /** @description Output format: `csv` (default) or `json` */
+        format?: string;
+        /** @description Filter to a single watch */
+        watch_id?: string;
+        /** @description Include changes at or after this RFC 3339 timestamp */
+        since?: string;
+        /** @description Include changes at or before this RFC 3339 timestamp */
+        until?: string;
+        /** @description Filter by severity */
+        severity?: components["schemas"]["Severity"];
+        /** @description Filter by review state */
+        reviewed?: boolean;
+        /** @description Include unified diffs in exported rows (default `true`) */
+        include_diff?: boolean;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Streamed change history attachment (CSV or JSON) */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/csv": string;
+        };
+      };
+      /** @description Invalid query parameter */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+    };
+  };
   op_changes_get: {
     parameters: {
       query?: never;
@@ -3188,8 +3252,17 @@ export interface operations {
           "text/plain": string;
         };
       };
-      /** @description Snapshot or body not found */
+      /** @description Snapshot or body not found (including when an offloaded object is missing) */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description Object storage backend temporarily unavailable */
+      503: {
         headers: {
           [name: string]: unknown;
         };

@@ -258,8 +258,11 @@ export function validateWatch(v: WatchFormValues): WatchErrors {
 
   const timeoutErr = validateWholeNumber(v.request_timeout_secs, 1, MAX_TIMEOUT_SECS, "Timeout");
   if (timeoutErr) errors.request = timeoutErr;
-  else if (v.extract_mode === "json" && v.request_method === "HEAD") {
-    errors.request = "HEAD returns no body, so it cannot be used with JSON extract mode";
+  else if (
+    (v.extract_mode === "json" || v.extract_mode === "feed" || v.extract_mode === "pdf") &&
+    v.request_method === "HEAD"
+  ) {
+    errors.request = `HEAD returns no body, so it cannot be used with ${v.extract_mode.toUpperCase()} extract mode`;
   } else {
     for (const row of v.request_headers) {
       const name = row.name.trim();

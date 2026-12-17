@@ -6,8 +6,10 @@ import { Link } from "../components/Link";
 import { PageHeader } from "../components/PageHeader";
 import { Select } from "../components/Select";
 import { Skeleton } from "../components/Skeleton";
+import { useToast } from "../components/toast-context";
 import { ChangeTable } from "../features/changes/ChangeTable";
 import { useChangeQueue } from "../features/changes/hooks";
+import { useExportChangeHistory } from "../features/transfer/hooks";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 
 const FILTERS = [
@@ -29,7 +31,26 @@ export function QueuePage() {
   const filter = parseFilter(params.get("show"));
   const reviewed = filter === "all" ? undefined : filter === "reviewed";
   const queue = useChangeQueue(reviewed);
+  const exportHistory = useExportChangeHistory();
+  const toast = useToast();
   const items = queue.data?.pages.flatMap((p) => p.items) ?? [];
+
+  function triggerExport(format: "csv" | "json") {
+    exportHistory.mutate(
+      { format, reviewed },
+      {
+        onSuccess: (filename) => {
+          toast.push({ tone: "success", message: `Change history downloaded (${filename}).` });
+        },
+        onError: (err) => {
+          toast.push({
+            tone: "error",
+            message: `Could not export change history: ${err.message}`,
+          });
+        },
+      },
+    );
+  }
 
   return (
     <>
@@ -37,16 +58,27 @@ export function QueuePage() {
         title="Review queue"
         description="Changes across all watches, newest first."
         actions={
-          <Select
-            label="Show"
-            className="select-compact"
-            value={filter}
-            options={FILTERS}
-            onChange={(e) => {
-              const next = parseFilter(e.target.value);
-              setParams(next === "unreviewed" ? {} : { show: next });
-            }}
-          />
+          <div className="row">
+            <Select
+              label="Show"
+              className="select-compact"
+              value={filter}
+              options={FILTERS}
+              onChange={(e) => {
+                const next = parseFilter(e.target.value);
+                setParams(next === "unreviewed" ? {} : { show: next });
+              }}
+            />
+            <Button
+              size="sm"
+              loading={exportHistory.isPending}
+              onClick={() => {
+                triggerExport("csv");
+              }}
+            >
+              Export CSV
+            </Button>
+          </div>
         }
       />
       {queue.isPending ? (

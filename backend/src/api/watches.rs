@@ -239,10 +239,15 @@ pub fn apply(
     if config.json_path.is_some() && config.extract_mode != "json" {
         errors.add("json_path", "is only used when extract_mode is json");
     }
-    if config.extract_mode == "json" && config.request.method == "HEAD" {
+    if matches!(config.extract_mode.as_str(), "json" | "feed" | "pdf")
+        && config.request.method == "HEAD"
+    {
         errors.add(
             "request",
-            "HEAD returns no body, so it cannot be used with extract_mode json",
+            format!(
+                "HEAD returns no body, so it cannot be used with extract_mode {}",
+                config.extract_mode
+            ),
         );
     }
     // The effective method, including the GET default, must be allowed.
@@ -475,8 +480,17 @@ pub async fn delete(
 ) -> Result<StatusCode, ApiError> {
     match watches::delete(&state.pool, access.actor(), id).await? {
         Some(deleted) => {
+            if !deleted.body_refs.is_empty() {
+                let body_storage = state.data.storage.body_storage();
+                crate::storage::delete_objects(
+                    &state.pool,
+                    body_storage.object_store.as_deref(),
+                    &deleted.body_refs,
+                )
+                .await;
+            }
             tracing::info!(watch_id = %id, snapshots = deleted.snapshots, changes = deleted.changes,
-                bytes = deleted.bytes, "watch deleted");
+                bytes = deleted.bytes, objects = deleted.body_refs.len(), "watch deleted");
             Ok(StatusCode::NO_CONTENT)
         }
         None => Err(ApiError::not_found("watch")),
@@ -822,7 +836,7 @@ pub fn validate_extract_mode(value: &Value) -> Result<String, String> {
     if pipeline::EXTRACT_MODES.contains(&mode) {
         Ok(mode.to_owned())
     } else {
-        Err("must be html, text or json".into())
+        Err("must be html, text, json, feed or pdf".into())
     }
 }
 

@@ -2,8 +2,10 @@ import { useContext, useState } from "react";
 import { isApiError } from "../api/client";
 import { triggerBrowserDownload } from "../api/transfer";
 import {
+  CHANGE_EXPORT_FORMATS,
   EXPORT_SECTIONS,
   type BulkFormat,
+  type ChangeExportFormat,
   type ConflictPolicy,
   type ExportSection,
   type ImportItemStatus,
@@ -29,11 +31,13 @@ import { useToast } from "../components/toast-context";
 import { SessionContext } from "../features/auth/session-context";
 import {
   useDownloadImportReport,
+  useExportChangeHistory,
   useExportWorkspace,
   useImportJob,
   useImportJobs,
   useRunImport,
 } from "../features/transfer/hooks";
+import { useWatchList } from "../features/watches/hooks";
 import { INTERVAL_PRESETS } from "../lib/interval";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 
@@ -276,6 +280,133 @@ function ExportPanel() {
           }}
         >
           Download export
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+const ALL_WATCHES = "__all__";
+
+function ChangeHistoryExportPanel() {
+  const watchesQuery = useWatchList(0);
+  const exportMut = useExportChangeHistory();
+  const toast = useToast();
+
+  const [format, setFormat] = useState<ChangeExportFormat>("csv");
+  const [watchId, setWatchId] = useState(ALL_WATCHES);
+  const [sinceDate, setSinceDate] = useState("");
+  const [untilDate, setUntilDate] = useState("");
+  const [includeDiff, setIncludeDiff] = useState(true);
+
+  const watchOptions = [
+    { value: ALL_WATCHES, label: "All watches" },
+    ...(watchesQuery.data?.items ?? []).map((w) => ({
+      value: w.id,
+      label: w.name,
+    })),
+  ];
+
+  const formatOptions = CHANGE_EXPORT_FORMATS.map((f) => ({
+    value: f,
+    label: f === "csv" ? "CSV (spreadsheet-safe)" : "JSON",
+  }));
+
+  const dateRangeInvalid = Boolean(sinceDate && untilDate && sinceDate > untilDate);
+
+  function handleExport() {
+    if (dateRangeInvalid) return;
+    exportMut.mutate(
+      {
+        format,
+        watchId: watchId === ALL_WATCHES ? undefined : watchId,
+        since: sinceDate ? `${sinceDate}T00:00:00Z` : undefined,
+        until: untilDate ? `${untilDate}T23:59:59Z` : undefined,
+        includeDiff,
+      },
+      {
+        onSuccess: (filename) => {
+          toast.push({
+            tone: "success",
+            message: `Change history downloaded (${filename}).`,
+          });
+        },
+        onError: (err) => {
+          toast.push({
+            tone: "error",
+            message: `Could not export change history: ${err.message}`,
+          });
+        },
+      },
+    );
+  }
+
+  return (
+    <section className="card stack-sm" aria-labelledby="change-export-h">
+      <h2 id="change-export-h" className="section-title">
+        Export change history
+      </h2>
+      <p className="muted">
+        Stream detected changes as CSV or JSON for auditing and reporting. CSV cells are protected
+        against spreadsheet formula injection.
+      </p>
+      <div className="row">
+        <Select
+          id="change-export-watch"
+          label="Watch"
+          value={watchId}
+          options={watchOptions}
+          onChange={(e) => {
+            setWatchId(e.target.value);
+          }}
+        />
+        <Select
+          id="change-export-format"
+          label="Format"
+          value={format}
+          options={formatOptions}
+          onChange={(e) => {
+            setFormat(e.target.value as ChangeExportFormat);
+          }}
+        />
+      </div>
+      <div className="row">
+        <Input
+          id="change-export-since"
+          label="From date (UTC)"
+          type="date"
+          value={sinceDate}
+          onChange={(e) => {
+            setSinceDate(e.target.value);
+          }}
+        />
+        <Input
+          id="change-export-until"
+          label="To date (UTC)"
+          type="date"
+          value={untilDate}
+          error={dateRangeInvalid ? "End date must be on or after start date" : undefined}
+          onChange={(e) => {
+            setUntilDate(e.target.value);
+          }}
+        />
+      </div>
+      <Checkbox
+        label="Include unified diffs"
+        hint="Uncheck for a compact metadata-only audit log."
+        checked={includeDiff}
+        onChange={(e) => {
+          setIncludeDiff(e.target.checked);
+        }}
+      />
+      <div>
+        <Button
+          variant="primary"
+          disabled={dateRangeInvalid}
+          loading={exportMut.isPending}
+          onClick={handleExport}
+        >
+          Download change history
         </Button>
       </div>
     </section>
@@ -860,6 +991,7 @@ export function ImportExportPage() {
       />
       <div className="stack">
         <ExportPanel />
+        <ChangeHistoryExportPanel />
         {canEdit ? (
           <ImportWizard />
         ) : (

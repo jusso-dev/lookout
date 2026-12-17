@@ -3,11 +3,17 @@ import { useApi } from "../../api/context";
 import { keys } from "../../api/keys";
 import {
   downloadImportReport,
+  exportChangeHistory,
   exportWorkspace,
   triggerBrowserDownload,
   uploadImportFile,
 } from "../../api/transfer";
-import type { BulkImportInput, ConflictPolicy, ExportSection } from "../../api/types";
+import type {
+  BulkImportInput,
+  ChangeHistoryExportOptions,
+  ConflictPolicy,
+  ExportSection,
+} from "../../api/types";
 
 export function useImportJobs() {
   const api = useApi();
@@ -32,6 +38,17 @@ export function useExportWorkspace() {
   return useMutation({
     mutationFn: async (include: readonly ExportSection[]) => {
       const { blob, filename } = await exportWorkspace(api.baseUrl, include);
+      triggerBrowserDownload(blob, filename);
+      return filename;
+    },
+  });
+}
+
+export function useExportChangeHistory() {
+  const api = useApi();
+  return useMutation({
+    mutationFn: async (options: ChangeHistoryExportOptions) => {
+      const { blob, filename } = await exportChangeHistory(api.baseUrl, options);
       triggerBrowserDownload(blob, filename);
       return filename;
     },

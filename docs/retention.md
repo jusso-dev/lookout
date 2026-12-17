@@ -70,10 +70,30 @@ one watch. Sizes are the bytes of snapshot bodies, error messages and
 diffs, kept in generated columns and summed through covering indexes, so
 no body is read.
 
+## Compression and object storage
+
+Snapshot bodies and change diffs are compressed with zstd by default
+(`LOOKOUT_COMPRESS_BODIES=true`) whenever the compressed frame is smaller than
+plain text. Compression is transparent on read and write, with strict
+decompression size limits to prevent decompression bombs. Existing
+uncompressed rows remain readable and are compressed lazily in batches during
+the worker's prune cycle.
+
+To keep large snapshot bodies out of Postgres, configure either a local
+directory (`LOOKOUT_OBJECT_STORAGE_DIR`) or an S3-compatible bucket
+(`LOOKOUT_S3_BUCKET`, `LOOKOUT_S3_ACCESS_KEY`, `LOOKOUT_S3_SECRET_KEY`, and
+optionally `LOOKOUT_S3_ENDPOINT`, `LOOKOUT_S3_REGION`, `LOOKOUT_S3_PREFIX` and
+`LOOKOUT_S3_FORCE_PATH_STYLE`). Bodies at or above
+`LOOKOUT_BODY_OFFLOAD_THRESHOLD_BYTES` (default 64 KiB) are stored under random
+object keys and referenced from `snapshots.body_ref`. If an offloaded object is
+missing on read, Lookout logs a warning and falls back safely (returning 404
+from `GET /api/v1/snapshots/{id}/body` and recovering on the next check).
+
 ## Deleting a watch
 
 `DELETE /api/v1/watches/{id}` is a hard delete: the watch and its
 snapshots, changes, alert deliveries, channel mappings and tag mappings go
-in one transaction. An audit entry records the watch name and the counts
-removed. There is no undo. Screenshots and object storage arrive with
-Epic 8 and will be removed by the same call.
+in one transaction, and any offloaded object keys are deleted from the
+configured object store (or queued for retry if object storage is temporarily
+unreachable). An audit entry records the watch name and the counts removed.
+There is no undo.
