@@ -4288,6 +4288,16 @@
               }
             },
             "description": "Screenshot storage backend temporarily unavailable"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "RFC 9457 problem details error response"
           }
         },
         "security": [
@@ -6433,6 +6443,16 @@
               }
             },
             "description": "Screenshot storage backend temporarily unavailable"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "RFC 9457 problem details error response"
           }
         },
         "security": [

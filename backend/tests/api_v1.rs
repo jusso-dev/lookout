@@ -517,6 +517,9 @@ async fn insert_change_for_watch(pool: &PgPool, watch_id: Uuid, label: &str) -> 
             signals: &[],
             severity: "high",
             queue_ai: false,
+            visual_diff_ref: None,
+            visual_diff_bytes: 0,
+            visual_change_pct: None,
         },
     )
     .await

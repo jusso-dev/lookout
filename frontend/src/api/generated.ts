@@ -2429,6 +2429,15 @@ export interface operations {
           "application/problem+json": components["schemas"]["ProblemDetails"];
         };
       };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
     };
   };
   op_channels_list: {
@@ -3925,6 +3934,15 @@ export interface operations {
       };
       /** @description Screenshot storage backend temporarily unavailable */
       503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
         headers: {
           [name: string]: unknown;
         };
