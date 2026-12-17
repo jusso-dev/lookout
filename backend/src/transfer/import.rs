@@ -1019,6 +1019,12 @@ pub const WATCH_FIELDS: &[&str] = &[
     "schedule",
     "retention_days",
     "retention_snapshots",
+    "render_mode",
+    "viewport_width",
+    "viewport_height",
+    "wait_until",
+    "visual_threshold_pct",
+    "mask_selectors",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

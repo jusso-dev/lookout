@@ -257,6 +257,19 @@ pub async fn prune_with_store(
     actor: audit::Actor,
     object_store: Option<&dyn ObjectStore>,
 ) -> sqlx::Result<Report> {
+    prune_with_stores(pool, defaults, batch, dry_run, actor, object_store, None).await
+}
+
+/// Run one prune pass with both body and screenshot object stores (#98, #171).
+pub async fn prune_with_stores(
+    pool: &PgPool,
+    defaults: Policy,
+    batch: u32,
+    dry_run: bool,
+    actor: audit::Actor,
+    object_store: Option<&dyn ObjectStore>,
+    screenshot_store: Option<&dyn ObjectStore>,
+) -> sqlx::Result<Report> {
     let started = Instant::now();
     let started_at = Utc::now();
     let (policy, _) = global(pool, defaults).await?;
@@ -300,20 +313,20 @@ pub async fn prune_with_store(
         report.deliveries = cascaded;
         report.bytes = bytes;
     } else {
-        let (n, b) = drain(
+        let (n, b, deleted_change_refs) = drain_changes(
             pool,
             batch,
-            "changes",
-            Some("deliveries"),
             |limit| {
                 format!(
                     "{ctes}, gone AS (SELECT id FROM prunable_changes LIMIT {limit}), \
                      cascaded AS (SELECT count(*) AS n FROM alert_deliveries \
                         WHERE change_id IN (SELECT id FROM gone)), \
                      d AS (DELETE FROM changes WHERE reviewed_at IS NOT NULL \
-                        AND id IN (SELECT id FROM gone) RETURNING size_bytes) \
+                        AND id IN (SELECT id FROM gone) RETURNING size_bytes, visual_diff_ref) \
                  SELECT count(*), COALESCE(sum(size_bytes), 0)::bigint, \
-                     (SELECT n FROM cascaded) FROM d"
+                     (SELECT n FROM cascaded), \
+                     COALESCE(array_agg(visual_diff_ref) FILTER (WHERE visual_diff_ref IS NOT NULL), ARRAY[]::text[]) \
+                 FROM d"
                 )
             },
             (days, keep, deliveries_days, errors_days),
@@ -322,16 +335,17 @@ pub async fn prune_with_store(
         report.changes = n.0;
         report.deliveries = n.1;
         report.bytes += b;
-        let (n, b, deleted_refs) = drain_snapshots(
+        let (n, b, mut deleted_refs) = drain_snapshots(
             pool,
             batch,
             |limit| {
                 format!(
                     "{ctes}, d AS (DELETE FROM snapshots WHERE id IN \
                     (SELECT id FROM prunable_snapshots LIMIT {limit}) \
-                    RETURNING size_bytes, body_ref) \
+                    RETURNING size_bytes, body_ref, screenshot_ref) \
                  SELECT count(*), COALESCE(sum(size_bytes), 0)::bigint, \
                     COALESCE(array_agg(body_ref) FILTER (WHERE body_ref IS NOT NULL), ARRAY[]::text[]) \
+                    || COALESCE(array_agg(screenshot_ref) FILTER (WHERE screenshot_ref IS NOT NULL), ARRAY[]::text[]) \
                  FROM d"
                 )
             },
@@ -340,10 +354,13 @@ pub async fn prune_with_store(
         .await?;
         report.snapshots = n;
         report.bytes += b;
+        deleted_refs.extend(deleted_change_refs);
         if !deleted_refs.is_empty() {
-            storage::delete_objects(pool, object_store, &deleted_refs).await;
+            storage::delete_objects_routed(pool, object_store, screenshot_store, &deleted_refs)
+                .await;
         }
-        let _ = storage::drain_pending_deletes(pool, object_store, batch).await;
+        let _ = storage::drain_pending_deletes_routed(pool, object_store, screenshot_store, batch)
+            .await;
     }
 
     // Failed fetches are never a baseline. A status change (2xx to an error)
@@ -469,19 +486,16 @@ pub async fn last_run(pool: &PgPool) -> sqlx::Result<Option<Report>> {
         .and_then(|v| serde_json::from_value(v).ok()))
 }
 
-/// Run a batched delete until a batch comes back short. Each statement
-/// returns `(rows, bytes)` and optionally a third count (cascaded rows).
-/// Metrics are recorded per committed batch so a later failure cannot lose
-/// already-committed deletion counts.
-async fn drain(
+/// Batched change deletion that collects cascaded delivery counts and
+/// `visual_diff_ref` keys so diff images are removed from object storage (#98).
+async fn drain_changes(
     pool: &PgPool,
     batch: i64,
-    kind: &'static str,
-    extra_kind: Option<&'static str>,
     sql: impl Fn(i64) -> String,
     (days, keep, deliveries_days, errors_days): (i32, i32, i32, i32),
-) -> sqlx::Result<((i64, i64), i64)> {
+) -> sqlx::Result<((i64, i64), i64, Vec<String>)> {
     let (mut rows, mut extra, mut bytes) = (0, 0, 0);
+    let mut refs = Vec::new();
     loop {
         let row = sqlx::query(sqlx::AssertSqlSafe(sql(batch)))
             .bind(days)
@@ -493,26 +507,23 @@ async fn drain(
             .await?;
         let n: i64 = row.try_get(0)?;
         let b: i64 = row.try_get(1)?;
-        let cascaded = if row.len() > 2 {
-            row.try_get::<Option<i64>, _>(2)?.unwrap_or(0)
-        } else {
-            0
-        };
-        crate::metrics::METRICS.record_prune_batch(kind, n, b);
-        if let Some(ek) = extra_kind {
-            crate::metrics::METRICS.record_prune_batch(ek, cascaded, 0);
-        }
+        let cascaded: i64 = row.try_get::<Option<i64>, _>(2)?.unwrap_or(0);
+        let batch_refs: Vec<String> = row.try_get(3)?;
+        crate::metrics::METRICS.record_prune_batch("changes", n, b);
+        crate::metrics::METRICS.record_prune_batch("deliveries", cascaded, 0);
         rows += n;
         bytes += b;
         extra += cascaded;
+        refs.extend(batch_refs);
         if n < batch {
-            return Ok(((rows, extra), bytes));
+            return Ok(((rows, extra), bytes, refs));
         }
     }
 }
 
-/// Batched snapshot deletion that also collects offloaded `body_ref` keys
-/// returned from every deleted batch so object storage can be cleaned up.
+/// Batched snapshot deletion that also collects offloaded `body_ref` and
+/// `screenshot_ref` keys returned from every deleted batch so object storage
+/// can be cleaned up.
 async fn drain_snapshots(
     pool: &PgPool,
     batch: i64,

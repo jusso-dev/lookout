@@ -91,6 +91,18 @@ pub struct WatchBody {
     pub retention_days: Option<Value>,
     #[serde(default, deserialize_with = "present")]
     pub retention_snapshots: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub render_mode: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub viewport_width: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub viewport_height: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub wait_until: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub visual_threshold_pct: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub mask_selectors: Option<Value>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
@@ -128,7 +140,10 @@ pub fn validate_new(
     if matches!(body.interval_secs, None | Some(Value::Null)) {
         errors.add("interval_secs", "is required");
     }
-    let mut config = WatchConfig::default();
+    let mut config = WatchConfig {
+        visual_threshold_pct: rules.data.visual.default_threshold_pct,
+        ..WatchConfig::default()
+    };
     // On create, `name: null` means "derive it from the URL", like omitting it.
     let derive_name = matches!(body.name, None | Some(Value::Null));
     let body = &WatchBody {
@@ -209,6 +224,12 @@ pub fn apply(
     }
     set!(retention_days, nullable validate_retention_days);
     set!(retention_snapshots, nullable validate_retention_snapshots);
+    set!(render_mode, validate_render_mode);
+    set!(viewport_width, validate_viewport_width);
+    set!(viewport_height, validate_viewport_height);
+    set!(wait_until, validate_wait_until);
+    set!(visual_threshold_pct, validate_visual_threshold_pct);
+    set!(mask_selectors, validate_mask_selectors);
     match &body.schedule {
         None => {}
         Some(Value::Null) => config.schedule = sqlx::types::Json::default(),
@@ -489,17 +510,26 @@ pub async fn delete(
 ) -> Result<StatusCode, ApiError> {
     match watches::delete(&state.pool, access.actor(), id).await? {
         Some(deleted) => {
-            if !deleted.body_refs.is_empty() {
+            let mut all_refs = deleted.body_refs.clone();
+            all_refs.extend(deleted.screenshot_refs.clone());
+            if !all_refs.is_empty() {
                 let body_storage = state.data.storage.body_storage();
-                crate::storage::delete_objects(
+                let screenshots = state
+                    .data
+                    .visual
+                    .screenshot_store(&state.data.storage)
+                    .ok()
+                    .flatten();
+                crate::storage::delete_objects_routed(
                     &state.pool,
                     body_storage.object_store.as_deref(),
-                    &deleted.body_refs,
+                    screenshots.as_ref().map(|s| s.object_store().as_ref()),
+                    &all_refs,
                 )
                 .await;
             }
             tracing::info!(watch_id = %id, snapshots = deleted.snapshots, changes = deleted.changes,
-                bytes = deleted.bytes, objects = deleted.body_refs.len(), "watch deleted");
+                bytes = deleted.bytes, objects = all_refs.len(), "watch deleted");
             Ok(StatusCode::NO_CONTENT)
         }
         None => Err(ApiError::not_found("watch")),
@@ -903,6 +933,97 @@ fn validate_retention_days(value: &Value) -> Result<i32, String> {
 
 fn validate_retention_snapshots(value: &Value) -> Result<i32, String> {
     validate_count(value, retention::MAX_SNAPSHOTS)
+}
+
+pub fn validate_render_mode(value: &Value) -> Result<String, String> {
+    let mode = value.as_str().ok_or("must be a string")?;
+    if crate::visual::RENDER_MODES.contains(&mode) {
+        Ok(mode.to_owned())
+    } else {
+        Err("must be http or browser".into())
+    }
+}
+
+pub fn validate_viewport_width(value: &Value) -> Result<i32, String> {
+    let w = value.as_i64().ok_or("must be a whole number of pixels")?;
+    if !(i64::from(crate::visual::MIN_VIEWPORT_WIDTH)
+        ..=i64::from(crate::visual::MAX_VIEWPORT_WIDTH))
+        .contains(&w)
+    {
+        return Err(format!(
+            "must be between {} and {} pixels",
+            crate::visual::MIN_VIEWPORT_WIDTH,
+            crate::visual::MAX_VIEWPORT_WIDTH
+        ));
+    }
+    Ok(w as i32)
+}
+
+pub fn validate_viewport_height(value: &Value) -> Result<i32, String> {
+    let h = value.as_i64().ok_or("must be a whole number of pixels")?;
+    if !(i64::from(crate::visual::MIN_VIEWPORT_HEIGHT)
+        ..=i64::from(crate::visual::MAX_VIEWPORT_HEIGHT))
+        .contains(&h)
+    {
+        return Err(format!(
+            "must be between {} and {} pixels",
+            crate::visual::MIN_VIEWPORT_HEIGHT,
+            crate::visual::MAX_VIEWPORT_HEIGHT
+        ));
+    }
+    Ok(h as i32)
+}
+
+pub fn validate_wait_until(value: &Value) -> Result<String, String> {
+    let strategy = value.as_str().ok_or("must be a string")?;
+    if crate::visual::WAIT_STRATEGIES.contains(&strategy) {
+        Ok(strategy.to_owned())
+    } else {
+        Err("must be load, domcontentloaded or networkidle".into())
+    }
+}
+
+pub fn validate_visual_threshold_pct(value: &Value) -> Result<f32, String> {
+    let pct = value.as_f64().ok_or("must be a number between 0 and 100")?;
+    if !pct.is_finite() || !(0.0..=100.0).contains(&pct) {
+        return Err("must be between 0 and 100".into());
+    }
+    Ok(pct as f32)
+}
+
+/// Mask selectors run in Chromium via `document.querySelectorAll`, so only pure
+/// CSS selectors are accepted (XPath is rejected). Invalid selectors are
+/// reported explicitly rather than ignored (#100).
+pub fn validate_mask_selectors(value: &Value) -> Result<Vec<String>, String> {
+    let items = value
+        .as_array()
+        .ok_or("must be an array of CSS selectors")?;
+    if items.len() > MAX_SELECTORS {
+        return Err(format!("must have at most {MAX_SELECTORS} selectors"));
+    }
+    items
+        .iter()
+        .map(|item| {
+            let s = item
+                .as_str()
+                .ok_or("must be an array of CSS selectors")?
+                .trim();
+            if s.is_empty() {
+                return Err("selectors must not be empty".to_owned());
+            }
+            if s.len() > MAX_SELECTOR_LEN {
+                return Err(format!(
+                    "selectors must be at most {MAX_SELECTOR_LEN} characters"
+                ));
+            }
+            if s.chars().any(char::is_control) {
+                return Err("selectors must not contain control characters".to_owned());
+            }
+            scraper::Selector::parse(s)
+                .map_err(|_| format!("\"{s}\" is not a valid CSS selector"))?;
+            Ok(s.to_owned())
+        })
+        .collect()
 }
 
 /// Validate `request`, merging with the stored secret and sealing the

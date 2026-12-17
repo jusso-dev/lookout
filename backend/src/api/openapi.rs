@@ -251,6 +251,7 @@ impl Modify for SecurityAndProblems {
         op_changes_list,
         op_changes_export,
         op_changes_get,
+        op_changes_visual_diff,
         op_changes_review,
         op_changes_unreview,
         op_changes_deliveries,
@@ -259,6 +260,7 @@ impl Modify for SecurityAndProblems {
         op_events_stream,
         // Snapshots
         op_snapshots_body,
+        op_snapshots_screenshot,
         // Tags
         op_tags_list,
         op_tags_create,
@@ -657,12 +659,19 @@ struct WatchSchema {
     schedule: ScheduleSpecSchema,
     retention_days: Option<i32>,
     retention_snapshots: Option<i32>,
+    render_mode: String,
+    viewport_width: i32,
+    viewport_height: i32,
+    wait_until: String,
+    visual_threshold_pct: f32,
+    mask_selectors: Vec<String>,
     baseline_snapshot_id: Option<Uuid>,
     last_checked_at: Option<DateTime<Utc>>,
     next_check_at: DateTime<Utc>,
     last_changed_at: Option<DateTime<Utc>>,
     consecutive_failures: i32,
     last_error: Option<String>,
+    last_render_fallback_reason: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     include_empty_checks: i32,
@@ -704,6 +713,12 @@ struct WatchCreateRequest {
     schedule: Option<ScheduleSpecSchema>,
     retention_days: Option<i32>,
     retention_snapshots: Option<i32>,
+    render_mode: Option<String>,
+    viewport_width: Option<i32>,
+    viewport_height: Option<i32>,
+    wait_until: Option<String>,
+    visual_threshold_pct: Option<f32>,
+    mask_selectors: Option<Vec<String>>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -731,6 +746,12 @@ struct WatchUpdateRequest {
     schedule: Option<ScheduleSpecSchema>,
     retention_days: Option<i32>,
     retention_snapshots: Option<i32>,
+    render_mode: Option<String>,
+    viewport_width: Option<i32>,
+    viewport_height: Option<i32>,
+    wait_until: Option<String>,
+    visual_threshold_pct: Option<f32>,
+    mask_selectors: Option<Vec<String>>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -779,6 +800,7 @@ struct ChangeSummarySchema {
     reviewed_at: Option<DateTime<Utc>>,
     ai_status: Option<String>,
     ai_verdict: Option<String>,
+    visual_change_pct: Option<f32>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -798,6 +820,13 @@ struct ChangeDetailSchema {
     removed_lines: i32,
     signals: Vec<SignalSchema>,
     severity: SeveritySchema,
+    visual_change_pct: Option<f32>,
+    has_visual_diff: bool,
+    from_has_screenshot: bool,
+    to_has_screenshot: bool,
+    to_render_mode: String,
+    to_render_fallback_reason: Option<String>,
+    watch_render_mode: String,
     ai_status: Option<String>,
     ai_summary: Option<String>,
     ai_verdict: Option<String>,
@@ -835,6 +864,9 @@ struct SnapshotSchema {
     truncated: bool,
     error: Option<String>,
     duration_ms: i32,
+    render_mode: String,
+    has_screenshot: bool,
+    render_fallback_reason: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1963,6 +1995,21 @@ fn op_changes_export() {}
 fn op_changes_get() {}
 
 #[utoipa::path(
+    get,
+    path = "/api/v1/changes/{id}/visual-diff",
+    tag = "Changes",
+    summary = "Read highlighted visual diff PNG for a change",
+    security(("bearer_auth" = []), ("session_cookie" = [])),
+    params(("id" = Uuid, Path, description = "Change ID")),
+    responses(
+        (status = 200, description = "Highlighted PNG visual diff image served with sandbox CSP", content_type = "image/png", body = String),
+        (status = 404, description = "Change or visual diff image not found", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 503, description = "Screenshot storage backend temporarily unavailable", content_type = "application/problem+json", body = ProblemDetails),
+    )
+)]
+fn op_changes_visual_diff() {}
+
+#[utoipa::path(
     post,
     path = "/api/v1/changes/{id}/review",
     tag = "Changes",
@@ -2040,6 +2087,21 @@ fn op_changes_analyse() {}
     )
 )]
 fn op_snapshots_body() {}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/snapshots/{id}/screenshot",
+    tag = "Snapshots",
+    summary = "Read captured PNG screenshot for a snapshot",
+    security(("bearer_auth" = []), ("session_cookie" = [])),
+    params(("id" = Uuid, Path, description = "Snapshot ID")),
+    responses(
+        (status = 200, description = "PNG screenshot image served with sandbox CSP", content_type = "image/png", body = String),
+        (status = 404, description = "Snapshot or screenshot not found", content_type = "application/problem+json", body = ProblemDetails),
+        (status = 503, description = "Screenshot storage backend temporarily unavailable", content_type = "application/problem+json", body = ProblemDetails),
+    )
+)]
+fn op_snapshots_screenshot() {}
 
 // --- Tags ---
 

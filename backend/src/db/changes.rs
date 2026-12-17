@@ -28,6 +28,7 @@ pub struct ChangeSummary {
     pub reviewed_at: Option<DateTime<Utc>>,
     pub ai_status: Option<String>,
     pub ai_verdict: Option<String>,
+    pub visual_change_pct: Option<f32>,
 }
 
 /// Full change, including the diff. Still no snapshot bodies.
@@ -47,6 +48,14 @@ pub struct ChangeDetail {
     pub removed_lines: i32,
     pub signals: Json<Vec<Signal>>,
     pub severity: String,
+    /// Visual comparison fields (Epic 8).
+    pub visual_change_pct: Option<f32>,
+    pub has_visual_diff: bool,
+    pub from_has_screenshot: bool,
+    pub to_has_screenshot: bool,
+    pub to_render_mode: String,
+    pub to_render_fallback_reason: Option<String>,
+    pub watch_render_mode: String,
     /// Advisory AI fields (Epic 5); all null when AI is off for the watch.
     /// `ai_status`: `pending`, `done`, `failed` or `budget_exhausted`.
     pub ai_status: Option<String>,
@@ -82,6 +91,9 @@ pub struct NewChange<'a> {
     pub severity: &'a str,
     /// Queue AI analysis if the watch has it on. Never affects severity.
     pub queue_ai: bool,
+    pub visual_diff_ref: Option<&'a str>,
+    pub visual_diff_bytes: i32,
+    pub visual_change_pct: Option<f32>,
 }
 
 pub async fn insert(db: impl PgExecutor<'_>, c: &NewChange<'_>) -> sqlx::Result<Uuid> {
@@ -107,10 +119,12 @@ async fn insert_prepared(
     sqlx::query(
         "INSERT INTO changes (id, watch_id, from_snapshot_id, to_snapshot_id, created_at, \
              diff, diff_encoding, diff_compressed, added_lines, removed_lines, signals, \
-             severity, ai_status, ai_next_attempt_at) \
+             severity, ai_status, ai_next_attempt_at, \
+             visual_diff_ref, visual_diff_bytes, visual_change_pct) \
          SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, \
              CASE WHEN $13 AND w.ai_enabled THEN 'pending' END, \
-             CASE WHEN $13 AND w.ai_enabled THEN now() END \
+             CASE WHEN $13 AND w.ai_enabled THEN now() END, \
+             $14, $15, $16 \
          FROM watches w WHERE w.id = $2",
     )
     .bind(id)
@@ -126,6 +140,9 @@ async fn insert_prepared(
     .bind(Json(c.signals))
     .bind(c.severity)
     .bind(c.queue_ai)
+    .bind(c.visual_diff_ref)
+    .bind(c.visual_diff_bytes)
+    .bind(c.visual_change_pct)
     .execute(db)
     .await?;
     Ok(id)
@@ -163,7 +180,8 @@ pub async fn list(
 ) -> sqlx::Result<Page<ChangeSummary, ChangeCursor>> {
     const SELECT: &str = "SELECT c.id, c.watch_id, w.name AS watch_name, w.url AS watch_url, \
         c.created_at, c.severity, jsonb_array_length(c.signals) AS signal_count, \
-        c.added_lines, c.removed_lines, c.reviewed_at, c.ai_status, c.ai_verdict \
+        c.added_lines, c.removed_lines, c.reviewed_at, c.ai_status, c.ai_verdict, \
+        c.visual_change_pct \
         FROM changes c JOIN watches w ON w.id = c.watch_id \
         WHERE w.workspace_id = $1 \
           AND ($2::uuid IS NULL OR c.watch_id = $2) \
@@ -301,6 +319,13 @@ struct RawChangeDetail {
     removed_lines: i32,
     signals: Json<Vec<Signal>>,
     severity: String,
+    visual_change_pct: Option<f32>,
+    has_visual_diff: bool,
+    from_has_screenshot: bool,
+    to_has_screenshot: bool,
+    to_render_mode: String,
+    to_render_fallback_reason: Option<String>,
+    watch_render_mode: String,
     ai_status: Option<String>,
     ai_summary: Option<String>,
     ai_verdict: Option<String>,
@@ -338,6 +363,13 @@ pub async fn get_with_limit(
              fs.fetched_at AS from_fetched_at, ts.fetched_at AS to_fetched_at, \
              c.diff_encoding, c.diff, c.diff_compressed, \
              c.added_lines, c.removed_lines, c.signals, c.severity, \
+             c.visual_change_pct, \
+             c.visual_diff_ref IS NOT NULL AS has_visual_diff, \
+             fs.screenshot_ref IS NOT NULL AS from_has_screenshot, \
+             ts.screenshot_ref IS NOT NULL AS to_has_screenshot, \
+             ts.render_mode AS to_render_mode, \
+             ts.render_fallback_reason AS to_render_fallback_reason, \
+             w.render_mode AS watch_render_mode, \
              c.ai_status, c.ai_summary, c.ai_verdict, c.ai_confidence, c.ai_reasons, \
              c.ai_model, c.ai_prompt_version, c.ai_latency_ms, c.ai_tokens_in, \
              c.ai_tokens_out, c.ai_error, c.ai_analysed_at, c.reviewed_at, \
@@ -384,6 +416,13 @@ pub async fn get_with_limit(
         removed_lines: r.removed_lines,
         signals: r.signals,
         severity: r.severity,
+        visual_change_pct: r.visual_change_pct,
+        has_visual_diff: r.has_visual_diff,
+        from_has_screenshot: r.from_has_screenshot,
+        to_has_screenshot: r.to_has_screenshot,
+        to_render_mode: r.to_render_mode,
+        to_render_fallback_reason: r.to_render_fallback_reason,
+        watch_render_mode: r.watch_render_mode,
         ai_status: r.ai_status,
         ai_summary: r.ai_summary,
         ai_verdict: r.ai_verdict,
@@ -478,7 +517,8 @@ pub async fn list_after_seq(
     sqlx::query_as(
         "SELECT c.seq, c.id, c.watch_id, w.name AS watch_name, w.url AS watch_url, \
              c.created_at, c.severity, jsonb_array_length(c.signals) AS signal_count, \
-             c.added_lines, c.removed_lines, c.reviewed_at, c.ai_status, c.ai_verdict \
+             c.added_lines, c.removed_lines, c.reviewed_at, c.ai_status, c.ai_verdict, \
+             c.visual_change_pct \
          FROM changes c JOIN watches w ON w.id = c.watch_id \
          WHERE w.workspace_id = $1 \
            AND c.seq > $2 \
@@ -494,4 +534,24 @@ pub async fn list_after_seq(
     .bind(limit)
     .fetch_all(pool)
     .await
+}
+
+/// Look up the visual diff object key for a change in `ws`.
+/// Returns `Ok(None)` if the change does not exist in `ws`,
+/// `Ok(Some(None))` if it exists without a visual diff image, or `Ok(Some(Some(key)))`.
+pub async fn visual_diff_ref(
+    db: impl PgExecutor<'_>,
+    ws: WorkspaceId,
+    id: Uuid,
+) -> sqlx::Result<Option<Option<String>>> {
+    let row: Option<(Option<String>,)> = sqlx::query_as(
+        "SELECT c.visual_diff_ref \
+         FROM changes c JOIN watches w ON w.id = c.watch_id \
+         WHERE c.id = $1 AND w.workspace_id = $2",
+    )
+    .bind(id)
+    .bind(ws)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|(r,)| r))
 }

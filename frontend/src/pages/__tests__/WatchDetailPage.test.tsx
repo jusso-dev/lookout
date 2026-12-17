@@ -177,6 +177,31 @@ describe("Watch detail", () => {
     );
   });
 
+  it("shows degraded browser banner and visual settings when browser fallback occurred", async () => {
+    seedDefault();
+    db.watches[0] = {
+      ...db.watches[0]!,
+      render_mode: "browser",
+      viewport_width: 1440,
+      viewport_height: 900,
+      wait_until: "networkidle",
+      visual_threshold_pct: 2,
+      mask_selectors: [".carousel"],
+      last_render_fallback_reason: "browser sidecar disabled",
+    };
+    renderApp(`/watches/${W1}`);
+    expect(await screen.findByText(/Browser unavailable, used plain fetch/)).toBeInTheDocument();
+    expect(screen.getByText("browser sidecar disabled")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Visual settings" })).toHaveAttribute(
+      "href",
+      `/watches/${W1}/edit?tab=visual`,
+    );
+    const settings = screen.getByRole("region", { name: "Settings" });
+    expect(within(settings).getByText(/Browser \(1440×900/)).toBeInTheDocument();
+    expect(within(settings).getByText(".carousel")).toBeInTheDocument();
+    await expectNoSeriousA11yViolations();
+  });
+
   it("sets and clears a trusted baseline from recent snapshots", async () => {
     seedDefault();
     const { user } = renderApp(`/watches/${W1}`);

@@ -18,6 +18,7 @@ import { SelectorSuggestions } from "../features/changes/SelectorSuggestions";
 import { useChange, useSetReviewed } from "../features/changes/hooks";
 import { SignalList } from "../features/changes/SignalList";
 import { SnapshotPreview } from "../features/changes/SnapshotPreview";
+import { VisualDiffViewer } from "../features/changes/VisualDiffViewer";
 import { DiffViewer } from "../features/diff/DiffViewer";
 import { firstChangedLine } from "../features/diff/parse";
 import { useSetBaseline, useUpdateWatch, useWatch } from "../features/watches/hooks";
@@ -227,6 +228,8 @@ export function ChangeDetailPage() {
           watch={watch.data}
           canEdit={canEdit}
         />
+
+        <VisualDiffViewer change={c} />
 
         <section className="stack-sm" aria-labelledby="diff-h">
           <h2 id="diff-h" className="section-title">

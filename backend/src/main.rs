@@ -216,6 +216,8 @@ async fn wait(mut rx: watch::Receiver<bool>) {
 async fn run_worker(mut config: Config) -> Result<(), BoxError> {
     config.data.storage.init()?;
     let body_storage = config.data.storage.body_storage();
+    let screenshots = config.data.visual.screenshot_store(&config.data.storage)?;
+    let browser = config.data.visual.browser_client()?;
     let pool = connect(&config, config.worker.concurrency as u32 + 2).await?;
     let fetcher = fetch::Fetcher::new(&config.fetch, config.ssrf.clone())?;
     let dispatcher = Dispatcher::new(
@@ -251,6 +253,8 @@ async fn run_worker(mut config: Config) -> Result<(), BoxError> {
             data: config.data.clone(),
             keys: config.secret_keys.clone(),
             storage: body_storage,
+            browser,
+            screenshots,
         },
     )
     .run(wait(stopped.clone()));

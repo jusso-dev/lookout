@@ -113,6 +113,21 @@ pub async fn get(
     .ok_or_else(|| ApiError::not_found("change"))
 }
 
+/// `GET /api/v1/changes/{id}/visual-diff`: the highlighted PNG diff image for a
+/// change (#98, #99), scoped to the caller's workspace.
+pub async fn visual_diff(
+    State(state): State<AppState>,
+    ws: WorkspaceId,
+    Path(id): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    let key = match changes::visual_diff_ref(&state.pool, ws, id).await? {
+        None => return Err(ApiError::not_found("change")),
+        Some(None) => return Err(ApiError::not_found("visual diff")),
+        Some(Some(k)) => k,
+    };
+    super::snapshots::serve_png(&state, &key, "visual diff").await
+}
+
 #[derive(Deserialize)]
 pub struct ExportParams {
     /// `csv` (default) or `json`.

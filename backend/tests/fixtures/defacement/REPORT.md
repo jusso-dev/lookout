@@ -27,6 +27,7 @@ A pair is flagged when its change scores medium or above.
 | `js_redirect_external` | high | 0 (0.0%) | 1 (5.6%) |
 | `status_regressed` | medium | 0 (0.0%) | 0 (0.0%) |
 | `final_host_changed` | medium | 0 (0.0%) | 0 (0.0%) |
+| `visual_change` | medium | 0 (0.0%) | 0 (0.0%) |
 
 ## Clean pairs
 

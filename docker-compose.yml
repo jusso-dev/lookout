@@ -44,6 +44,12 @@ x-backend-env: &backend-env
   LOOKOUT_AI_MODEL: ${LOOKOUT_AI_MODEL:-}
   LOOKOUT_AI_API_KEY: ${LOOKOUT_AI_API_KEY:-}
   LOOKOUT_AI_DAILY_CALL_BUDGET: ${LOOKOUT_AI_DAILY_CALL_BUDGET:-200}
+  # Optional visual comparison sidecar (Epic 8; unset means disabled).
+  LOOKOUT_BROWSER_URL: ${LOOKOUT_BROWSER_URL:-}
+  LOOKOUT_SCREENSHOT_DIR: ${LOOKOUT_SCREENSHOT_DIR:-/data/screenshots}
+  LOOKOUT_RENDER_TIMEOUT_SECS: ${LOOKOUT_RENDER_TIMEOUT_SECS:-45}
+  LOOKOUT_BROWSER_MAX_CONCURRENCY: ${LOOKOUT_BROWSER_MAX_CONCURRENCY:-2}
+  LOOKOUT_VISUAL_DEFAULT_THRESHOLD_PCT: ${LOOKOUT_VISUAL_DEFAULT_THRESHOLD_PCT:-1.0}
   RUST_LOG: ${RUST_LOG:-info}
 
 services:
@@ -89,6 +95,8 @@ services:
       LOOKOUT_TRUSTED_PROXIES: ${LOOKOUT_TRUSTED_PROXIES:-${LOOKOUT_WEB_BACKEND_IP:-172.31.250.10}}
     tmpfs:
       - /tmp:size=16m
+    volumes:
+      - screenshots:/data/screenshots
     # egress: the api fetches pages for filter previews (SSRF-guarded).
     networks: [backend, egress]
     depends_on:
@@ -118,6 +126,8 @@ services:
       <<: *backend-env
     tmpfs:
       - /tmp:size=16m
+    volumes:
+      - screenshots:/data/screenshots
     # The worker fetches watched sites, so it also joins the egress network.
     networks: [backend, egress]
     depends_on:
@@ -216,8 +226,38 @@ services:
       api:
         condition: service_healthy
 
-  # The `browser` profile (headless browser sidecar for visual checks)
-  # arrives with Epic 8 (#96).
+  # `docker compose --profile browser up -d`: optional headless Chromium sidecar
+  # for JS rendering and visual screenshot comparison (Epic 8, #96, #101).
+  # Isolated from api/worker volumes and never published to the host; every
+  # outbound browser request and sub-request passes through the SSRF guard.
+  browser:
+    image: ${LOOKOUT_BROWSER_IMAGE:-ghcr.io/jusso-dev/lookout-browser}:${LOOKOUT_VERSION:-edge}
+    build:
+      context: ./browser
+    profiles: [browser]
+    <<: *hardening
+    shm_size: 256mb
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    environment:
+      LOOKOUT_BROWSER_MAX_CONCURRENCY: ${LOOKOUT_BROWSER_MAX_CONCURRENCY:-2}
+      LOOKOUT_RENDER_TIMEOUT_SECS: ${LOOKOUT_RENDER_TIMEOUT_SECS:-45}
+      LOOKOUT_SSRF_ALLOW: ${LOOKOUT_SSRF_ALLOW:-}
+      LOOKOUT_SSRF_ALLOW_PRIVATE: ${LOOKOUT_SSRF_ALLOW_PRIVATE:-false}
+    # backend: reachable by worker at http://browser:3000; egress: outbound internet.
+    # The sidecar's SSRF proxy blocks all RFC1918/private/backend addresses.
+    networks: [backend, egress]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
 
 networks:
   # No external access: db and api only talk to each other and to web.
@@ -236,4 +276,5 @@ networks:
 
 volumes:
   pgdata: {}
+  screenshots: {}
   web-dev-node-modules: {}

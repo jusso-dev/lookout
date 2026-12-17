@@ -45,6 +45,9 @@ appear in metrics and cardinality stays fixed.
 | `lookout_prune_last_success_timestamp_seconds` | gauge | Unix timestamp of the last successful non-dry retention prune. |
 | `lookout_prune_failures_total` | counter | Scheduled retention prune passes that failed in the worker. |
 | `lookout_worker_start_timestamp_seconds` | gauge | Unix timestamp when the worker's retention pruner started (worker only). |
+| `lookout_render_duration_seconds` | histogram | Wall time of browser sidecar `/render` calls (worker only, [visual comparison](visual.md)). |
+| `lookout_render_failures_total` | counter | `reason`: `disabled`, `unreachable`, `timeout`, `http_5xx`, `ssrf_blocked`, `invalid_selector`, `invalid_response`, `other`. |
+| `lookout_browser_pool_in_use` | gauge | Browser render slots currently occupied in the worker. |
 
 ## Alert recommendations
 

@@ -212,6 +212,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/changes/{id}/visual-diff": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Read highlighted visual diff PNG for a change */
+    get: operations["op_changes_visual_diff"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/channels": {
     parameters: {
       query?: never;
@@ -590,6 +607,23 @@ export interface paths {
     };
     /** Read stored snapshot text body */
     get: operations["op_snapshots_body"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/snapshots/{id}/screenshot": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Read captured PNG screenshot for a snapshot */
+    get: operations["op_snapshots_screenshot"];
     put?: never;
     post?: never;
     delete?: never;
@@ -993,8 +1027,10 @@ export interface components {
       diff: string;
       /** Format: date-time */
       from_fetched_at: string;
+      from_has_screenshot: boolean;
       /** Format: uuid */
       from_snapshot_id: string;
+      has_visual_diff: boolean;
       /** Format: uuid */
       id: string;
       /** Format: uuid */
@@ -1009,11 +1045,17 @@ export interface components {
       signals: components["schemas"]["Signal"][];
       /** Format: date-time */
       to_fetched_at: string;
+      to_has_screenshot: boolean;
+      to_render_fallback_reason?: string | null;
+      to_render_mode: string;
       /** Format: uuid */
       to_snapshot_id: string;
+      /** Format: float */
+      visual_change_pct?: number | null;
       /** Format: uuid */
       watch_id: string;
       watch_name: string;
+      watch_render_mode: string;
       watch_url: string;
     };
     ChangeList: {
@@ -1036,6 +1078,8 @@ export interface components {
       severity: components["schemas"]["Severity"];
       /** Format: int32 */
       signal_count: number;
+      /** Format: float */
+      visual_change_pct?: number | null;
       /** Format: uuid */
       watch_id: string;
       watch_name: string;
@@ -1453,8 +1497,11 @@ export interface components {
       /** Format: date-time */
       fetched_at: string;
       final_url?: string | null;
+      has_screenshot: boolean;
       /** Format: uuid */
       id: string;
+      render_fallback_reason?: string | null;
+      render_mode: string;
       /** Format: int32 */
       status_code?: number | null;
       truncated: boolean;
@@ -1571,9 +1618,12 @@ export interface components {
       /** Format: date-time */
       last_checked_at?: string | null;
       last_error?: string | null;
+      last_render_fallback_reason?: string | null;
+      mask_selectors: string[];
       name: string;
       /** Format: date-time */
       next_check_at: string;
+      render_mode: string;
       request: components["schemas"]["RequestOptions"];
       /** Format: int32 */
       retention_days?: number | null;
@@ -1592,6 +1642,13 @@ export interface components {
       /** Format: date-time */
       updated_at: string;
       url: string;
+      /** Format: int32 */
+      viewport_height: number;
+      /** Format: int32 */
+      viewport_width: number;
+      /** Format: float */
+      visual_threshold_pct: number;
+      wait_until: string;
     };
     WatchChannels: {
       channel_ids: string[];
@@ -1612,7 +1669,9 @@ export interface components {
       /** Format: int32 */
       interval_secs: number;
       json_path?: string | null;
+      mask_selectors?: string[] | null;
       name?: string | null;
+      render_mode?: string | null;
       request?: components["schemas"]["RequestInput"] | null;
       /** Format: int32 */
       retention_days?: number | null;
@@ -1625,6 +1684,13 @@ export interface components {
       } | null;
       trigger_rules?: components["schemas"]["TriggerRules"] | null;
       url: string;
+      /** Format: int32 */
+      viewport_height?: number | null;
+      /** Format: int32 */
+      viewport_width?: number | null;
+      /** Format: float */
+      visual_threshold_pct?: number | null;
+      wait_until?: string | null;
     };
     WatchList: {
       items: components["schemas"]["Watch"][];
@@ -1672,7 +1738,9 @@ export interface components {
       /** Format: int32 */
       interval_secs?: number | null;
       json_path?: string | null;
+      mask_selectors?: string[] | null;
       name?: string | null;
+      render_mode?: string | null;
       request?: components["schemas"]["RequestInput"] | null;
       /** Format: int32 */
       retention_days?: number | null;
@@ -1685,6 +1753,13 @@ export interface components {
       } | null;
       trigger_rules?: components["schemas"]["TriggerRules"] | null;
       url?: string | null;
+      /** Format: int32 */
+      viewport_height?: number | null;
+      /** Format: int32 */
+      viewport_width?: number | null;
+      /** Format: float */
+      visual_threshold_pct?: number | null;
+      wait_until?: string | null;
     };
     Workspace: {
       /** Format: uuid */
@@ -2306,6 +2381,47 @@ export interface operations {
       };
       /** @description RFC 9457 problem details error response */
       default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+    };
+  };
+  op_changes_visual_diff: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Change ID */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Highlighted PNG visual diff image served with sandbox CSP */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "image/png": string;
+        };
+      };
+      /** @description Change or visual diff image not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description Screenshot storage backend temporarily unavailable */
+      503: {
         headers: {
           [name: string]: unknown;
         };
@@ -3768,6 +3884,47 @@ export interface operations {
       };
       /** @description RFC 9457 problem details error response */
       default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+    };
+  };
+  op_snapshots_screenshot: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Snapshot ID */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description PNG screenshot image served with sandbox CSP */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "image/png": string;
+        };
+      };
+      /** @description Snapshot or screenshot not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description Screenshot storage backend temporarily unavailable */
+      503: {
         headers: {
           [name: string]: unknown;
         };

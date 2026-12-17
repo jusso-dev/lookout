@@ -26,6 +26,9 @@ use crate::schedule::Schedule;
 use crate::signals::{self, Comparison, Document, Signal};
 use crate::storage::BodyStorage;
 use crate::trigger::ChangeFacts;
+use crate::visual::{
+    self, BrowserClient, RenderError, RenderRequest, ScreenshotStore, VisualDiff, client::Viewport,
+};
 
 /// Warn once a watch has failed this many times in a row.
 const FAILURE_WARN_THRESHOLD: i32 = 3;
@@ -83,6 +86,10 @@ pub struct Context {
     pub keys: Option<Keyring>,
     /// Transparent body/diff compression and optional object storage offload.
     pub storage: BodyStorage,
+    /// Optional headless browser sidecar client (`LOOKOUT_BROWSER_URL`, #97).
+    pub browser: Option<BrowserClient>,
+    /// Optional screenshot/diff PNG store (`LOOKOUT_SCREENSHOT_DIR` or object store, #98).
+    pub screenshots: Option<ScreenshotStore>,
 }
 
 impl From<&AnalysisConfig> for Context {
@@ -155,6 +162,7 @@ pub(crate) async fn run_with_on_pace(
         .unwrap_or_default();
 
     let request = request(context, watch);
+    let mut render_meta = RenderMeta::http();
     let mut fetched = match (&url, request) {
         (Err(e), _) => failed(FetchError::invalid_url(*e)),
         (_, Err(message)) => failed(FetchError::not_sent(message)),
@@ -169,11 +177,28 @@ pub(crate) async fn run_with_on_pace(
             } else {
                 AcceptMode::Text
             };
-            fetcher
-                .fetch_request_with_mode(url, &request, &validators, accept, move || {
-                    pace(pool, origin, gap, on_pace)
-                })
+            if watch.config.render_mode == "browser" {
+                fetch_browser_or_fallback(
+                    pool,
+                    fetcher,
+                    context,
+                    watch,
+                    url,
+                    &request,
+                    &validators,
+                    accept,
+                    (origin, gap),
+                    on_pace,
+                    &mut render_meta,
+                )
                 .await
+            } else {
+                fetcher
+                    .fetch_request_with_mode(url, &request, &validators, accept, move || {
+                        pace(pool, origin, gap, on_pace)
+                    })
+                    .await
+            }
         }
     };
     let mut include_matched_nothing = false;
@@ -209,9 +234,11 @@ pub(crate) async fn run_with_on_pace(
                 pool,
                 analysis,
                 &context.storage,
+                context.screenshots.as_ref(),
                 watch,
                 previous,
                 page,
+                render_meta,
                 at,
                 include_matched_nothing,
             )
@@ -226,6 +253,7 @@ pub(crate) async fn run_with_on_pace(
                 watch,
                 previous.as_ref(),
                 err,
+                &render_meta,
                 at,
             )
             .await?;
@@ -442,6 +470,140 @@ async fn robots_allow(
     Ok(text.is_none_or(|t| robots::allows(&t, agent, &path)))
 }
 
+#[derive(Debug, Clone)]
+struct RenderMeta {
+    render_mode: &'static str,
+    screenshot_png: Option<Vec<u8>>,
+    fallback_reason: Option<String>,
+}
+
+impl RenderMeta {
+    fn http() -> Self {
+        Self {
+            render_mode: "http",
+            screenshot_png: None,
+            fallback_reason: None,
+        }
+    }
+}
+
+/// Render through the optional browser sidecar (#97, #100), falling back to
+/// plain HTTP fetch on sidecar unavailability, timeout or 5xx (#102).
+#[allow(clippy::too_many_arguments)]
+async fn fetch_browser_or_fallback(
+    pool: &PgPool,
+    fetcher: &Fetcher,
+    context: &Context,
+    watch: &Claimed,
+    url: &Url,
+    request: &Request,
+    validators: &Validators,
+    accept: AcceptMode,
+    (origin, gap): (&str, Duration),
+    on_pace: &(dyn Fn(Duration) + Sync),
+    meta: &mut RenderMeta,
+) -> FetchResult {
+    // Enforce top-level SSRF guard before talking to the sidecar as well.
+    if let Err(blocked) = context.data.ssrf.check_url(url) {
+        return failed(FetchError::not_sent(blocked.to_string()));
+    }
+
+    let Some(browser) = &context.browser else {
+        METRICS
+            .render_failures
+            .get_or_create(&[("reason", "disabled")])
+            .inc();
+        let reason = "Browser sidecar is not configured; used plain HTTP fetch".to_owned();
+        tracing::warn!(
+            watch_id = %watch.id,
+            reason = %reason,
+            "browser render requested but LOOKOUT_BROWSER_URL is unset; falling back to plain HTTP"
+        );
+        meta.render_mode = "http";
+        meta.fallback_reason = Some(reason);
+        return fetcher
+            .fetch_request_with_mode(url, request, validators, accept, move || {
+                pace(pool, origin, gap, on_pace)
+            })
+            .await;
+    };
+
+    pace(pool, origin, gap, on_pace).await;
+
+    let timeout = watch
+        .config
+        .request
+        .timeout_secs
+        .map(|s| Duration::from_secs(u64::from(s)).min(browser.timeout()))
+        .unwrap_or_else(|| browser.timeout());
+    let render_req = RenderRequest {
+        url: url.to_string(),
+        viewport: Viewport {
+            width: watch.config.viewport_width,
+            height: watch.config.viewport_height,
+        },
+        wait_until: watch.config.wait_until.clone(),
+        mask_selectors: watch.config.mask_selectors.clone(),
+        timeout_ms: timeout.as_millis() as u64,
+        user_agent: watch.config.request.user_agent.clone(),
+        headers: request
+            .headers
+            .iter()
+            .map(|(k, v)| (k.clone(), v.expose().to_owned()))
+            .collect(),
+    };
+
+    match browser.render(&render_req).await {
+        Ok(rendered) => {
+            tracing::info!(
+                watch_id = %watch.id,
+                status = rendered.status_code,
+                masked_count = rendered.masked_count,
+                blocked_requests = rendered.blocked_requests,
+                duration_ms = rendered.duration.as_millis() as u64,
+                truncated_height = rendered.truncated_height,
+                "browser render finished"
+            );
+            meta.render_mode = "browser";
+            meta.screenshot_png = Some(rendered.screenshot_png);
+            meta.fallback_reason = None;
+            FetchResult {
+                outcome: Ok(Page {
+                    status: rendered.status_code,
+                    final_url: rendered.final_url,
+                    content_type: rendered.content_type,
+                    text: rendered.html,
+                    raw_bytes: None,
+                    truncated: false,
+                    validators: Validators::default(),
+                }),
+                attempts: 1,
+                duration: rendered.duration,
+            }
+        }
+        Err(err) if err.should_fallback() => {
+            let reason = err.fallback_reason();
+            tracing::warn!(
+                watch_id = %watch.id,
+                reason = %reason,
+                error = %err,
+                "browser sidecar render failed; falling back to plain HTTP fetch"
+            );
+            meta.render_mode = "http";
+            meta.screenshot_png = None;
+            meta.fallback_reason = Some(reason);
+            fetcher
+                .fetch_request_with_mode(url, request, validators, accept, move || {
+                    pace(pool, origin, gap, on_pace)
+                })
+                .await
+        }
+        Err(RenderError::SsrfBlocked(msg)) => failed(FetchError::not_sent(msg)),
+        Err(RenderError::InvalidSelector { message, .. }) => failed(FetchError::not_sent(message)),
+        Err(other) => failed(FetchError::not_sent(other.to_string())),
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Recorded {
     checked_at: DateTime<Utc>,
@@ -455,31 +617,137 @@ async fn record_page(
     pool: &PgPool,
     analysis: &AnalysisConfig,
     storage: &BodyStorage,
+    screenshots: Option<&ScreenshotStore>,
     watch: &Claimed,
     previous: Option<Baseline>,
     page: &Page,
+    render_meta: RenderMeta,
     at: Recorded,
     include_matched_nothing: bool,
 ) -> sqlx::Result<Outcome> {
     // The pipeline already normalised the text.
     let body = page.text.clone();
     let hash = content_hash(&body);
+
+    // Run pixel diff outside the database transaction when both current and
+    // previous screenshots exist (#99).
+    let visual_diff: Option<VisualDiff> = match (
+        &render_meta.screenshot_png,
+        previous.as_ref().and_then(|p| p.screenshot_ref.as_deref()),
+        screenshots,
+    ) {
+        (Some(curr_png), Some(prev_ref), Some(store)) => match store.get_png(prev_ref).await {
+            Ok(Some(prev_png)) => {
+                let curr_clone = curr_png.clone();
+                match tokio::task::spawn_blocking(move || {
+                    visual::compare_pngs(&prev_png, &curr_clone)
+                })
+                .await
+                {
+                    Ok(Ok(diff)) => Some(diff),
+                    Ok(Err(e)) => {
+                        tracing::warn!(watch_id = %watch.id, error = %e, "visual diff failed");
+                        None
+                    }
+                    Err(e) => {
+                        tracing::warn!(watch_id = %watch.id, error = %e, "visual diff task panicked");
+                        None
+                    }
+                }
+            }
+            Ok(None) => {
+                tracing::warn!(watch_id = %watch.id, key = prev_ref, "previous screenshot missing from store");
+                None
+            }
+            Err(e) => {
+                tracing::warn!(watch_id = %watch.id, error = %e, "could not read previous screenshot");
+                None
+            }
+        },
+        _ => None,
+    };
+
+    let visual_changed = visual_diff
+        .as_ref()
+        .is_some_and(|d| d.change_pct > 0.0 && d.change_pct >= watch.config.visual_threshold_pct);
     let unchanged = previous
         .as_ref()
-        .is_some_and(|p| page.not_modified() || p.content_hash == hash);
-    // Prepare (compress / offload) outside the database transaction so an
-    // object-store PUT never holds a Postgres row lock.
+        .is_some_and(|p| (page.not_modified() || p.content_hash == hash) && !visual_changed);
+
+    // Prepare (compress / offload) and upload screenshots outside the DB transaction
+    // so object-store I/O never holds a Postgres row lock.
     let prepared_body = if unchanged {
         None
     } else {
         Some(storage.prepare_body(&body).await)
     };
+
+    let mut uploaded_screenshot: Option<(String, i32)> = None;
+    let mut uploaded_diff: Option<(String, i32)> = None;
+    let need_baseline_screenshot = unchanged
+        && previous
+            .as_ref()
+            .is_some_and(|p| p.screenshot_ref.is_none());
+
+    if (!unchanged || need_baseline_screenshot)
+        && let Some(png_bytes) = render_meta.screenshot_png
+    {
+        match screenshots {
+            Some(store) => match store.put_png(png_bytes).await {
+                Ok((key, bytes)) => uploaded_screenshot = Some((key.as_str().to_owned(), bytes)),
+                Err(e) => {
+                    tracing::warn!(watch_id = %watch.id, error = %e, "could not store screenshot PNG");
+                }
+            },
+            None => {
+                tracing::warn!(
+                    watch_id = %watch.id,
+                    "screenshot captured but no screenshot store (LOOKOUT_SCREENSHOT_DIR or object store) is configured"
+                );
+            }
+        }
+    }
+
+    let visual_change_pct = visual_diff.as_ref().map(|d| d.change_pct);
+    if !unchanged
+        && previous.is_some()
+        && let (Some(vd), Some(store)) = (visual_diff, screenshots)
+    {
+        match store.put_png(vd.diff_png).await {
+            Ok((key, bytes)) => uploaded_diff = Some((key.as_str().to_owned(), bytes)),
+            Err(e) => {
+                tracing::warn!(watch_id = %watch.id, error = %e, "could not store visual diff PNG");
+            }
+        }
+    }
+
+    async fn cleanup_uploads(
+        screenshots: Option<&ScreenshotStore>,
+        shot: Option<String>,
+        diff: Option<String>,
+    ) {
+        if let Some(store) = screenshots {
+            if let Some(key) = shot {
+                let _ = store.delete(&key).await;
+            }
+            if let Some(key) = diff {
+                let _ = store.delete(&key).await;
+            }
+        }
+    }
+
     let mut tx = pool.begin().await?;
     if !watches::lock_claim(&mut tx, watch.id, watch.lease_token).await? {
         drop(tx);
         if let Some(p) = &prepared_body {
             storage.discard_prepared(p).await;
         }
+        cleanup_uploads(
+            screenshots,
+            uploaded_screenshot.map(|(k, _)| k),
+            uploaded_diff.map(|(k, _)| k),
+        )
+        .await;
         return Ok(Outcome::LeaseLost);
     }
     if !page.not_modified() {
@@ -499,10 +767,7 @@ async fn record_page(
         }
     }
 
-    if let Some(prev) = previous
-        .as_ref()
-        .filter(|p| page.not_modified() || p.content_hash == hash)
-    {
+    if unchanged && let Some(prev) = previous.as_ref() {
         let v = &page.validators;
         if !v.is_empty() && (v.etag != prev.etag || v.last_modified != prev.last_modified) {
             snapshots::update_validators(
@@ -510,6 +775,17 @@ async fn record_page(
                 prev.id,
                 v.etag.as_deref(),
                 v.last_modified.as_deref(),
+            )
+            .await?;
+        }
+        if let Some((ref key, bytes)) = uploaded_screenshot {
+            snapshots::attach_screenshot(&mut *tx, prev.id, key, bytes).await?;
+        }
+        if watch.config.render_mode == "browser" {
+            watches::record_render_fallback(
+                &mut *tx,
+                watch.id,
+                render_meta.fallback_reason.as_deref(),
             )
             .await?;
         }
@@ -523,7 +799,15 @@ async fn record_page(
             Some(claim(watch)),
         )
         .await?;
-        tx.commit().await?;
+        if let Err(e) = tx.commit().await {
+            cleanup_uploads(
+                screenshots,
+                uploaded_screenshot.map(|(k, _)| k),
+                uploaded_diff.map(|(k, _)| k),
+            )
+            .await;
+            return Err(e);
+        }
         return Ok(Outcome::Unchanged);
     }
 
@@ -541,6 +825,10 @@ async fn record_page(
             duration_ms: at.duration_ms,
             etag: page.validators.etag.as_deref(),
             last_modified: page.validators.last_modified.as_deref(),
+            render_mode: Some(render_meta.render_mode),
+            screenshot_ref: uploaded_screenshot.as_ref().map(|(k, _)| k.as_str()),
+            screenshot_bytes: uploaded_screenshot.as_ref().map_or(0, |(_, b)| *b),
+            render_fallback_reason: render_meta.fallback_reason.as_deref(),
         },
         prepared_body.as_ref(),
     )
@@ -552,6 +840,12 @@ async fn record_page(
             if let Some(p) = &prepared_body {
                 storage.discard_prepared(p).await;
             }
+            cleanup_uploads(
+                screenshots,
+                uploaded_screenshot.map(|(k, _)| k),
+                uploaded_diff.map(|(k, _)| k),
+            )
+            .await;
             return Err(e);
         }
     };
@@ -577,14 +871,25 @@ async fn record_page(
                     status: Some(page.status),
                     final_url: Some(&page.final_url),
                 };
-                let compare = |before: &Baseline, compared_to| {
+                let compare = |before: &Baseline, compared_to, v_pct| {
                     let doc =
                         Document::new(&before.body, before.content_type.as_deref(), &analysis.html);
-                    evaluate(analysis, watch, before, &doc, &after, response, compared_to)
+                    evaluate(
+                        analysis,
+                        watch,
+                        before,
+                        &doc,
+                        &after,
+                        response,
+                        compared_to,
+                        v_pct,
+                    )
                 };
-                let found = compare(&previous, Comparison::Previous);
+                let found = compare(&previous, Comparison::Previous, visual_change_pct);
                 match &trusted {
-                    Some(t) => signals::merge_baseline(found, compare(t, Comparison::Baseline)),
+                    Some(t) => {
+                        signals::merge_baseline(found, compare(t, Comparison::Baseline, None))
+                    }
                     None => found,
                 }
             };
@@ -611,6 +916,11 @@ async fn record_page(
                 (&diff.unified, diff.added, diff.removed),
                 &found,
                 triggered.is_ok(),
+                (
+                    uploaded_diff.as_ref().map(|(k, _)| k.as_str()),
+                    uploaded_diff.as_ref().map_or(0, |(_, b)| *b),
+                    visual_change_pct,
+                ),
             )
             .await?;
             Outcome::Changed
@@ -621,6 +931,10 @@ async fn record_page(
     } else {
         Finish::Baseline
     };
+    if watch.config.render_mode == "browser" {
+        watches::record_render_fallback(&mut *tx, watch.id, render_meta.fallback_reason.as_deref())
+            .await?;
+    }
     watches::finish_versioned(
         &mut *tx,
         watch.id,
@@ -635,6 +949,12 @@ async fn record_page(
         if let Some(p) = &prepared_body {
             storage.discard_prepared(p).await;
         }
+        cleanup_uploads(
+            screenshots,
+            uploaded_screenshot.map(|(k, _)| k),
+            uploaded_diff.map(|(k, _)| k),
+        )
+        .await;
         return Err(e);
     }
     Ok(outcome)
@@ -647,6 +967,7 @@ struct Response<'a> {
     final_url: Option<&'a str>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate(
     analysis: &AnalysisConfig,
     watch: &Claimed,
@@ -655,6 +976,7 @@ fn evaluate(
     after_doc: &Document,
     response: Response<'_>,
     compared_to: Comparison,
+    visual_change_pct: Option<f32>,
 ) -> Vec<Signal> {
     let parse = |u: Option<&str>| u.and_then(|u| Url::parse(u).ok());
     let (url, before_url, watch_url) = (
@@ -674,6 +996,8 @@ fn evaluate(
             status: response.status,
             script_allowlist: &watch.config.script_allowlist,
             compared_to,
+            visual_change_pct,
+            visual_threshold_pct: watch.config.visual_threshold_pct,
         },
         &analysis.signals,
     )
@@ -693,6 +1017,7 @@ async fn insert_change(
     (diff, added, removed): (&str, i32, i32),
     found: &[Signal],
     alert: bool,
+    (visual_diff_ref, visual_diff_bytes, visual_change_pct): (Option<&str>, i32, Option<f32>),
 ) -> sqlx::Result<()> {
     let severity = signals::overall_severity(found);
     changes::insert_with_storage(
@@ -711,6 +1036,9 @@ async fn insert_change(
             // below; the AI loop never writes severity, signals or deliveries.
             // Status-only changes have no diff for a model to explain.
             queue_ai: analysis.queue_ai && !diff.is_empty(),
+            visual_diff_ref,
+            visual_diff_bytes,
+            visual_change_pct,
         },
         storage,
     )
@@ -731,6 +1059,7 @@ async fn insert_change(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn record_error(
     pool: &PgPool,
     analysis: &AnalysisConfig,
@@ -738,6 +1067,7 @@ async fn record_error(
     watch: &Claimed,
     previous: Option<&Baseline>,
     err: &FetchError,
+    render_meta: &RenderMeta,
     at: Recorded,
 ) -> sqlx::Result<Outcome> {
     let message = err.kind.to_string();
@@ -757,6 +1087,8 @@ async fn record_error(
             truncated: false,
             error: Some(&message),
             duration_ms: at.duration_ms,
+            render_mode: Some(render_meta.render_mode),
+            render_fallback_reason: render_meta.fallback_reason.as_deref(),
             ..NewSnapshot::default()
         },
     )
@@ -782,6 +1114,7 @@ async fn record_error(
                 &empty,
                 response,
                 Comparison::Previous,
+                None,
             )
         };
         if !found.is_empty() {
@@ -809,10 +1142,13 @@ async fn record_error(
                 ("", 0, 0),
                 &found,
                 triggered.is_ok(),
+                (None, 0, None),
             )
             .await?;
         }
     }
+    watches::record_render_fallback(&mut *tx, watch.id, render_meta.fallback_reason.as_deref())
+        .await?;
     watches::finish_versioned(
         &mut *tx,
         watch.id,

@@ -178,6 +178,12 @@ export function createEndpoints(client: ApiClient) {
         signal,
         responseType: "text",
       }),
+    /** Same-origin URL for a snapshot's PNG screenshot (#98, #103). */
+    snapshotScreenshotUrl: (id: string) =>
+      `${client.baseUrl.replace(/\/+$/, "")}/snapshots/${encodeURIComponent(id)}/screenshot`,
+    /** Same-origin URL for a change's highlighted visual diff PNG (#99, #103). */
+    changeVisualDiffUrl: (id: string) =>
+      `${client.baseUrl.replace(/\/+$/, "")}/changes/${encodeURIComponent(id)}/visual-diff`,
 
     listChannels: (p: { limit: number; offset: number }, signal?: Signal) =>
       call("get", "/channels", { query: p, signal }),

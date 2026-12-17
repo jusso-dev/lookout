@@ -43,7 +43,8 @@ RUN cargo chef cook --release --locked --recipe-path recipe.json
 COPY . .
 RUN cargo build --release --locked --bin lookout --bin lookoutctl \
     && install -D -m 0755 target/release/lookout /out/lookout \
-    && install -D -m 0755 target/release/lookoutctl /out/lookoutctl
+    && install -D -m 0755 target/release/lookoutctl /out/lookoutctl \
+    && install -d -m 0750 /out/screenshots
 
 # ---- cli: distroless image for lookoutctl (#126) ---------------------------
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS cli
@@ -71,6 +72,7 @@ LABEL org.opencontainers.image.title="lookout-backend" \
 
 COPY --from=builder /usr/bin/tini-static /usr/bin/tini
 COPY --from=builder /out/lookout /usr/local/bin/lookout
+COPY --from=builder --chown=10001:10001 /out/screenshots /data/screenshots
 
 ENV LOOKOUT_BIND=0.0.0.0:8080 \
     LOOKOUT_LOG_FORMAT=json

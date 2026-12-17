@@ -70,3 +70,79 @@ pub async fn body(
     )
         .into_response())
 }
+
+/// `GET /api/v1/snapshots/{id}/screenshot`: the captured PNG screenshot for a
+/// browser-rendered snapshot (#98), scoped to the caller's workspace.
+pub async fn screenshot(
+    State(state): State<AppState>,
+    ws: WorkspaceId,
+    Path(id): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    let key = match snapshots::screenshot_ref(&state.pool, ws, id).await? {
+        None => return Err(ApiError::not_found("snapshot")),
+        Some(None) => return Err(ApiError::not_found("screenshot")),
+        Some(Some(k)) => k,
+    };
+    serve_png(&state, &key, "screenshot").await
+}
+
+/// Shared PNG responder for snapshot screenshots and change visual diffs.
+pub(crate) async fn serve_png(
+    state: &AppState,
+    key: &str,
+    label: &str,
+) -> Result<Response, ApiError> {
+    let store = state
+        .data
+        .visual
+        .screenshot_store(&state.data.storage)
+        .map_err(|e| {
+            tracing::warn!(error = %e, key, "screenshot store configuration error");
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "storage_unavailable",
+                "screenshot storage is temporarily unavailable; try again shortly",
+            )
+        })?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("{label} is not available because no screenshot storage is configured"),
+            )
+        })?;
+    let bytes = match store.get_png(key).await {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("{label} is no longer available in object storage"),
+            ));
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, key, "failed to read {label} from object storage");
+            return Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "storage_unavailable",
+                "object storage is temporarily unavailable; try again shortly",
+            ));
+        }
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static("image/png")),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static(BODY_CSP),
+            ),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+        bytes,
+    )
+        .into_response())
+}

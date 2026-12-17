@@ -97,6 +97,7 @@ pub fn router_with_limits(
         .route("/changes", get(changes::list))
         .route("/changes/export", get(changes::export))
         .route("/changes/{id}", get(changes::get))
+        .route("/changes/{id}/visual-diff", get(changes::visual_diff))
         .route(
             "/changes/{id}/review",
             post(changes::review).delete(changes::unreview),
@@ -105,6 +106,7 @@ pub fn router_with_limits(
         .route("/ai/status", get(ai::status))
         .route("/rules", get(rules::list))
         .route("/snapshots/{id}/body", get(snapshots::body))
+        .route("/snapshots/{id}/screenshot", get(snapshots::screenshot))
         .route("/filters/preview", post(preview::preview))
         .route("/schedules/preview", post(watches::schedule_preview))
         .route("/tags", get(tags::list).post(tags::create))

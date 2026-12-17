@@ -2,11 +2,15 @@ import { useRef, useState, type SubmitEvent } from "react";
 import { isApiError } from "../../api/client";
 import {
   EXTRACT_MODES,
+  RENDER_MODES,
   REQUEST_METHODS,
   SEVERITIES,
+  WAIT_STRATEGIES,
   type ExtractMode,
+  type RenderMode,
   type RequestMethod,
   type Severity,
+  type WaitStrategy,
   type Watch,
   type WatchInput,
 } from "../../api/types";
@@ -38,19 +42,23 @@ import {
   MAX_PATTERNS,
   MAX_TIMEOUT_SECS,
   buildScheduleSpec,
+  CUSTOM_VIEWPORT_PRESET,
   initialValues,
   mapServerErrors,
+  matchViewportPreset,
   toWatchInput,
   validateScheduleValues,
   validateSelectorField,
   validateUrl,
   validateWatch,
+  VIEWPORT_PRESETS,
   type WatchErrors,
   type WatchField,
   type WatchFormValues,
 } from "./validation";
 
-export type WatchTabId = "general" | "filters" | "schedule" | "request" | "triggers" | "defacement";
+export type WatchTabId =
+  "general" | "filters" | "visual" | "schedule" | "request" | "triggers" | "defacement";
 
 const FIELD_IDS: Record<WatchField, string> = {
   url: "watch-url",
@@ -63,6 +71,12 @@ const FIELD_IDS: Record<WatchField, string> = {
   ignore_selectors: "watch-ignore",
   ignore_text: "watch-ignore-text",
   ignore_regex: "watch-ignore-regex",
+  render_mode: "watch-render-mode",
+  viewport_width: "watch-viewport-width",
+  viewport_height: "watch-viewport-height",
+  wait_until: "watch-wait-until",
+  visual_threshold_pct: "watch-visual-threshold",
+  mask_selectors: "watch-mask-selectors",
   schedule: "watch-schedule",
   request: "watch-request",
   trigger_rules: "watch-triggers",
@@ -82,6 +96,12 @@ const FIELD_TAB: Record<WatchField, WatchTabId> = {
   ignore_selectors: "filters",
   ignore_text: "filters",
   ignore_regex: "filters",
+  render_mode: "visual",
+  viewport_width: "visual",
+  viewport_height: "visual",
+  wait_until: "visual",
+  visual_threshold_pct: "visual",
+  mask_selectors: "visual",
   interval: "schedule",
   schedule: "schedule",
   request: "request",
@@ -102,6 +122,12 @@ const FIELD_ORDER: WatchField[] = [
   "ignore_selectors",
   "ignore_text",
   "ignore_regex",
+  "render_mode",
+  "viewport_width",
+  "viewport_height",
+  "wait_until",
+  "visual_threshold_pct",
+  "mask_selectors",
   "interval",
   "schedule",
   "request",
@@ -139,6 +165,32 @@ const EXTRACT_MODE_OPTIONS = EXTRACT_MODES.map((m) => ({
   value: m,
   label: EXTRACT_MODE_LABELS[m],
 }));
+
+const RENDER_MODE_LABELS: Record<RenderMode, string> = {
+  http: "Plain HTTP fetch (default)",
+  browser: "Headless browser (with screenshots)",
+};
+
+const RENDER_MODE_OPTIONS = RENDER_MODES.map((m) => ({
+  value: m,
+  label: RENDER_MODE_LABELS[m],
+}));
+
+const WAIT_STRATEGY_LABELS: Record<WaitStrategy, string> = {
+  networkidle: "Network idle (recommended for JS apps)",
+  load: "Page load event",
+  domcontentloaded: "DOM content loaded",
+};
+
+const WAIT_STRATEGY_OPTIONS = WAIT_STRATEGIES.map((w) => ({
+  value: w,
+  label: WAIT_STRATEGY_LABELS[w],
+}));
+
+const VIEWPORT_PRESET_OPTIONS = [
+  ...VIEWPORT_PRESETS.map((p) => ({ value: p.id, label: p.label })),
+  { value: CUSTOM_VIEWPORT_PRESET, label: "Custom dimensions..." },
+];
 
 const SCHEDULE_KIND_OPTIONS = [
   { value: "interval", label: t("watchForm.scheduleFixed") },
@@ -489,6 +541,133 @@ export function WatchForm({
               return first ? t("watchForm.fixFormFirst", { error: first }) : null;
             }}
           />
+        </div>
+      ),
+    },
+    {
+      id: "visual",
+      label: tabLabel("Visual", "visual"),
+      panel: (
+        <div className="form-section">
+          <p className="muted">
+            Browser rendering uses the optional browser sidecar to execute JavaScript and capture
+            full-page screenshots for visual comparison. When the sidecar is unavailable, checks
+            fall back to plain HTTP fetch automatically.
+          </p>
+          <Select
+            id={FIELD_IDS.render_mode}
+            label="Render mode"
+            hint="Use browser mode for JavaScript-rendered pages or visual screenshot comparison."
+            error={errors.render_mode}
+            value={values.render_mode}
+            options={RENDER_MODE_OPTIONS}
+            onChange={(e) => {
+              set("render_mode", e.target.value as RenderMode);
+            }}
+          />
+          {values.render_mode === "browser" ? (
+            <>
+              <Select
+                id="watch-viewport-preset"
+                label="Viewport preset"
+                hint="Controls the browser window dimensions used to capture screenshots."
+                value={values.viewport_preset}
+                options={VIEWPORT_PRESET_OPTIONS}
+                onChange={(e) => {
+                  const nextPreset = e.target.value;
+                  const preset = VIEWPORT_PRESETS.find((p) => p.id === nextPreset);
+                  if (preset) {
+                    setValues((v) => ({
+                      ...v,
+                      viewport_preset: preset.id,
+                      viewport_width: String(preset.width),
+                      viewport_height: String(preset.height),
+                    }));
+                  } else {
+                    set("viewport_preset", CUSTOM_VIEWPORT_PRESET);
+                  }
+                }}
+              />
+              {values.viewport_preset === CUSTOM_VIEWPORT_PRESET ? (
+                <div className="row">
+                  <Input
+                    id={FIELD_IDS.viewport_width}
+                    label="Viewport width (px)"
+                    hint="320 to 3840."
+                    inputMode="numeric"
+                    error={errors.viewport_width}
+                    value={values.viewport_width}
+                    onChange={(e) => {
+                      const nextW = e.target.value;
+                      setValues((v) => ({
+                        ...v,
+                        viewport_width: nextW,
+                        viewport_preset: matchViewportPreset(
+                          Number(nextW),
+                          Number(v.viewport_height),
+                        ),
+                      }));
+                    }}
+                  />
+                  <Input
+                    id={FIELD_IDS.viewport_height}
+                    label="Viewport height (px)"
+                    hint="240 to 2160."
+                    inputMode="numeric"
+                    error={errors.viewport_height}
+                    value={values.viewport_height}
+                    onChange={(e) => {
+                      const nextH = e.target.value;
+                      setValues((v) => ({
+                        ...v,
+                        viewport_height: nextH,
+                        viewport_preset: matchViewportPreset(
+                          Number(v.viewport_width),
+                          Number(nextH),
+                        ),
+                      }));
+                    }}
+                  />
+                </div>
+              ) : null}
+              <Select
+                id={FIELD_IDS.wait_until}
+                label="Wait strategy"
+                hint="When the browser considers the page ready to snapshot."
+                error={errors.wait_until}
+                value={values.wait_until}
+                options={WAIT_STRATEGY_OPTIONS}
+                onChange={(e) => {
+                  set("wait_until", e.target.value as WaitStrategy);
+                }}
+              />
+              <Input
+                id={FIELD_IDS.visual_threshold_pct}
+                label="Visual change threshold (%)"
+                hint="Percentage of changed pixels (0–100) required to trigger a visual_change signal. Default is 1."
+                inputMode="decimal"
+                placeholder="1"
+                error={errors.visual_threshold_pct}
+                value={values.visual_threshold_pct}
+                onChange={(e) => {
+                  set("visual_threshold_pct", e.target.value);
+                }}
+              />
+              <ListInput
+                id={FIELD_IDS.mask_selectors}
+                label="Mask selectors"
+                itemLabel="Mask selector"
+                hint="CSS selectors painted over before taking the screenshot (for example carousels, ads, or clocks). XPath is not supported."
+                error={errors.mask_selectors}
+                values={values.mask_selectors}
+                onChange={(v) => {
+                  set("mask_selectors", v);
+                }}
+                placeholder=".carousel, .ad-banner"
+                addLabel="Add mask selector"
+              />
+            </>
+          ) : null}
         </div>
       ),
     },

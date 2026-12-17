@@ -119,8 +119,8 @@ lint-frontend: ## eslint, prettier and tsc
 lint-ci: ## actionlint on GitHub workflows
 	actionlint
 
-lint-docker: ## hadolint on both Dockerfiles
-	hadolint backend/Dockerfile frontend/Dockerfile
+lint-docker: ## hadolint on all Dockerfiles
+	hadolint backend/Dockerfile frontend/Dockerfile browser/Dockerfile
 
 lint-shell: ## shellcheck on scripts
 	shellcheck scripts/*.sh

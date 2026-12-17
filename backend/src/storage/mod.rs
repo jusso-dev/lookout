@@ -13,7 +13,7 @@ use std::sync::Arc;
 pub use body::{
     BodyReadError, BodyStorage, CompressionBatchReport, DEFAULT_OFFLOAD_THRESHOLD_BYTES,
     PreparedBody, PreparedDiff, StoredBody, compress_plain_batch, decode_diff_limited,
-    delete_objects, drain_pending_deletes,
+    delete_objects, delete_objects_routed, drain_pending_deletes, drain_pending_deletes_routed,
 };
 pub use compression::{
     CompressionError, DEFAULT_MAX_DECOMPRESSED_BYTES, Encoding, MIN_COMPRESS_BYTES,
