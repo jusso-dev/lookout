@@ -29,4 +29,21 @@ export const keys = {
   sessions: () => ["auth", "sessions"] as const,
   tokens: () => ["auth", "tokens"] as const,
   members: () => ["auth", "members"] as const,
+  audit: (
+    scope: { userId?: string | null; workspaceId?: string | null },
+    filter: {
+      action?: string | null;
+      target_type?: string | null;
+      since?: string | null;
+      until?: string | null;
+      cursor?: string | null;
+      limit?: number;
+    },
+  ) =>
+    [
+      "auth",
+      "audit",
+      { userId: scope.userId ?? null, workspaceId: scope.workspaceId ?? null },
+      filter,
+    ] as const,
 };

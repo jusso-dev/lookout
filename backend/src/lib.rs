@@ -17,6 +17,7 @@ pub mod html;
 pub mod logging;
 pub mod metrics;
 pub mod net;
+pub mod oidc;
 pub mod pattern;
 pub mod pdf;
 pub mod pipeline;

@@ -134,17 +134,29 @@ pub async fn password_hash(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Option<
         .await
 }
 
-/// Set a new password and end every other session of the user. With
-/// `verified_hash` (a user changing their own password) the update only
-/// happens if the password is still the one they proved they know, so it
-/// cannot overwrite an operator's reset that landed in between; returns
-/// false then. The command-line reset passes `None` and always applies.
+/// Optional audit entry written atomically inside a database transaction.
+pub struct AuditWrite<'a> {
+    pub actor: super::audit::Actor,
+    pub action: &'a str,
+    pub target_type: &'a str,
+    pub target_id: Option<Uuid>,
+    pub details: serde_json::Value,
+}
+
+/// Set a new password, end every other session of the user, invalidate any
+/// outstanding password reset tokens, and optionally record an audit entry in
+/// the same transaction. With `verified_hash` (a user changing their own
+/// password) the update only happens if the password is still the one they
+/// proved they know, so it cannot overwrite an operator's reset that landed in
+/// between; returns false then. The command-line reset passes `None` and always
+/// applies.
 pub async fn set_password(
     pool: &PgPool,
     user_id: Uuid,
     hash: &str,
     verified_hash: Option<&str>,
     keep_session: Option<Uuid>,
+    audit_write: Option<AuditWrite<'_>>,
 ) -> sqlx::Result<bool> {
     let mut tx = pool.begin().await?;
     // Row lock: serialises with create_session.
@@ -165,6 +177,24 @@ pub async fn set_password(
         .bind(keep_session)
         .execute(&mut *tx)
         .await?;
+    sqlx::query(
+        "UPDATE password_reset_tokens SET used_at = now() \
+         WHERE user_id = $1 AND used_at IS NULL",
+    )
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?;
+    if let Some(aw) = audit_write {
+        super::audit::record(
+            &mut *tx,
+            aw.actor,
+            aw.action,
+            aw.target_type,
+            aw.target_id,
+            &aw.details,
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(true)
 }
@@ -209,9 +239,10 @@ pub async fn create_workspace(pool: &PgPool, user_id: Uuid, name: &str) -> sqlx:
 
 pub struct NewSession<'a> {
     /// The password hash the sign-in was verified against (or that setup
-    /// wrote). The session is only created if it is still the user's hash,
-    /// so a password reset that lands in between cannot be bypassed.
-    pub verified_hash: &'a str,
+    /// wrote). When `Some`, the session is only created if it is still the
+    /// user's hash, so a password reset that lands in between cannot be
+    /// bypassed. OIDC sign-ins pass `None`.
+    pub verified_hash: Option<&'a str>,
     pub token_hash: &'a [u8],
     pub user_id: Uuid,
     pub workspace: WorkspaceId,
@@ -236,7 +267,7 @@ pub async fn create_session(pool: &PgPool, s: &NewSession<'_>) -> sqlx::Result<O
         "WITH u AS (SELECT users.id FROM users \
              JOIN memberships m ON m.user_id = users.id AND m.workspace_id = $4 \
              WHERE users.id = $3 AND users.disabled_at IS NULL \
-               AND users.password_hash = $9 FOR UPDATE) \
+               AND ($9::text IS NULL OR users.password_hash = $9) FOR UPDATE) \
          INSERT INTO sessions (id, token_hash, user_id, workspace_id, csrf_token, ip, user_agent, \
              expires_at) \
          SELECT $1, $2, u.id, $4, $5, $6, $7, now() + make_interval(secs => $8) FROM u",
@@ -777,4 +808,355 @@ pub async fn clear_failures(pool: &PgPool, key: &str) -> sqlx::Result<()> {
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// The user's primary (oldest) workspace, if any.
+pub async fn user_primary_workspace(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> sqlx::Result<Option<WorkspaceId>> {
+    sqlx::query_scalar(
+        "SELECT workspace_id FROM memberships WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+}
+
+// --- Password reset tokens (#83) ---------------------------------------------
+
+/// Store a single-use expiring password reset token hash for `user_id` and
+/// clean up expired tokens.
+pub async fn create_password_reset_token(
+    pool: &PgPool,
+    user_id: Uuid,
+    token_hash: &[u8],
+    ttl: Duration,
+) -> sqlx::Result<Uuid> {
+    let id = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM password_reset_tokens WHERE expires_at <= now()")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at) \
+         VALUES ($1, $2, $3, now() + make_interval(secs => $4))",
+    )
+    .bind(id)
+    .bind(user_id)
+    .bind(token_hash)
+    .bind(secs(ttl))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// Atomically consume a valid, unused, unexpired password reset token, update
+/// the user's password hash, invalidate all other reset tokens and all active
+/// sessions for the user, and lift any email login lockout.
+///
+/// Returns `None` if the token does not exist, was already used, has expired,
+/// or the user is disabled.
+pub async fn consume_password_reset_token(
+    pool: &PgPool,
+    token_hash: &[u8],
+    new_password_hash: &str,
+    actor_ip: Option<std::net::IpAddr>,
+) -> sqlx::Result<Option<User>> {
+    let mut tx = pool.begin().await?;
+    let row: Option<(Uuid, Uuid, String, String)> = sqlx::query_as(
+        "SELECT t.id, u.id, u.email::text, u.display_name \
+         FROM password_reset_tokens t \
+         JOIN users u ON u.id = t.user_id \
+         WHERE t.token_hash = $1 AND t.used_at IS NULL AND t.expires_at > now() \
+           AND u.disabled_at IS NULL \
+         FOR UPDATE",
+    )
+    .bind(token_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((token_id, user_id, email, display_name)) = row else {
+        return Ok(None);
+    };
+    sqlx::query("UPDATE password_reset_tokens SET used_at = now() WHERE id = $1")
+        .bind(token_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM password_reset_tokens WHERE user_id = $1 AND id <> $2")
+        .bind(user_id)
+        .bind(token_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+        .bind(user_id)
+        .bind(new_password_hash)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM login_throttle WHERE key = $1")
+        .bind(crate::auth::email_key(&email))
+        .execute(&mut *tx)
+        .await?;
+    let ws: Option<WorkspaceId> = sqlx::query_scalar(
+        "SELECT workspace_id FROM memberships WHERE user_id = $1 ORDER BY created_at LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    super::audit::record(
+        &mut *tx,
+        super::audit::Actor::system(ws, Some(user_id), actor_ip),
+        "auth.password_reset_completed",
+        "user",
+        Some(user_id),
+        &serde_json::json!({}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Some(User {
+        id: user_id,
+        email,
+        display_name,
+    }))
+}
+
+// --- OIDC auth states and linked identities (#84) ----------------------------
+
+#[derive(Debug, Clone, FromRow)]
+pub struct OidcAuthState {
+    pub nonce: String,
+    pub pkce_verifier: String,
+    pub redirect_next: String,
+}
+
+/// Persist an ephemeral OIDC PKCE/state/nonce record bound to a browser cookie.
+pub async fn create_oidc_state(
+    pool: &PgPool,
+    state_hash: &[u8],
+    binding_hash: &[u8],
+    nonce: &str,
+    pkce_verifier: &str,
+    redirect_next: &str,
+    ttl: Duration,
+) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM oidc_auth_states WHERE expires_at <= now()")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO oidc_auth_states (state_hash, binding_hash, nonce, pkce_verifier, \
+             redirect_next, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))",
+    )
+    .bind(state_hash)
+    .bind(binding_hash)
+    .bind(nonce)
+    .bind(pkce_verifier)
+    .bind(redirect_next)
+    .bind(secs(ttl))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Atomically consume a single-use unexpired OIDC auth state matching both
+/// `state_hash` and `binding_hash`.
+pub async fn consume_oidc_state(
+    pool: &PgPool,
+    state_hash: &[u8],
+    binding_hash: &[u8],
+) -> sqlx::Result<Option<OidcAuthState>> {
+    sqlx::query_as(
+        "DELETE FROM oidc_auth_states \
+         WHERE state_hash = $1 AND binding_hash = $2 AND expires_at > now() \
+         RETURNING nonce, pkce_verifier, redirect_next",
+    )
+    .bind(state_hash)
+    .bind(binding_hash)
+    .fetch_optional(pool)
+    .await
+}
+
+#[derive(Debug, Clone)]
+pub struct OidcUserOutcome {
+    pub user: User,
+    pub created: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OidcUserError {
+    Disabled,
+    SignupDisabled,
+    SubjectMismatch,
+}
+
+async fn resolve_existing_oidc_user(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    issuer: &str,
+    subject: &str,
+    email: &str,
+) -> sqlx::Result<Option<Result<OidcUserOutcome, OidcUserError>>> {
+    // 1. Existing linked identity.
+    let linked: Option<(Uuid, String, String, bool)> = sqlx::query_as(
+        "SELECT u.id, u.email::text, u.display_name, u.disabled_at IS NOT NULL \
+         FROM oidc_identities oi \
+         JOIN users u ON u.id = oi.user_id \
+         WHERE oi.issuer = $1 AND oi.subject = $2",
+    )
+    .bind(issuer)
+    .bind(subject)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((id, email, display_name, disabled)) = linked {
+        if disabled {
+            return Ok(Some(Err(OidcUserError::Disabled)));
+        }
+        return Ok(Some(Ok(OidcUserOutcome {
+            user: User {
+                id,
+                email,
+                display_name,
+            },
+            created: false,
+        })));
+    }
+
+    // 2. Existing user matched by verified email.
+    let by_email: Option<(Uuid, String, String, bool)> = sqlx::query_as(
+        "SELECT id, email::text, display_name, disabled_at IS NOT NULL \
+         FROM users WHERE email = $1::citext FOR UPDATE",
+    )
+    .bind(email)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((id, user_email, user_name, disabled)) = by_email {
+        if disabled {
+            return Ok(Some(Err(OidcUserError::Disabled)));
+        }
+        // Prevent hijacking an existing account already bound to a different sub on this issuer.
+        let existing_sub: Option<String> = sqlx::query_scalar(
+            "SELECT subject FROM oidc_identities WHERE issuer = $1 AND user_id = $2 LIMIT 1",
+        )
+        .bind(issuer)
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some(other) = existing_sub
+            && other != subject
+        {
+            return Ok(Some(Err(OidcUserError::SubjectMismatch)));
+        }
+        let inserted = sqlx::query(
+            "INSERT INTO oidc_identities (issuer, subject, user_id) VALUES ($1, $2, $3) \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(issuer)
+        .bind(subject)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+        if inserted.rows_affected() == 0 {
+            // Another transaction bound (issuer, subject) or (issuer, user_id)
+            // concurrently; verify the committed binding actually points to this user.
+            let committed_user: Option<Uuid> = sqlx::query_scalar(
+                "SELECT user_id FROM oidc_identities WHERE issuer = $1 AND subject = $2",
+            )
+            .bind(issuer)
+            .bind(subject)
+            .fetch_optional(&mut **tx)
+            .await?;
+            if committed_user != Some(id) {
+                return Ok(Some(Err(OidcUserError::SubjectMismatch)));
+            }
+        }
+        return Ok(Some(Ok(OidcUserOutcome {
+            user: User {
+                id,
+                email: user_email,
+                display_name: user_name,
+            },
+            created: false,
+        })));
+    }
+
+    Ok(None)
+}
+
+/// Resolve an authenticated OIDC identity to a Lookout user.
+///
+/// 1. Looks up `(issuer, subject)` in `oidc_identities`.
+/// 2. Falls back to matching verified `email` (case-insensitive) and links the
+///    identity, refusing if that user is already bound to a different subject on
+///    the same issuer or a concurrent binding committed to another user.
+/// 3. If no user exists and `allow_signup` is true, starts a provisioning
+///    transaction that acquires the `users` table lock first (avoiding lock
+///    upgrades), re-checks identity/email, creates the user with an unusable
+///    password hash, and adds them to the Default workspace (as `owner` if they
+///    are the very first user, otherwise `default_role`).
+pub async fn find_or_provision_oidc_user(
+    pool: &PgPool,
+    issuer: &str,
+    subject: &str,
+    email: &str,
+    display_name: &str,
+    allow_signup: bool,
+    default_role: Role,
+) -> sqlx::Result<Result<OidcUserOutcome, OidcUserError>> {
+    // Fast path for existing users without taking a table-level lock.
+    {
+        let mut tx = pool.begin().await?;
+        if let Some(resolved) = resolve_existing_oidc_user(&mut tx, issuer, subject, email).await? {
+            if resolved.is_ok() {
+                tx.commit().await?;
+            }
+            return Ok(resolved);
+        }
+        // Roll back before provisioning so we never upgrade ROW SHARE -> EXCLUSIVE.
+        tx.rollback().await?;
+    }
+
+    // 3. JIT user creation if allowed.
+    if !allow_signup {
+        return Ok(Err(OidcUserError::SignupDisabled));
+    }
+    let mut tx = pool.begin().await?;
+    // Acquire EXCLUSIVE lock BEFORE any SELECT on `users` so concurrent signups
+    // serialise cleanly without deadlocking on lock upgrades.
+    sqlx::query("LOCK TABLE users IN EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
+    if let Some(resolved) = resolve_existing_oidc_user(&mut tx, issuer, subject, email).await? {
+        if resolved.is_ok() {
+            tx.commit().await?;
+        }
+        return Ok(resolved);
+    }
+    let has_users: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
+        .fetch_one(&mut *tx)
+        .await?;
+    let role = if has_users { default_role } else { Role::Owner };
+    let user = insert_user(
+        &mut tx,
+        email,
+        display_name,
+        crate::auth::UNUSABLE_PASSWORD_HASH,
+    )
+    .await?;
+    add_membership(&mut tx, user.id, WorkspaceId::DEFAULT, role).await?;
+    sqlx::query("INSERT INTO oidc_identities (issuer, subject, user_id) VALUES ($1, $2, $3)")
+        .bind(issuer)
+        .bind(subject)
+        .bind(user.id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Ok(OidcUserOutcome {
+        user,
+        created: true,
+    }))
 }

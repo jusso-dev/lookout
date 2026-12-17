@@ -89,6 +89,24 @@ pub const PROBLEM_TYPES: &[ProblemType] = &[
         description: "Account and sign-in operations are unavailable while LOOKOUT_AUTH_MODE=none.",
     },
     ProblemType {
+        code: "auth_mode_oidc",
+        status: 400,
+        title: "Password sign-in disabled",
+        description: "Password sign-in and setup are disabled while LOOKOUT_AUTH_MODE=oidc; sign in with OIDC.",
+    },
+    ProblemType {
+        code: "oidc_disabled",
+        status: 400,
+        title: "OIDC sign-in disabled",
+        description: "OIDC sign-in is not configured on this instance.",
+    },
+    ProblemType {
+        code: "invalid_reset_token",
+        status: 400,
+        title: "Invalid or expired reset token",
+        description: "The password reset link is invalid, has already been used, or has expired.",
+    },
+    ProblemType {
         code: "not_a_session",
         status: 400,
         title: "Session required",
@@ -285,6 +303,12 @@ pub const PROBLEM_TYPES: &[ProblemType] = &[
         status: 503,
         title: "Object storage unavailable",
         description: "The configured object storage backend could not be reached to read an offloaded body.",
+    },
+    ProblemType {
+        code: "smtp_not_configured",
+        status: 503,
+        title: "SMTP not configured",
+        description: "Email password reset requires LOOKOUT_SMTP_URL and LOOKOUT_SMTP_FROM; use `lookout admin reset-password` instead.",
     },
 ];
 

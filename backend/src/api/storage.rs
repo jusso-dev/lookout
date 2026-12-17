@@ -50,6 +50,7 @@ pub async fn get_retention(
 /// environment default; `0` means no limit.
 pub async fn put_retention(
     State(state): State<AppState>,
+    access: Access,
     Json(body): Json<Value>,
 ) -> Result<Json<RetentionSettings>, ApiError> {
     let mut errors = FieldErrors::default();
@@ -57,6 +58,15 @@ pub async fn put_retention(
     errors.into_result()?;
     let value = serde_json::to_value(overrides.unwrap_or_default()).expect("serialisable");
     settings::put(&state.pool, retention::SETTINGS_KEY, &value).await?;
+    crate::db::audit::record(
+        &state.pool,
+        access.actor(),
+        "settings.retention_updated",
+        "instance",
+        None,
+        &value,
+    )
+    .await?;
     retention_settings(&state).await.map(Json)
 }
 

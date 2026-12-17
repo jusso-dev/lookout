@@ -25,6 +25,11 @@ pub const MAX_PASSWORD_LEN: usize = 1024;
 pub const TOKEN_PREFIX: &str = "lk_";
 /// Characters of a token kept for display (`lk_` plus 8).
 const DISPLAY_PREFIX_LEN: usize = 11;
+/// Marker stored as `password_hash` for accounts provisioned solely via OIDC.
+/// Not a valid PHC string, so Argon2 verification always fails for it.
+pub const UNUSABLE_PASSWORD_HASH: &str = "!";
+/// Max password-reset email requests per address within the throttle window.
+pub const PASSWORD_RESET_MAX_ATTEMPTS: u32 = 5;
 
 /// What a member may do in a workspace. Ordered: owner > editor > viewer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -84,8 +89,44 @@ impl sqlx::Encode<'_, sqlx::Postgres> for Role {
 pub enum AuthMode {
     /// Accounts, sessions and API tokens.
     Password,
+    /// OpenID Connect Authorisation Code + PKCE sign-in.
+    Oidc,
     /// No sign-in: every request acts as owner of the default workspace.
     None,
+}
+
+/// How a confidential OIDC client authenticates at the token endpoint.
+///
+/// Defaults to `client_secret_basic` (HTTP Basic auth, per OpenID Connect Core
+/// 1.0 §9). Public PKCE clients omit `client_secret` and send `client_id` in
+/// the form body regardless of this setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OidcTokenAuthMethod {
+    #[default]
+    ClientSecretBasic,
+    ClientSecretPost,
+}
+
+/// OpenID Connect provider configuration (`LOOKOUT_OIDC_*`).
+#[derive(Debug, Clone)]
+pub struct OidcConfig {
+    /// Exact HTTPS issuer URL (e.g. `https://accounts.google.com`).
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: Option<crate::config::Secret>,
+    pub token_auth_method: OidcTokenAuthMethod,
+    pub scopes: String,
+    /// Create a new Lookout user on first OIDC sign-in when true.
+    pub allow_signup: bool,
+    /// Workspace role assigned to JIT-created users (the first user on an
+    /// empty instance always becomes owner of the Default workspace).
+    pub default_role: Role,
+    /// Human-readable label shown on the sign-in button (e.g. "OIDC", "Entra ID").
+    pub provider_name: String,
+    /// Test-only escape hatch permitting `http://` on loopback hosts for
+    /// in-process mock OIDC providers. Never set from environment variables.
+    #[doc(hidden)]
+    pub allow_insecure_http_loopback_for_tests: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -98,9 +139,17 @@ pub struct AuthConfig {
     pub login_max_attempts: u32,
     /// Counting window and lockout length.
     pub lockout: Duration,
+    /// How long a single-use password reset token stays valid.
+    pub password_reset_ttl: Duration,
+    /// Explicit opt-in to send password reset links over plaintext `smtp://`
+    /// (for a trusted local relay). Off by default: reset links require TLS.
+    pub password_reset_allow_insecure_smtp: bool,
     /// Peers whose `X-Forwarded-For` is believed (`LOOKOUT_TRUSTED_PROXIES`,
     /// shared with the rate limiter).
     pub trusted_proxies: Vec<ipnet::IpNet>,
+    /// Optional OIDC provider settings. Required when `mode == AuthMode::Oidc`;
+    /// may also be set alongside `AuthMode::Password`.
+    pub oidc: Option<OidcConfig>,
 }
 
 impl Default for AuthConfig {
@@ -111,7 +160,10 @@ impl Default for AuthConfig {
             cookie_secure: false,
             login_max_attempts: 10,
             lockout: Duration::from_secs(15 * 60),
+            password_reset_ttl: Duration::from_secs(3600),
+            password_reset_allow_insecure_smtp: false,
             trusted_proxies: Vec::new(),
+            oidc: None,
         }
     }
 }
@@ -204,8 +256,8 @@ pub fn random_secret() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-pub fn sha256(secret: &str) -> Vec<u8> {
-    Sha256::digest(secret.as_bytes()).to_vec()
+pub fn sha256(value: &str) -> Vec<u8> {
+    Sha256::digest(value.as_bytes()).to_vec()
 }
 
 /// A new API token: the value shown once, its display prefix and its hash.
@@ -229,6 +281,14 @@ pub fn new_token() -> NewToken {
 pub fn email_key(email: &str) -> String {
     format!(
         "email:{}",
+        hex::encode(sha256(&email.trim().to_lowercase()))
+    )
+}
+
+/// Throttle key for password-reset requests for an email address.
+pub fn reset_email_key(email: &str) -> String {
+    format!(
+        "reset_email:{}",
         hex::encode(sha256(&email.trim().to_lowercase()))
     )
 }

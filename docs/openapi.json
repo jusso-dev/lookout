@@ -157,9 +157,90 @@
         ],
         "type": "object"
       },
+      "AuditEntry": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor_email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "actor_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "details": {},
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "ip": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_type": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "action",
+          "target_type",
+          "details",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "AuditList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AuditEntry"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "AuthMode": {
         "enum": [
           "password",
+          "oidc",
           "none"
         ],
         "type": "string"
@@ -1329,6 +1410,43 @@
         ],
         "type": "object"
       },
+      "PasswordResetAccepted": {
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "PasswordResetConfirmRequest": {
+        "properties": {
+          "new_password": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "new_password"
+        ],
+        "type": "object"
+      },
+      "PasswordResetRequest": {
+        "properties": {
+          "email": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "type": "object"
+      },
       "ProblemDetails": {
         "description": "RFC 9457 Problem Details object (`application/problem+json`).",
         "properties": {
@@ -1907,6 +2025,18 @@
               "null"
             ]
           },
+          "oidc_enabled": {
+            "type": "boolean"
+          },
+          "oidc_provider_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "password_reset_enabled": {
+            "type": "boolean"
+          },
           "role": {
             "oneOf": [
               {
@@ -1944,7 +2074,9 @@
         "required": [
           "authenticated",
           "auth_mode",
-          "setup_required"
+          "setup_required",
+          "password_reset_enabled",
+          "oidc_enabled"
         ],
         "type": "object"
       },
@@ -3303,7 +3435,7 @@
     }
   },
   "info": {
-    "description": "Public HTTP API for Lookout (website change and defacement monitor).\n\n## Stability and deprecation policy\n\nWithin `/api/v1`, changes are strictly additive. Breaking changes move to `/api/v2` with at least one minor release of overlap, signalled via `Deprecation`, `Sunset` and `Link` response headers. See the full [API stability and deprecation policy](https://github.com/jusso-dev/lookout/blob/main/docs/api-stability.md).\n\n## Authentication\n\nProtected endpoints accept either a Bearer API token (`Authorization: Bearer lk_...`) or a browser session cookie (`lookout_session`). Unsafe methods authenticated with a session cookie must also send the session's `X-CSRF-Token` header.\n\n## Concurrency and idempotency\n\nMutable resources (watches, alert channels and tags) return a strong `ETag` header. Send `If-Match: \"<etag>\"` on `PATCH` requests for optimistic concurrency control (`412 precondition_failed` on mismatch). Send `Idempotency-Key` on create endpoints (`POST /watches`, `POST /channels`, `POST /tags`, `POST /workspaces`) to safely replay retries for 24 hours (`Idempotency-Replayed: true`, or `409 idempotency_conflict` on payload mismatch).\n\n## Live change feed (SSE)\n\n`GET /api/v1/events` streams workspace changes as Server-Sent Events (`text/event-stream`) with monotonic `id:` sequence numbers for `Last-Event-ID` resume, periodic heartbeats, and per-token connection limits (`429 too_many_streams`).\n\n## Pagination\n\nList endpoints support opaque cursor pagination (`?limit=&cursor=`) and return `next_cursor` (`null` on the last page). Malformed or mismatched cursors return `400 invalid_cursor`.\n\n## Errors (RFC 9457)\n\nAll non-2xx API responses use `Content-Type: application/problem+json` and carry `type`, `title`, `status`, `detail`, `request_id`, `code`, and optional `details`.\n\n| Status | Code | Type URI | Description |\n| --- | --- | --- | --- |\n| 400 | `validation_failed` | `https://lookout.dev/problems/validation_failed` | One or more request fields failed validation; see `details.fields`. |\n| 400 | `invalid_json` | `https://lookout.dev/problems/invalid_json` | The request body is not valid JSON or contains unexpected fields/types. |\n| 400 | `invalid_query` | `https://lookout.dev/problems/invalid_query` | One or more query string parameters are invalid or mutually exclusive. |\n| 400 | `invalid_cursor` | `https://lookout.dev/problems/invalid_cursor` | The pagination cursor is malformed, tampered with, or does not match the current sort order. |\n| 400 | `invalid_id` | `https://lookout.dev/problems/invalid_id` | A path identifier is not a valid UUID. |\n| 400 | `invalid_body` | `https://lookout.dev/problems/invalid_body` | The raw request body could not be read. |\n| 400 | `invalid_header` | `https://lookout.dev/problems/invalid_header` | A request header (such as Last-Event-ID) has an invalid value. |\n| 400 | `invalid_idempotency_key` | `https://lookout.dev/problems/invalid_idempotency_key` | The Idempotency-Key header must be 1 to 255 printable ASCII characters. |\n| 400 | `auth_disabled` | `https://lookout.dev/problems/auth_disabled` | Account and sign-in operations are unavailable while LOOKOUT_AUTH_MODE=none. |\n| 400 | `not_a_session` | `https://lookout.dev/problems/not_a_session` | This endpoint only applies to browser sessions, not API tokens. |\n| 401 | `unauthenticated` | `https://lookout.dev/problems/unauthenticated` | No valid session cookie or Bearer API token was provided. |\n| 401 | `invalid_credentials` | `https://lookout.dev/problems/invalid_credentials` | The supplied email or password is incorrect. |\n| 403 | `forbidden` | `https://lookout.dev/problems/forbidden` | The authenticated caller does not have the role required for this action. |\n| 403 | `csrf_failed` | `https://lookout.dev/problems/csrf_failed` | The X-CSRF-Token header is missing or does not match the active session. |\n| 403 | `session_required` | `https://lookout.dev/problems/session_required` | Credential and membership changes require an interactive session rather than an API token. |\n| 403 | `no_workspace` | `https://lookout.dev/problems/no_workspace` | The user account does not belong to any workspace. |\n| 404 | `not_found` | `https://lookout.dev/problems/not_found` | The requested route or resource does not exist in this workspace. |\n| 405 | `method_not_allowed` | `https://lookout.dev/problems/method_not_allowed` | The HTTP method is not supported for this route. |\n| 409 | `tag_exists` | `https://lookout.dev/problems/tag_exists` | A tag with the same name (case-insensitive) already exists in this workspace. |\n| 409 | `setup_complete` | `https://lookout.dev/problems/setup_complete` | Initial owner setup has already been completed. |\n| 409 | `password_changed` | `https://lookout.dev/problems/password_changed` | The account password changed concurrently; sign in again. |\n| 409 | `already_member` | `https://lookout.dev/problems/already_member` | That user is already a member of this workspace. |\n| 409 | `last_owner` | `https://lookout.dev/problems/last_owner` | A workspace must keep at least one owner. |\n| 409 | `ai_disabled` | `https://lookout.dev/problems/ai_disabled` | AI analysis is not configured on this instance. |\n| 409 | `ai_disabled_for_watch` | `https://lookout.dev/problems/ai_disabled_for_watch` | Enable ai_enabled on the watch before requesting AI analysis. |\n| 409 | `no_changes` | `https://lookout.dev/problems/no_changes` | The watch has no recorded changes to inspect for selector suggestions. |\n| 409 | `idempotency_conflict` | `https://lookout.dev/problems/idempotency_conflict` | This Idempotency-Key was already used with a different request payload or path, or an identical request is still in progress. |\n| 412 | `precondition_failed` | `https://lookout.dev/problems/precondition_failed` | The If-Match ETag does not match the current resource version. |\n| 413 | `payload_too_large` | `https://lookout.dev/problems/payload_too_large` | The request body exceeds the configured size limit. |\n| 415 | `unsupported_media_type` | `https://lookout.dev/problems/unsupported_media_type` | Expected a JSON request body with Content-Type: application/json. |\n| 422 | `invalid_import` | `https://lookout.dev/problems/invalid_import` | The uploaded export, archive or bulk list could not be parsed or failed safety checks. |\n| 422 | `unprocessable_page` | `https://lookout.dev/problems/unprocessable_page` | The fetched page could not be filtered within configured HTML limits. |\n| 429 | `rate_limited` | `https://lookout.dev/problems/rate_limited` | Too many API requests; honour the Retry-After header. |\n| 429 | `too_many_attempts` | `https://lookout.dev/problems/too_many_attempts` | Sign-in is temporarily locked after repeated failures. |\n| 429 | `too_many_previews` | `https://lookout.dev/problems/too_many_previews` | The server's concurrent filter preview limit has been reached. |\n| 429 | `ai_budget_exhausted` | `https://lookout.dev/problems/ai_budget_exhausted` | The instance daily AI call budget has been reached; it resets at 00:00 UTC. |\n| 429 | `too_many_streams` | `https://lookout.dev/problems/too_many_streams` | The caller has reached the maximum number of concurrent SSE connections. |\n| 500 | `internal_error` | `https://lookout.dev/problems/internal_error` | An unexpected server error occurred; check logs using request_id. |\n| 502 | `fetch_failed` | `https://lookout.dev/problems/fetch_failed` | The target URL could not be fetched for preview. |\n| 502 | `ai_failed` | `https://lookout.dev/problems/ai_failed` | The configured AI provider returned an error or timed out. |\n| 503 | `secret_key_missing` | `https://lookout.dev/problems/secret_key_missing` | LOOKOUT_SECRET_KEY must be configured to store or use encrypted secrets. |\n| 503 | `storage_unavailable` | `https://lookout.dev/problems/storage_unavailable` | The configured object storage backend could not be reached to read an offloaded body. |\n",
+    "description": "Public HTTP API for Lookout (website change and defacement monitor).\n\n## Stability and deprecation policy\n\nWithin `/api/v1`, changes are strictly additive. Breaking changes move to `/api/v2` with at least one minor release of overlap, signalled via `Deprecation`, `Sunset` and `Link` response headers. See the full [API stability and deprecation policy](https://github.com/jusso-dev/lookout/blob/main/docs/api-stability.md).\n\n## Authentication\n\nProtected endpoints accept either a Bearer API token (`Authorization: Bearer lk_...`) or a browser session cookie (`lookout_session`). Unsafe methods authenticated with a session cookie must also send the session's `X-CSRF-Token` header.\n\n## Concurrency and idempotency\n\nMutable resources (watches, alert channels and tags) return a strong `ETag` header. Send `If-Match: \"<etag>\"` on `PATCH` requests for optimistic concurrency control (`412 precondition_failed` on mismatch). Send `Idempotency-Key` on create endpoints (`POST /watches`, `POST /channels`, `POST /tags`, `POST /workspaces`) to safely replay retries for 24 hours (`Idempotency-Replayed: true`, or `409 idempotency_conflict` on payload mismatch).\n\n## Live change feed (SSE)\n\n`GET /api/v1/events` streams workspace changes as Server-Sent Events (`text/event-stream`) with monotonic `id:` sequence numbers for `Last-Event-ID` resume, periodic heartbeats, and per-token connection limits (`429 too_many_streams`).\n\n## Pagination\n\nList endpoints support opaque cursor pagination (`?limit=&cursor=`) and return `next_cursor` (`null` on the last page). Malformed or mismatched cursors return `400 invalid_cursor`.\n\n## Errors (RFC 9457)\n\nAll non-2xx API responses use `Content-Type: application/problem+json` and carry `type`, `title`, `status`, `detail`, `request_id`, `code`, and optional `details`.\n\n| Status | Code | Type URI | Description |\n| --- | --- | --- | --- |\n| 400 | `validation_failed` | `https://lookout.dev/problems/validation_failed` | One or more request fields failed validation; see `details.fields`. |\n| 400 | `invalid_json` | `https://lookout.dev/problems/invalid_json` | The request body is not valid JSON or contains unexpected fields/types. |\n| 400 | `invalid_query` | `https://lookout.dev/problems/invalid_query` | One or more query string parameters are invalid or mutually exclusive. |\n| 400 | `invalid_cursor` | `https://lookout.dev/problems/invalid_cursor` | The pagination cursor is malformed, tampered with, or does not match the current sort order. |\n| 400 | `invalid_id` | `https://lookout.dev/problems/invalid_id` | A path identifier is not a valid UUID. |\n| 400 | `invalid_body` | `https://lookout.dev/problems/invalid_body` | The raw request body could not be read. |\n| 400 | `invalid_header` | `https://lookout.dev/problems/invalid_header` | A request header (such as Last-Event-ID) has an invalid value. |\n| 400 | `invalid_idempotency_key` | `https://lookout.dev/problems/invalid_idempotency_key` | The Idempotency-Key header must be 1 to 255 printable ASCII characters. |\n| 400 | `auth_disabled` | `https://lookout.dev/problems/auth_disabled` | Account and sign-in operations are unavailable while LOOKOUT_AUTH_MODE=none. |\n| 400 | `auth_mode_oidc` | `https://lookout.dev/problems/auth_mode_oidc` | Password sign-in and setup are disabled while LOOKOUT_AUTH_MODE=oidc; sign in with OIDC. |\n| 400 | `oidc_disabled` | `https://lookout.dev/problems/oidc_disabled` | OIDC sign-in is not configured on this instance. |\n| 400 | `invalid_reset_token` | `https://lookout.dev/problems/invalid_reset_token` | The password reset link is invalid, has already been used, or has expired. |\n| 400 | `not_a_session` | `https://lookout.dev/problems/not_a_session` | This endpoint only applies to browser sessions, not API tokens. |\n| 401 | `unauthenticated` | `https://lookout.dev/problems/unauthenticated` | No valid session cookie or Bearer API token was provided. |\n| 401 | `invalid_credentials` | `https://lookout.dev/problems/invalid_credentials` | The supplied email or password is incorrect. |\n| 403 | `forbidden` | `https://lookout.dev/problems/forbidden` | The authenticated caller does not have the role required for this action. |\n| 403 | `csrf_failed` | `https://lookout.dev/problems/csrf_failed` | The X-CSRF-Token header is missing or does not match the active session. |\n| 403 | `session_required` | `https://lookout.dev/problems/session_required` | Credential and membership changes require an interactive session rather than an API token. |\n| 403 | `no_workspace` | `https://lookout.dev/problems/no_workspace` | The user account does not belong to any workspace. |\n| 404 | `not_found` | `https://lookout.dev/problems/not_found` | The requested route or resource does not exist in this workspace. |\n| 405 | `method_not_allowed` | `https://lookout.dev/problems/method_not_allowed` | The HTTP method is not supported for this route. |\n| 409 | `tag_exists` | `https://lookout.dev/problems/tag_exists` | A tag with the same name (case-insensitive) already exists in this workspace. |\n| 409 | `setup_complete` | `https://lookout.dev/problems/setup_complete` | Initial owner setup has already been completed. |\n| 409 | `password_changed` | `https://lookout.dev/problems/password_changed` | The account password changed concurrently; sign in again. |\n| 409 | `already_member` | `https://lookout.dev/problems/already_member` | That user is already a member of this workspace. |\n| 409 | `last_owner` | `https://lookout.dev/problems/last_owner` | A workspace must keep at least one owner. |\n| 409 | `ai_disabled` | `https://lookout.dev/problems/ai_disabled` | AI analysis is not configured on this instance. |\n| 409 | `ai_disabled_for_watch` | `https://lookout.dev/problems/ai_disabled_for_watch` | Enable ai_enabled on the watch before requesting AI analysis. |\n| 409 | `no_changes` | `https://lookout.dev/problems/no_changes` | The watch has no recorded changes to inspect for selector suggestions. |\n| 409 | `idempotency_conflict` | `https://lookout.dev/problems/idempotency_conflict` | This Idempotency-Key was already used with a different request payload or path, or an identical request is still in progress. |\n| 412 | `precondition_failed` | `https://lookout.dev/problems/precondition_failed` | The If-Match ETag does not match the current resource version. |\n| 413 | `payload_too_large` | `https://lookout.dev/problems/payload_too_large` | The request body exceeds the configured size limit. |\n| 415 | `unsupported_media_type` | `https://lookout.dev/problems/unsupported_media_type` | Expected a JSON request body with Content-Type: application/json. |\n| 422 | `invalid_import` | `https://lookout.dev/problems/invalid_import` | The uploaded export, archive or bulk list could not be parsed or failed safety checks. |\n| 422 | `unprocessable_page` | `https://lookout.dev/problems/unprocessable_page` | The fetched page could not be filtered within configured HTML limits. |\n| 429 | `rate_limited` | `https://lookout.dev/problems/rate_limited` | Too many API requests; honour the Retry-After header. |\n| 429 | `too_many_attempts` | `https://lookout.dev/problems/too_many_attempts` | Sign-in is temporarily locked after repeated failures. |\n| 429 | `too_many_previews` | `https://lookout.dev/problems/too_many_previews` | The server's concurrent filter preview limit has been reached. |\n| 429 | `ai_budget_exhausted` | `https://lookout.dev/problems/ai_budget_exhausted` | The instance daily AI call budget has been reached; it resets at 00:00 UTC. |\n| 429 | `too_many_streams` | `https://lookout.dev/problems/too_many_streams` | The caller has reached the maximum number of concurrent SSE connections. |\n| 500 | `internal_error` | `https://lookout.dev/problems/internal_error` | An unexpected server error occurred; check logs using request_id. |\n| 502 | `fetch_failed` | `https://lookout.dev/problems/fetch_failed` | The target URL could not be fetched for preview. |\n| 502 | `ai_failed` | `https://lookout.dev/problems/ai_failed` | The configured AI provider returned an error or timed out. |\n| 503 | `secret_key_missing` | `https://lookout.dev/problems/secret_key_missing` | LOOKOUT_SECRET_KEY must be configured to store or use encrypted secrets. |\n| 503 | `storage_unavailable` | `https://lookout.dev/problems/storage_unavailable` | The configured object storage backend could not be reached to read an offloaded body. |\n| 503 | `smtp_not_configured` | `https://lookout.dev/problems/smtp_not_configured` | Email password reset requires LOOKOUT_SMTP_URL and LOOKOUT_SMTP_FROM; use `lookout admin reset-password` instead. |\n",
     "license": {
       "identifier": "MIT",
       "name": "MIT"
@@ -3420,6 +3552,156 @@
         "summary": "Get AI analysis status and daily budget usage",
         "tags": [
           "AI"
+        ]
+      }
+    },
+    "/api/v1/audit": {
+      "get": {
+        "description": "Returns workspace-scoped audit entries newest first with keyset cursor pagination. Instance admins (owners of the Default workspace) also see instance-wide entries.",
+        "operationId": "op_audit_list",
+        "parameters": [
+          {
+            "description": "Exact action name (for example `auth.login`, `watch.deleted`)",
+            "in": "query",
+            "name": "action",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by acting user UUID",
+            "in": "query",
+            "name": "actor_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by target type (for example `watch`, `member`, `api_token`, `user`, `channel`, `instance`)",
+            "in": "query",
+            "name": "target_type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by target UUID",
+            "in": "query",
+            "name": "target_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Include entries at or after this RFC 3339 timestamp",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Include entries at or before this RFC 3339 timestamp",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page size (1..=LOOKOUT_API_MAX_PAGE_SIZE, default 50)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Opaque cursor from a previous page",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditList"
+                }
+              }
+            },
+            "description": "Paginated audit entries"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Invalid query or cursor"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Unauthenticated"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Owner role required"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "RFC 9457 problem details error response"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "session_cookie": []
+          }
+        ],
+        "summary": "List workspace audit log entries (owner only)",
+        "tags": [
+          "Account"
         ]
       }
     },
@@ -3552,6 +3834,231 @@
           }
         ],
         "summary": "Sign out and clear session cookie",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/oidc/callback": {
+      "get": {
+        "operationId": "op_auth_oidc_callback",
+        "parameters": [
+          {
+            "description": "Authorisation code from the identity provider",
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque CSRF state parameter",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional error code returned by the provider",
+            "in": "query",
+            "name": "error",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to the application with a session cookie, or to /login with an error code"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "OIDC or auth disabled"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "RFC 9457 problem details error response"
+          }
+        },
+        "summary": "Complete OpenID Connect Authorization Code + PKCE sign-in",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/oidc/start": {
+      "get": {
+        "operationId": "op_auth_oidc_start",
+        "parameters": [
+          {
+            "description": "Safe relative in-app path to redirect to after sign-in",
+            "in": "query",
+            "name": "next",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to the identity provider authorisation endpoint"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "OIDC or auth disabled"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Could not contact identity provider"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "RFC 9457 problem details error response"
+          }
+        },
+        "summary": "Start OpenID Connect Authorization Code + PKCE sign-in",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/password-reset/confirm": {
+      "post": {
+        "description": "Consumes a single-use reset token, updates the password, revokes all active sessions and lifts any login lockout.",
+        "operationId": "op_auth_password_reset_confirm",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordResetConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Password reset completed"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation failed or invalid/expired reset token"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "RFC 9457 problem details error response"
+          }
+        },
+        "summary": "Confirm a password reset with a single-use token",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/password-reset/request": {
+      "post": {
+        "description": "Sends a single-use expiring password reset link when SMTP is configured. Always returns 202 to avoid enumerating accounts.",
+        "operationId": "op_auth_password_reset_request",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordResetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordResetAccepted"
+                }
+              }
+            },
+            "description": "Reset request accepted"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Validation failed, password sign-in disabled, or SMTP not configured"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Too many reset requests"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "RFC 9457 problem details error response"
+          }
+        },
+        "summary": "Request a password reset email",
         "tags": [
           "Auth"
         ]

@@ -359,13 +359,23 @@ pub async fn list(
 
 pub async fn create(
     State(state): State<AppState>,
-    ws: WorkspaceId,
+    access: Access,
     Json(body): Json<WatchBody>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let ws = access.workspace;
     let id = Uuid::new_v4();
     let config = validate_new(&body, id, Rules::new(&state)).map_err(ApiError::validation)?;
     let first = first_run(&config, &state.data.default_tz, None);
     watches::create(&state.pool, ws, id, &config, first).await?;
+    crate::db::audit::record(
+        &state.pool,
+        access.actor(),
+        "watch.created",
+        "watch",
+        Some(id),
+        &serde_json::json!({ "name": config.name, "url": config.url }),
+    )
+    .await?;
     let watch = watches::get(&state.pool, ws, id)
         .await?
         .ok_or_else(ApiError::internal)?;
@@ -446,6 +456,16 @@ pub async fn update(
                 "previous": stored.config.script_allowlist,
                 "current": config.script_allowlist,
             }),
+        )
+        .await?;
+    } else {
+        crate::db::audit::record(
+            &mut *tx,
+            access.actor(),
+            "watch.updated",
+            "watch",
+            Some(id),
+            &serde_json::json!({ "name": config.name, "enabled": config.enabled }),
         )
         .await?;
     }

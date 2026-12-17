@@ -282,7 +282,15 @@ function makeImportJob(
   return job;
 }
 
-const PUBLIC_AUTH = ["/auth/session", "/auth/login", "/auth/setup"];
+const PUBLIC_AUTH = [
+  "/auth/session",
+  "/auth/login",
+  "/auth/setup",
+  "/auth/password-reset/request",
+  "/auth/password-reset/confirm",
+  "/auth/oidc/start",
+  "/auth/oidc/callback",
+];
 
 /**
  * Like the real API: protected routes answer 401 when signed out, and the
@@ -331,6 +339,42 @@ const authHandlers = [
 
   http.post(`${API}/auth/logout`, () => {
     db.session = { ...db.session, authenticated: false, user: null, csrf_token: null };
+    return new HttpResponse(null, { status: 204 });
+  }),
+
+  http.post(`${API}/auth/password-reset/request`, async ({ request }) => {
+    if (!db.session.password_reset_enabled) {
+      return apiError(
+        503,
+        "smtp_not_configured",
+        "email password reset is unavailable because SMTP is not configured",
+      );
+    }
+    const body = (await request.json()) as { email: string };
+    if (!body.email.includes("@")) {
+      return apiError(400, "validation_failed", "1 field is invalid", {
+        fields: { email: "must be an email address" },
+      });
+    }
+    return json(
+      {
+        message: "If an account with that email exists, a password reset link has been sent.",
+      },
+      202,
+    );
+  }),
+
+  http.post(`${API}/auth/password-reset/confirm`, async ({ request }) => {
+    const body = (await request.json()) as { token: string; new_password: string };
+    if (!db.resetToken || body.token !== db.resetToken) {
+      return apiError(
+        400,
+        "invalid_reset_token",
+        "this password reset link is invalid or has expired",
+      );
+    }
+    setPassword(body.new_password);
+    db.resetToken = null;
     return new HttpResponse(null, { status: 204 });
   }),
 
@@ -431,6 +475,23 @@ const authHandlers = [
     }
     db.members = db.members.filter((x) => x.user_id !== params.id);
     return new HttpResponse(null, { status: 204 });
+  }),
+
+  http.get(`${API}/audit`, ({ request }) => {
+    if (db.session.role !== "owner") {
+      return apiError(403, "forbidden", "your role does not allow this");
+    }
+    const url = new URL(request.url);
+    const action = url.searchParams.get("action");
+    const targetType = url.searchParams.get("target_type");
+    const since = url.searchParams.get("since");
+    const until = url.searchParams.get("until");
+    let items = [...db.auditEntries];
+    if (action) items = items.filter((e) => e.action === action);
+    if (targetType) items = items.filter((e) => e.target_type === targetType);
+    if (since) items = items.filter((e) => e.created_at >= since);
+    if (until) items = items.filter((e) => e.created_at <= until);
+    return json(cursorPage(items, url));
   }),
 ];
 

@@ -48,6 +48,9 @@ appear in metrics and cardinality stays fixed.
 | `lookout_render_duration_seconds` | histogram | Wall time of browser sidecar `/render` calls (worker only, [visual comparison](visual.md)). |
 | `lookout_render_failures_total` | counter | `reason`: `disabled`, `unreachable`, `timeout`, `http_5xx`, `ssrf_blocked`, `invalid_selector`, `invalid_response`, `other`. |
 | `lookout_browser_pool_in_use` | gauge | Browser render slots currently occupied in the worker. |
+| `lookout_logins_total` | counter | `outcome`: `success`, `failed`, `locked`, `oidc_success`, `oidc_failed`. Sign-in attempts. |
+| `lookout_token_auth_total` | counter | `outcome`: `ok`, `invalid`. API bearer token authentication checks. |
+| `lookout_lockouts_total` | counter | Account or IP sign-in lockouts triggered. |
 
 ## Alert recommendations
 

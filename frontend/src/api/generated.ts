@@ -38,6 +38,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/audit": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List workspace audit log entries (owner only)
+     * @description Returns workspace-scoped audit entries newest first with keyset cursor pagination. Instance admins (owners of the Default workspace) also see instance-wide entries.
+     */
+    get: operations["op_audit_list"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/auth/login": {
     parameters: {
       query?: never;
@@ -66,6 +86,80 @@ export interface paths {
     put?: never;
     /** Sign out and clear session cookie */
     post: operations["op_auth_logout"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/auth/oidc/callback": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Complete OpenID Connect Authorization Code + PKCE sign-in */
+    get: operations["op_auth_oidc_callback"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/auth/oidc/start": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Start OpenID Connect Authorization Code + PKCE sign-in */
+    get: operations["op_auth_oidc_start"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/auth/password-reset/confirm": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Confirm a password reset with a single-use token
+     * @description Consumes a single-use reset token, updates the password, revokes all active sessions and lifts any login lockout.
+     */
+    post: operations["op_auth_password_reset_confirm"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/auth/password-reset/request": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Request a password reset email
+     * @description Sends a single-use expiring password reset link when SMTP is configured. Always returns 202 to avoid enumerating accounts.
+     */
+    post: operations["op_auth_password_reset_request"];
     delete?: never;
     options?: never;
     head?: never;
@@ -993,8 +1087,29 @@ export interface components {
       revoked_at?: string | null;
       role: components["schemas"]["Role"];
     };
+    AuditEntry: {
+      action: string;
+      actor_email?: string | null;
+      /** Format: uuid */
+      actor_id?: string | null;
+      /** Format: date-time */
+      created_at: string;
+      details: unknown;
+      /** Format: uuid */
+      id: string;
+      ip?: string | null;
+      /** Format: uuid */
+      target_id?: string | null;
+      target_type: string;
+      /** Format: uuid */
+      workspace_id?: string | null;
+    };
+    AuditList: {
+      items: components["schemas"]["AuditEntry"][];
+      next_cursor?: string | null;
+    };
     /** @enum {string} */
-    AuthMode: "password" | "none";
+    AuthMode: "password" | "oidc" | "none";
     BulkRequest: {
       content: string;
       format?: string | null;
@@ -1285,6 +1400,16 @@ export interface components {
       current_password: string;
       new_password: string;
     };
+    PasswordResetAccepted: {
+      message: string;
+    };
+    PasswordResetConfirmRequest: {
+      new_password: string;
+      token: string;
+    };
+    PasswordResetRequest: {
+      email: string;
+    };
     /** @description RFC 9457 Problem Details object (`application/problem+json`). */
     ProblemDetails: {
       /**
@@ -1458,6 +1583,9 @@ export interface components {
       auth_mode: components["schemas"]["AuthMode"];
       authenticated: boolean;
       csrf_token?: string | null;
+      oidc_enabled: boolean;
+      oidc_provider_name?: string | null;
+      password_reset_enabled: boolean;
       role?: components["schemas"]["Role"] | null;
       setup_required: boolean;
       user?: components["schemas"]["User"] | null;
@@ -1860,6 +1988,79 @@ export interface operations {
       };
     };
   };
+  op_audit_list: {
+    parameters: {
+      query?: {
+        /** @description Exact action name (for example `auth.login`, `watch.deleted`) */
+        action?: string;
+        /** @description Filter by acting user UUID */
+        actor_id?: string;
+        /** @description Filter by target type (for example `watch`, `member`, `api_token`, `user`, `channel`, `instance`) */
+        target_type?: string;
+        /** @description Filter by target UUID */
+        target_id?: string;
+        /** @description Include entries at or after this RFC 3339 timestamp */
+        since?: string;
+        /** @description Include entries at or before this RFC 3339 timestamp */
+        until?: string;
+        /** @description Page size (1..=LOOKOUT_API_MAX_PAGE_SIZE, default 50) */
+        limit?: number;
+        /** @description Opaque cursor from a previous page */
+        cursor?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Paginated audit entries */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AuditList"];
+        };
+      };
+      /** @description Invalid query or cursor */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description Unauthenticated */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description Owner role required */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+    };
+  };
   op_auth_login: {
     parameters: {
       query?: never;
@@ -1956,6 +2157,188 @@ export interface operations {
       };
       /** @description CSRF verification failed */
       403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+    };
+  };
+  op_auth_oidc_callback: {
+    parameters: {
+      query?: {
+        /** @description Authorisation code from the identity provider */
+        code?: string;
+        /** @description Opaque CSRF state parameter */
+        state?: string;
+        /** @description Optional error code returned by the provider */
+        error?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Redirect to the application with a session cookie, or to /login with an error code */
+      302: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description OIDC or auth disabled */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+    };
+  };
+  op_auth_oidc_start: {
+    parameters: {
+      query?: {
+        /** @description Safe relative in-app path to redirect to after sign-in */
+        next?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Redirect to the identity provider authorisation endpoint */
+      302: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description OIDC or auth disabled */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description Could not contact identity provider */
+      502: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+    };
+  };
+  op_auth_password_reset_confirm: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PasswordResetConfirmRequest"];
+      };
+    };
+    responses: {
+      /** @description Password reset completed */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation failed or invalid/expired reset token */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description RFC 9457 problem details error response */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+    };
+  };
+  op_auth_password_reset_request: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["PasswordResetRequest"];
+      };
+    };
+    responses: {
+      /** @description Reset request accepted */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PasswordResetAccepted"];
+        };
+      };
+      /** @description Validation failed, password sign-in disabled, or SMTP not configured */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ProblemDetails"];
+        };
+      };
+      /** @description Too many reset requests */
+      429: {
         headers: {
           [name: string]: unknown;
         };

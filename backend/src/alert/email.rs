@@ -22,6 +22,7 @@ const SUBJECT_MAX: usize = 150;
 pub struct Mailer {
     transport: AsyncSmtpTransport<Tokio1Executor>,
     from: Mailbox,
+    tls: bool,
 }
 
 impl std::fmt::Debug for Mailer {
@@ -54,8 +55,65 @@ impl Mailer {
         Ok(Self {
             transport: builder.timeout(Some(timeout)).build(),
             from,
+            tls: !plain,
         })
     }
+
+    /// True when the SMTP transport encrypts connections with TLS (`smtps://`
+    /// or `smtp://...?tls=required`).
+    pub fn uses_tls(&self) -> bool {
+        self.tls
+    }
+
+    /// Send a single-use password reset link.
+    pub async fn send_password_reset(
+        &self,
+        to: &str,
+        reset_url: &str,
+        expires_minutes: u64,
+    ) -> Result<(), String> {
+        let recipient: Mailbox = to
+            .trim()
+            .parse()
+            .map_err(|_| "invalid recipient address".to_owned())?;
+        let message = build_password_reset(&self.from, &recipient, reset_url, expires_minutes)?;
+        self.transport
+            .send(message)
+            .await
+            .map(|_| ())
+            .map_err(|e| classify(&e).message)
+    }
+}
+
+/// Build a multipart plain + HTML password reset email.
+pub fn build_password_reset(
+    from: &Mailbox,
+    to: &Mailbox,
+    reset_url: &str,
+    expires_minutes: u64,
+) -> Result<Message, String> {
+    let url_line = one_line(reset_url);
+    let plain = format!(
+        "Someone requested a password reset for your Lookout account.\n\n\
+         Reset your password:\n{url_line}\n\n\
+         This link can be used once and expires in {expires_minutes} minutes.\n\
+         If you did not request this, you can safely ignore this email.\n"
+    );
+    let html = format!(
+        "<!doctype html><html><body>\
+         <p>Someone requested a password reset for your Lookout account.</p>\
+         <p><a href=\"{}\">Reset your password</a></p>\
+         <p>This link can be used once and expires in {expires_minutes} minutes.</p>\
+         <p>If you did not request this, you can safely ignore this email.</p>\
+         </body></html>",
+        escape_html(&url_line)
+    );
+    Message::builder()
+        .from(from.clone())
+        .to(to.clone())
+        .subject("[Lookout] Reset your password")
+        .multipart(MultiPart::alternative_plain_html(plain, html))
+        .map_err(|e| e.to_string())
 }
 
 pub struct EmailNotifier<'a> {
@@ -294,5 +352,24 @@ mod tests {
             escape_html("<a href=\"x\">'&'</a>"),
             "&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;"
         );
+    }
+
+    #[test]
+    fn password_reset_email_escapes_link_and_has_both_parts() {
+        let from: Mailbox = "Lookout <lookout@example.com>".parse().unwrap();
+        let to: Mailbox = "user@example.com".parse().unwrap();
+        let msg = build_password_reset(
+            &from,
+            &to,
+            "https://lookout.example/reset-password?token=abc&x=\"1\"",
+            60,
+        )
+        .unwrap();
+        let raw = String::from_utf8(msg.formatted()).unwrap();
+        assert!(raw.contains("multipart/alternative"));
+        assert!(raw.contains("text/plain") && raw.contains("text/html"));
+        assert!(raw.contains("Reset your password"));
+        assert!(raw.contains("60 minutes"));
+        assert!(!raw.contains("x=\"1\">"));
     }
 }
