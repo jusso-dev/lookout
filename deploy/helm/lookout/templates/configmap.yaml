@@ -10,45 +10,45 @@ metadata:
   {{- end }}
 data:
   LOOKOUT_ENV: {{ .Values.config.env | quote }}
-  LOOKOUT_BIND: {{ printf "0.0.0.0:%d" (int .Values.api.port) | quote }}
+  LOOKOUT_BIND: {{ printf "0.0.0.0:%d" (int64 .Values.api.port) | quote }}
   LOOKOUT_PUBLIC_URL: {{ .Values.config.publicUrl | quote }}
   LOOKOUT_AUTH_MODE: {{ .Values.config.authMode | quote }}
   LOOKOUT_ALLOW_INSECURE: {{ .Values.config.allowInsecure | quote }}
-  LOOKOUT_SESSION_TTL_HOURS: {{ .Values.config.sessionTtlHours | quote }}
+  LOOKOUT_SESSION_TTL_HOURS: {{ printf "%d" (int64 .Values.config.sessionTtlHours) | quote }}
   {{- if ne (toString .Values.config.cookieSecure) "" }}
   LOOKOUT_COOKIE_SECURE: {{ .Values.config.cookieSecure | quote }}
   {{- end }}
-  LOOKOUT_LOGIN_MAX_ATTEMPTS: {{ .Values.config.loginMaxAttempts | quote }}
-  LOOKOUT_LOGIN_LOCKOUT_MINUTES: {{ .Values.config.loginLockoutMinutes | quote }}
+  LOOKOUT_LOGIN_MAX_ATTEMPTS: {{ printf "%d" (int64 .Values.config.loginMaxAttempts) | quote }}
+  LOOKOUT_LOGIN_LOCKOUT_MINUTES: {{ printf "%d" (int64 .Values.config.loginLockoutMinutes) | quote }}
   {{- if .Values.config.corsOrigin }}
   LOOKOUT_CORS_ORIGIN: {{ .Values.config.corsOrigin | quote }}
   {{- end }}
-  LOOKOUT_API_MAX_PAGE_SIZE: {{ .Values.config.apiMaxPageSize | quote }}
+  LOOKOUT_API_MAX_PAGE_SIZE: {{ printf "%d" (int64 .Values.config.apiMaxPageSize) | quote }}
   LOOKOUT_API_DOCS_ENABLED: {{ .Values.config.apiDocsEnabled | quote }}
   LOOKOUT_LOG_FORMAT: {{ .Values.config.logFormat | quote }}
   RUST_LOG: {{ .Values.config.rustLog | quote }}
-  LOOKOUT_SHUTDOWN_GRACE_SECS: {{ .Values.config.shutdownGraceSecs | quote }}
-  LOOKOUT_RATE_LIMIT_PER_MIN: {{ .Values.config.rateLimitPerMin | quote }}
+  LOOKOUT_SHUTDOWN_GRACE_SECS: {{ printf "%d" (int64 .Values.config.shutdownGraceSecs) | quote }}
+  LOOKOUT_RATE_LIMIT_PER_MIN: {{ printf "%d" (int64 .Values.config.rateLimitPerMin) | quote }}
   {{- if .Values.config.trustedProxies }}
   LOOKOUT_TRUSTED_PROXIES: {{ .Values.config.trustedProxies | quote }}
   {{- end }}
-  LOOKOUT_MAX_REQUEST_BYTES: {{ .Values.config.maxRequestBytes | quote }}
+  LOOKOUT_MAX_REQUEST_BYTES: {{ printf "%d" (int64 .Values.config.maxRequestBytes) | quote }}
   LOOKOUT_DEFAULT_TZ: {{ .Values.config.defaultTz | quote }}
   LOOKOUT_ALLOWED_METHODS: {{ .Values.config.allowedMethods | quote }}
   LOOKOUT_ALLOW_POST_REQUESTS: {{ .Values.config.allowPostRequests | quote }}
-  LOOKOUT_MAX_IMPORT_BYTES: {{ .Values.config.maxImportBytes | quote }}
+  LOOKOUT_MAX_IMPORT_BYTES: {{ printf "%d" (int64 .Values.config.maxImportBytes) | quote }}
   LOOKOUT_EXPORT_INCLUDE_HISTORY_DEFAULT: {{ .Values.config.exportIncludeHistoryDefault | quote }}
-  LOOKOUT_WORKER_TICK_SECS: {{ .Values.config.worker.tickSecs | quote }}
-  LOOKOUT_WORKER_BATCH: {{ .Values.config.worker.batch | quote }}
-  LOOKOUT_WORKER_CONCURRENCY: {{ .Values.config.worker.concurrency | quote }}
-  LOOKOUT_PER_HOST_CONCURRENCY: {{ .Values.config.worker.perHostConcurrency | quote }}
-  LOOKOUT_LEASE_SECS: {{ .Values.config.worker.leaseSecs | quote }}
-  LOOKOUT_HOST_MIN_GAP_MS: {{ .Values.config.worker.hostMinGapMs | quote }}
+  LOOKOUT_WORKER_TICK_SECS: {{ printf "%d" (int64 .Values.config.worker.tickSecs) | quote }}
+  LOOKOUT_WORKER_BATCH: {{ printf "%d" (int64 .Values.config.worker.batch) | quote }}
+  LOOKOUT_WORKER_CONCURRENCY: {{ printf "%d" (int64 .Values.config.worker.concurrency) | quote }}
+  LOOKOUT_PER_HOST_CONCURRENCY: {{ printf "%d" (int64 .Values.config.worker.perHostConcurrency) | quote }}
+  LOOKOUT_LEASE_SECS: {{ printf "%d" (int64 .Values.config.worker.leaseSecs) | quote }}
+  LOOKOUT_HOST_MIN_GAP_MS: {{ printf "%d" (int64 .Values.config.worker.hostMinGapMs) | quote }}
   LOOKOUT_RESPECT_ROBOTS: {{ .Values.config.worker.respectRobots | quote }}
-  LOOKOUT_FETCH_TIMEOUT_SECS: {{ .Values.config.fetch.timeoutSecs | quote }}
-  LOOKOUT_MAX_BODY_BYTES: {{ .Values.config.fetch.maxBodyBytes | quote }}
-  LOOKOUT_MAX_REDIRECTS: {{ .Values.config.fetch.maxRedirects | quote }}
-  LOOKOUT_FETCH_RETRIES: {{ .Values.config.fetch.retries | quote }}
+  LOOKOUT_FETCH_TIMEOUT_SECS: {{ printf "%d" (int64 .Values.config.fetch.timeoutSecs) | quote }}
+  LOOKOUT_MAX_BODY_BYTES: {{ printf "%d" (int64 .Values.config.fetch.maxBodyBytes) | quote }}
+  LOOKOUT_MAX_REDIRECTS: {{ printf "%d" (int64 .Values.config.fetch.maxRedirects) | quote }}
+  LOOKOUT_FETCH_RETRIES: {{ printf "%d" (int64 .Values.config.fetch.retries) | quote }}
   {{- if .Values.config.fetch.userAgent }}
   LOOKOUT_USER_AGENT: {{ .Values.config.fetch.userAgent | quote }}
   {{- end }}
@@ -56,10 +56,10 @@ data:
   LOOKOUT_SSRF_ALLOW: {{ .Values.config.ssrf.allow | quote }}
   {{- end }}
   LOOKOUT_SSRF_ALLOW_PRIVATE: {{ .Values.config.ssrf.allowPrivate | quote }}
-  LOOKOUT_ALERT_TICK_SECS: {{ .Values.config.alerts.tickSecs | quote }}
-  LOOKOUT_ALERT_MAX_ATTEMPTS: {{ .Values.config.alerts.maxAttempts | quote }}
-  LOOKOUT_ALERT_TIMEOUT_SECS: {{ .Values.config.alerts.timeoutSecs | quote }}
-  LOOKOUT_ALERT_THROTTLE_SECS: {{ .Values.config.alerts.throttleSecs | quote }}
+  LOOKOUT_ALERT_TICK_SECS: {{ printf "%d" (int64 .Values.config.alerts.tickSecs) | quote }}
+  LOOKOUT_ALERT_MAX_ATTEMPTS: {{ printf "%d" (int64 .Values.config.alerts.maxAttempts) | quote }}
+  LOOKOUT_ALERT_TIMEOUT_SECS: {{ printf "%d" (int64 .Values.config.alerts.timeoutSecs) | quote }}
+  LOOKOUT_ALERT_THROTTLE_SECS: {{ printf "%d" (int64 .Values.config.alerts.throttleSecs) | quote }}
   {{- if .Values.config.alerts.smtpFrom }}
   LOOKOUT_SMTP_FROM: {{ .Values.config.alerts.smtpFrom | quote }}
   {{- end }}
@@ -70,19 +70,19 @@ data:
   {{- if .Values.config.ai.model }}
   LOOKOUT_AI_MODEL: {{ .Values.config.ai.model | quote }}
   {{- end }}
-  LOOKOUT_AI_TIMEOUT_SECS: {{ .Values.config.ai.timeoutSecs | quote }}
-  LOOKOUT_AI_MAX_INPUT_CHARS: {{ .Values.config.ai.maxInputChars | quote }}
-  LOOKOUT_AI_DAILY_CALL_BUDGET: {{ .Values.config.ai.dailyCallBudget | quote }}
+  LOOKOUT_AI_TIMEOUT_SECS: {{ printf "%d" (int64 .Values.config.ai.timeoutSecs) | quote }}
+  LOOKOUT_AI_MAX_INPUT_CHARS: {{ printf "%d" (int64 .Values.config.ai.maxInputChars) | quote }}
+  LOOKOUT_AI_DAILY_CALL_BUDGET: {{ printf "%d" (int64 .Values.config.ai.dailyCallBudget) | quote }}
   LOOKOUT_AI_ALLOW_PRIVATE_BASE_URL: {{ .Values.config.ai.allowPrivateBaseUrl | quote }}
-  LOOKOUT_RETENTION_DAYS: {{ .Values.config.retention.days | quote }}
-  LOOKOUT_RETENTION_SNAPSHOTS: {{ .Values.config.retention.snapshots | quote }}
-  LOOKOUT_RETENTION_ERRORS_DAYS: {{ .Values.config.retention.errorsDays | quote }}
-  LOOKOUT_RETENTION_DELIVERIES_DAYS: {{ .Values.config.retention.deliveriesDays | quote }}
-  LOOKOUT_RETENTION_AUDIT_DAYS: {{ .Values.config.retention.auditDays | quote }}
-  LOOKOUT_PRUNE_INTERVAL_SECS: {{ .Values.config.retention.pruneIntervalSecs | quote }}
-  LOOKOUT_PRUNE_BATCH: {{ .Values.config.retention.pruneBatch | quote }}
+  LOOKOUT_RETENTION_DAYS: {{ printf "%d" (int64 .Values.config.retention.days) | quote }}
+  LOOKOUT_RETENTION_SNAPSHOTS: {{ printf "%d" (int64 .Values.config.retention.snapshots) | quote }}
+  LOOKOUT_RETENTION_ERRORS_DAYS: {{ printf "%d" (int64 .Values.config.retention.errorsDays) | quote }}
+  LOOKOUT_RETENTION_DELIVERIES_DAYS: {{ printf "%d" (int64 .Values.config.retention.deliveriesDays) | quote }}
+  LOOKOUT_RETENTION_AUDIT_DAYS: {{ printf "%d" (int64 .Values.config.retention.auditDays) | quote }}
+  LOOKOUT_PRUNE_INTERVAL_SECS: {{ printf "%d" (int64 .Values.config.retention.pruneIntervalSecs) | quote }}
+  LOOKOUT_PRUNE_BATCH: {{ printf "%d" (int64 .Values.config.retention.pruneBatch) | quote }}
   {{- if .Values.metrics.enabled }}
-  LOOKOUT_METRICS_BIND: {{ printf "0.0.0.0:%d" (int .Values.metrics.port) | quote }}
+  LOOKOUT_METRICS_BIND: {{ printf "0.0.0.0:%d" (int64 .Values.metrics.port) | quote }}
   {{- end }}
   {{- range $key, $val := .Values.config.extraEnv }}
   {{ $key }}: {{ $val | quote }}

@@ -192,7 +192,14 @@ assert "LOOKOUT_AI_API_KEY" not in mig_env_names
 
 assert ("PodDisruptionBudget", "lookout-api") in default_docs
 assert ("PodDisruptionBudget", "lookout-web") in default_docs
-print("ok    probes, migration hook, and PDBs verified")
+
+# Ensure large integer ConfigMap values render as decimal strings (never scientific notation)
+cm_data = default_docs[("ConfigMap", "lookout-config")]["data"]
+assert cm_data["LOOKOUT_MAX_BODY_BYTES"] == "5242880", f"bad LOOKOUT_MAX_BODY_BYTES: {cm_data['LOOKOUT_MAX_BODY_BYTES']}"
+assert cm_data["LOOKOUT_MAX_IMPORT_BYTES"] == "52428800", f"bad LOOKOUT_MAX_IMPORT_BYTES: {cm_data['LOOKOUT_MAX_IMPORT_BYTES']}"
+for k, v in cm_data.items():
+    assert "e+" not in v and "E+" not in v, f"scientific notation in ConfigMap {k}={v}"
+print("ok    probes, migration hook, PDBs, and ConfigMap integer formatting verified")
 
 # D. Production HPA + NetworkPolicies + ServiceMonitor + PrometheusRule
 prod_docs = {(d["kind"], d["metadata"]["name"]): d for d in load_docs(prod_path)}
