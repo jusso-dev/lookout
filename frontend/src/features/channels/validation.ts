@@ -2,6 +2,7 @@ import {
   channelConfig,
   type Channel,
   type ChannelCreateInput,
+  type ChannelKind,
   type ChannelUpdateInput,
   type Severity,
 } from "../../api/types";
@@ -11,7 +12,12 @@ import { validateUrl } from "../watches/validation";
 export const MIN_SECRET = 16;
 export const MAX_SECRET = 512;
 
-export type EditableChannelKind = "webhook" | "email";
+export type EditableChannelKind = ChannelKind;
+
+/** Channel kinds whose incoming webhook URL is itself the encrypted secret. */
+export function isIncomingWebhookKind(kind: string): boolean {
+  return kind === "slack" || kind === "teams" || kind === "discord";
+}
 
 export interface ChannelFormValues {
   kind: EditableChannelKind;
@@ -35,9 +41,21 @@ export function parseRecipients(raw: string): string[] {
     .filter(Boolean);
 }
 
+function toEditableKind(kind?: string): EditableChannelKind {
+  switch (kind) {
+    case "slack":
+    case "teams":
+    case "discord":
+    case "email":
+      return kind;
+    default:
+      return "webhook";
+  }
+}
+
 export function channelValues(c?: Channel): ChannelFormValues {
   const cfg = c ? channelConfig(c) : {};
-  const kind: EditableChannelKind = c?.kind === "email" ? "email" : "webhook";
+  const kind = toEditableKind(c?.kind);
   const to = Array.isArray(cfg.to) ? cfg.to.filter((x): x is string => typeof x === "string") : [];
   return {
     kind,
@@ -57,7 +75,12 @@ function isEmailAddress(value: string): boolean {
   return Boolean(local && domain && !/\s/.test(value) && domain.includes("."));
 }
 
-/** Mirrors the API: URL + secret for webhooks, recipient addresses for email. */
+/**
+ * Mirrors the API:
+ * - webhook: URL + write-only signing secret
+ * - slack / teams / discord: write-only HTTPS incoming webhook URL
+ * - email: recipient addresses
+ */
 export function validateChannel(v: ChannelFormValues, needSecret: boolean): ChannelErrors {
   const errors: ChannelErrors = {};
   if (v.name.trim().length > 200) {
@@ -69,6 +92,16 @@ export function validateChannel(v: ChannelFormValues, needSecret: boolean): Chan
       errors.to = t("validation.recipientsRequired");
     } else if (recipients.some((addr) => !isEmailAddress(addr))) {
       errors.to = t("validation.recipientsInvalid");
+    }
+    return errors;
+  }
+  if (isIncomingWebhookKind(v.kind)) {
+    if (v.url.trim() || needSecret) {
+      const urlErr = validateUrl(v.url);
+      if (urlErr) errors.url = urlErr;
+      else if (!v.url.trim().startsWith("https://")) {
+        errors.url = "Incoming webhook URL must use https://";
+      }
     }
     return errors;
   }
@@ -102,6 +135,15 @@ export function toChannelInput(
         enabled: v.enabled,
       };
     }
+    if (isIncomingWebhookKind(v.kind)) {
+      return {
+        kind: v.kind,
+        ...(name ? { name } : {}),
+        url: v.url.trim(),
+        min_severity: v.min_severity,
+        enabled: v.enabled,
+      };
+    }
     return {
       kind: "webhook",
       ...(name ? { name } : {}),
@@ -118,6 +160,9 @@ export function toChannelInput(
     const nextTo = parseRecipients(v.to);
     const prevTo = Array.isArray(cfg.to) ? cfg.to : [];
     if (JSON.stringify(nextTo) !== JSON.stringify(prevTo)) out.to = nextTo;
+  } else if (isIncomingWebhookKind(v.kind)) {
+    const url = v.url.trim();
+    if (url) out.url = url;
   } else {
     const url = v.url.trim();
     if (url !== cfg.url) out.url = url;

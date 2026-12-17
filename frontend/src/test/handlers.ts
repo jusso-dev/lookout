@@ -795,6 +795,47 @@ export const handlers = [
     return json({ queued: true }, 202);
   }),
 
+  http.post(`${API}/watches/:id/selector-suggestions`, async ({ params, request }) => {
+    const w = db.watches.find((x) => x.id === params.id);
+    if (!w) return apiError(404, "not_found", "watch not found");
+    if (!w.ai_enabled) {
+      return apiError(409, "ai_disabled_for_watch", "turn on ai_enabled for this watch first");
+    }
+    const raw = await request.text();
+    const body = raw ? (JSON.parse(raw) as { change_id?: string }) : {};
+    const change = body.change_id
+      ? db.changes.find((c) => c.id === body.change_id && c.watch_id === w.id)
+      : db.changes.find((c) => c.watch_id === w.id);
+    if (!change) {
+      return body.change_id
+        ? apiError(404, "not_found", "change not found")
+        : apiError(409, "no_changes", "this watch has no recorded changes yet");
+    }
+    const existing = new Set(w.ignore_selectors);
+    const candidates = [
+      {
+        selector: ".live-clock",
+        reason: "Updates on every check with the current timestamp",
+        match_count: 1,
+        preview: "Updated 10:05 UTC",
+      },
+      {
+        selector: "[data-testid='promo-banner']",
+        reason: "Rotating promotional banner",
+        match_count: 1,
+        preview: "Summer Sale 20% off",
+      },
+    ];
+    const suggestions = candidates.filter((c) => !existing.has(c.selector));
+    return json({
+      change_id: change.id,
+      suggestions,
+      dropped: 1,
+      model: db.aiStatus.model ?? "mock",
+      prompt_version: db.aiStatus.prompt_version,
+    });
+  }),
+
   http.get(`${API}/snapshots/:id/body`, ({ params }) => {
     const body = db.bodies[String(params.id)];
     if (body === undefined) return apiError(404, "not_found", "snapshot not found");
@@ -1354,18 +1395,29 @@ export const handlers = [
     if (body.secret) db.secrets.push(body.secret);
     const now = new Date().toISOString();
     const isEmail = body.kind === "email";
+    const isIncoming = body.kind === "slack" || body.kind === "teams" || body.kind === "discord";
     const recipients = body.to ?? [];
     const defaultName = isEmail
       ? `Email to ${recipients[0] ?? ""}`
-      : `Webhook to ${new URL(body.url ?? "").host}`;
+      : isIncoming
+        ? body.kind === "teams"
+          ? "Teams"
+          : body.kind === "discord"
+            ? "Discord"
+            : "Slack"
+        : `Webhook to ${new URL(body.url ?? "").host}`;
     const channel: Channel = {
       id: crypto.randomUUID(),
       kind: body.kind,
       name: body.name ?? defaultName,
-      config: isEmail ? { to: recipients } : { url: body.url },
+      config: isEmail
+        ? { to: recipients }
+        : isIncoming
+          ? { host: new URL(body.url ?? "").host }
+          : { url: body.url },
       min_severity: body.min_severity ?? "none",
       enabled: body.enabled ?? true,
-      secret_set: Boolean(body.secret),
+      secret_set: isIncoming ? Boolean(body.url) : Boolean(body.secret),
       created_at: now,
       updated_at: now,
     };
@@ -1386,6 +1438,8 @@ export const handlers = [
     const fields = validateChannelUpdate(current.kind, body);
     if (fields) return apiError(400, "validation_failed", "Invalid channel", { fields });
     if (body.secret) db.secrets.push(body.secret);
+    const isIncoming =
+      current.kind === "slack" || current.kind === "teams" || current.kind === "discord";
     const updated: Channel = {
       ...current,
       name: body.name ?? current.name,
@@ -1394,12 +1448,22 @@ export const handlers = [
           ? body.to !== undefined && body.to !== null
             ? { to: body.to }
             : current.config
-          : body.url !== undefined && body.url !== null
-            ? { url: body.url }
-            : current.config,
+          : isIncoming
+            ? body.url !== undefined && body.url !== null
+              ? { host: new URL(body.url).host }
+              : current.config
+            : body.url !== undefined && body.url !== null
+              ? { url: body.url }
+              : current.config,
       min_severity: body.min_severity ?? current.min_severity,
       enabled: body.enabled ?? current.enabled,
-      secret_set: body.secret ? true : current.secret_set,
+      secret_set: isIncoming
+        ? body.url
+          ? true
+          : current.secret_set
+        : body.secret
+          ? true
+          : current.secret_set,
       updated_at: new Date().toISOString(),
     };
     db.channels[idx] = updated;
@@ -1488,7 +1552,13 @@ function validateChannelCreate(body: ChannelCreateInput): Record<string, string>
     if (!body.to || body.to.length === 0) fields.to = "at least one recipient is required";
     return Object.keys(fields).length ? fields : null;
   }
-  if (body.kind !== "webhook") fields.kind = "must be webhook or email";
+  if (body.kind === "slack" || body.kind === "teams" || body.kind === "discord") {
+    if (!/^https:\/\//.test(body.url ?? "")) {
+      fields.url = "must be an https URL";
+    }
+    return Object.keys(fields).length ? fields : null;
+  }
+  if (body.kind !== "webhook") fields.kind = "must be webhook, slack, teams, discord or email";
   if (!/^https?:\/\//.test(body.url ?? "")) {
     fields.url = "url must be http or https";
   }
@@ -1506,6 +1576,12 @@ function validateChannelUpdate(
   if (kind === "email") {
     if (body.to !== undefined && (!body.to || body.to.length === 0)) {
       fields.to = "at least one recipient is required";
+    }
+    return Object.keys(fields).length ? fields : null;
+  }
+  if (kind === "slack" || kind === "teams" || kind === "discord") {
+    if (body.url !== undefined && !/^https:\/\//.test(body.url ?? "")) {
+      fields.url = "must be an https URL";
     }
     return Object.keys(fields).length ? fields : null;
   }

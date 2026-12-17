@@ -1361,6 +1361,12 @@ fn cross_workspace_requests(
             None,
         ),
         (
+            "POST",
+            "/watches/{id}/selector-suggestions",
+            format!("/watches/{w}/selector-suggestions"),
+            Some(json!({})),
+        ),
+        (
             "GET",
             "/watches/{id}/channels",
             format!("/watches/{w}/channels"),

@@ -851,3 +851,97 @@ async fn openai_client_is_ssrf_guarded_and_does_not_follow_redirects() {
         "{err}"
     );
 }
+
+#[tokio::test]
+async fn selector_suggestions_sends_trimmed_outline_validates_and_respects_budget() {
+    let db = test_db!();
+    let server = FixtureServer::start().await;
+    let watch = insert_watch(&db.pool, server.url("/page").as_str(), true).await;
+
+    let before = "<html><body><header id=\"nav\"><a href=\"/a?tok=secret123\">Nav</a></header>\
+        <main id=\"main\"><h1>Council</h1><p>Rates due quarterly.</p><p>Library open 9-5.</p><p>Parks open daily.</p></main>\
+        <footer><span class=\"clock\">10:00 UTC</span></footer></body></html>";
+    let after = "<html><body><header id=\"nav\"><a href=\"/a?tok=secret123\">Nav</a></header>\
+        <main id=\"main\"><h1>Council</h1><p>Rates due quarterly.</p><p>Library open 9-5.</p><p>Parks open daily.</p></main>\
+        <footer><span class=\"clock\">10:05 UTC</span></footer></body></html>";
+
+    // No changes yet -> 409 no_changes
+    let mock = MockAnalyser::scripted([Reply::text(
+        json!({
+            "suggestions": [
+                { "selector": ".clock", "reason": "Live clock updates frequently" },
+                { "selector": ".does-not-exist", "reason": "Nonexistent" },
+                { "selector": "body", "reason": "Whole page" },
+                { "selector": "#main", "reason": "Too broad" }
+            ]
+        })
+        .to_string(),
+    )]);
+    let api = app(
+        db.pool.clone(),
+        AiInfo::from_config(&ai_config(1)).with_analyser(Arc::new(mock.clone())),
+    );
+    let r = send(
+        &api,
+        "POST",
+        &format!("/api/v1/watches/{watch}/selector-suggestions"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(r.json["code"], "no_changes");
+
+    check_page(&db.pool, &server, before, false).await;
+    check_page(&db.pool, &server, after, false).await;
+    let change = latest(&db.pool).await;
+
+    // Valid call: keeps `.clock`, drops nonexistent / `body` / `#main`.
+    let r = send(
+        &api,
+        "POST",
+        &format!("/api/v1/watches/{watch}/selector-suggestions"),
+        Some(json!({ "change_id": change.id })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.json);
+    assert_eq!(r.json["change_id"], change.id.to_string());
+    assert_eq!(r.json["dropped"], 3);
+    assert_eq!(
+        r.json["suggestions"],
+        json!([{
+            "selector": ".clock",
+            "reason": "Live clock updates frequently",
+            "match_count": 1,
+            "preview": "10:05 UTC"
+        }])
+    );
+
+    // Verify the model only received a trimmed, redacted DOM outline.
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].user().contains("class=\"clock\""));
+    assert!(!reqs[0].user().contains("secret123"));
+    assert!(!reqs[0].user().contains("id=\"nav\""));
+
+    // Daily budget of 1 is now exhausted -> 429 ai_budget_exhausted.
+    let r = send(
+        &api,
+        "POST",
+        &format!("/api/v1/watches/{watch}/selector-suggestions"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(r.json["code"], "ai_budget_exhausted");
+
+    // Accepting the suggestion via PATCH adds it to the watch.
+    let r = send(
+        &api,
+        "PATCH",
+        &format!("/api/v1/watches/{watch}"),
+        Some(json!({ "ignore_selectors": [".clock"] })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json["ignore_selectors"], json!([".clock"]));
+}

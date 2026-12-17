@@ -54,6 +54,31 @@ impl MockAnalyser {
 
 /// The default reply when nothing is scripted.
 fn canned(request: &ChatRequest) -> String {
+    if request.schema_name() == Some("selector_suggestions") {
+        let mut suggestions = Vec::new();
+        for line in request.user().lines() {
+            if !line.contains("[changed]") {
+                continue;
+            }
+            if let Some(id) = extract_attr(line, "id") {
+                suggestions.push(serde_json::json!({
+                    "selector": format!("#{id}"),
+                    "reason": "Region changed in the latest snapshot (canned mock suggestion)",
+                }));
+            } else if let Some(cls) = extract_attr(line, "class")
+                .and_then(|c| c.split_whitespace().next().map(str::to_owned))
+            {
+                suggestions.push(serde_json::json!({
+                    "selector": format!(".{cls}"),
+                    "reason": "Region changed in the latest snapshot (canned mock suggestion)",
+                }));
+            }
+            if suggestions.len() >= 3 {
+                break;
+            }
+        }
+        return serde_json::json!({ "suggestions": suggestions }).to_string();
+    }
     if request.schema().is_none() {
         return "The page content changed. This is a canned summary from the mock AI provider."
             .into();
@@ -72,6 +97,15 @@ fn canned(request: &ChatRequest) -> String {
         "reasons": ["canned answer from the mock AI provider"],
     })
     .to_string()
+}
+
+fn extract_attr(line: &str, name: &str) -> Option<String> {
+    let needle = format!(" {name}=\"");
+    let start = line.find(&needle)? + needle.len();
+    let rest = &line[start..];
+    let end = rest.find('"')?;
+    let val = rest[..end].trim();
+    (!val.is_empty()).then(|| val.to_owned())
 }
 
 impl ChangeAnalyser for MockAnalyser {

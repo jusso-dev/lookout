@@ -175,6 +175,68 @@ describe("Channels page", () => {
     await expectNoSeriousA11yViolations();
   });
 
+  it("adds Microsoft Teams and Discord channels with encrypted HTTPS webhook URLs", async () => {
+    const { user } = await open();
+
+    // Create Teams channel
+    await user.click(screen.getByRole("button", { name: "Add channel" }));
+    let dialog = await screen.findByRole("dialog", { name: "Add an alert channel" });
+    await user.selectOptions(
+      within(dialog).getByRole("combobox", { name: /Channel type/ }),
+      "teams",
+    );
+    expect(within(dialog).queryByLabelText(/Signing secret/i)).toBeNull();
+    await user.type(
+      within(dialog).getByRole("textbox", { name: /Webhook URL/ }),
+      "https://prod.logic.azure.com/workflows/abc",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Add channel" }));
+    expect(await screen.findByText("Added Teams.")).toBeInTheDocument();
+    expect(db.channels[0]).toMatchObject({
+      kind: "teams",
+      name: "Teams",
+      config: { host: "prod.logic.azure.com" },
+      secret_set: true,
+    });
+
+    // Create Discord channel
+    await user.click(screen.getByRole("button", { name: "Add channel" }));
+    dialog = await screen.findByRole("dialog", { name: "Add an alert channel" });
+    await user.selectOptions(
+      within(dialog).getByRole("combobox", { name: /Channel type/ }),
+      "discord",
+    );
+    await user.type(
+      within(dialog).getByRole("textbox", { name: /Webhook URL/ }),
+      "https://discord.com/api/webhooks/123456/secret-token",
+    );
+    await user.type(within(dialog).getByRole("textbox", { name: /Name/ }), "SecOps Discord");
+    await user.click(within(dialog).getByRole("button", { name: "Add channel" }));
+    expect(await screen.findByText("Added SecOps Discord.")).toBeInTheDocument();
+    expect(db.channels[1]).toMatchObject({
+      kind: "discord",
+      name: "SecOps Discord",
+      config: { host: "discord.com" },
+      secret_set: true,
+    });
+    expect(document.body.textContent).not.toContain("secret-token");
+
+    // Edit Teams channel without exposing or replacing its webhook URL
+    await user.click(screen.getByRole("button", { name: "Edit Teams" }));
+    dialog = await screen.findByRole("dialog", { name: "Edit Teams" });
+    expect(within(dialog).getByText("set")).toBeInTheDocument();
+    expect(within(dialog).getByText("prod.logic.azure.com")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Replace webhook URL" }));
+    await user.type(
+      within(dialog).getByRole("textbox", { name: /New webhook URL/ }),
+      "https://teams.example.com/workflows/rotated",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Save channel" }));
+    expect(await screen.findByText("Saved Teams.")).toBeInTheDocument();
+    expect(db.channels[0]?.config).toEqual({ host: "teams.example.com" });
+    await expectNoSeriousA11yViolations();
+  });
+
   it("deletes after confirmation", async () => {
     seedDefault();
     const { user } = await open();

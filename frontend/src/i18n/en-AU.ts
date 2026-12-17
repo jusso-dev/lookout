@@ -835,7 +835,7 @@ export const enAU = {
   "channels.emptyTitle": "No channels yet",
   "channels.addWebhook": "Add a webhook",
   "channels.emptyBody":
-    "Add a webhook or email channel to get alerts. Slack incoming webhooks work as a plain webhook.",
+    "Add a webhook, Slack, Microsoft Teams, Discord or email channel to get alerts.",
   "channels.testSent": "test sent",
   "channels.testFailed": "test failed",
   "channels.sendTestAria": "Send test alert to {name}",
@@ -865,13 +865,26 @@ export const enAU = {
   "channelForm.kindWebhook": "Webhook",
   "channelForm.kindEmail": "Email",
   "channelForm.kindSlack": "Slack",
+  "channelForm.kindTeams": "Microsoft Teams",
+  "channelForm.kindDiscord": "Discord",
   "channelForm.recipientsLabel": "Recipients",
   "channelForm.recipientsHint":
     "Comma-separated email addresses. Requires LOOKOUT_SMTP_URL on the server.",
   "channelForm.webhookUrlLabel": "Webhook URL",
-  "channelForm.webhookUrlHint":
-    "Lookout POSTs a signed JSON ChangeEvent here. Slack incoming webhooks work too.",
+  "channelForm.newWebhookUrlLabel": "New webhook URL",
+  "channelForm.webhookUrlHint": "Lookout POSTs a signed JSON ChangeEvent here.",
+  "channelForm.slackUrlHint":
+    "HTTPS incoming webhook URL from Slack (Block Kit payload). Stored encrypted and never shown again.",
+  "channelForm.teamsUrlHint":
+    "HTTPS incoming webhook URL from Microsoft Teams (Adaptive Card payload). Stored encrypted and never shown again.",
+  "channelForm.discordUrlHint":
+    "HTTPS incoming webhook URL from Discord (embed payload). Stored encrypted and never shown again.",
+  "channelForm.keepWebhookUrl": "Keep the current webhook URL",
+  "channelForm.replaceWebhookUrl": "Replace webhook URL",
   "channelForm.nameHintEmail": "Optional. Defaults to the first recipient.",
+  "channelForm.nameHintSlack": "Optional. Defaults to Slack.",
+  "channelForm.nameHintTeams": "Optional. Defaults to Teams.",
+  "channelForm.nameHintDiscord": "Optional. Defaults to Discord.",
   "channelForm.nameHintWebhook": "Optional. Defaults to the webhook host.",
   "channelForm.newSecretLabel": "New signing secret",
   "channelForm.secretLabel": "Signing secret",

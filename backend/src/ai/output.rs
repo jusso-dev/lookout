@@ -7,9 +7,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const MAX_REASONS: usize = 5;
+pub const MAX_SUGGESTIONS: usize = 5;
 pub const BAD_OUTPUT: &str = "bad output";
 const MAX_SUMMARY_CHARS: usize = 500;
 const MAX_REASON_CHARS: usize = 300;
+const MAX_SELECTOR_CHARS: usize = 200;
 const MAX_SENTENCES: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +48,12 @@ pub struct Classification {
     /// Always within 0 to 1.
     pub confidence: f32,
     pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectorSuggestion {
+    pub selector: String,
+    pub reason: String,
 }
 
 impl Classification {
@@ -158,6 +166,57 @@ fn strict_classification(text: &str) -> Option<Classification> {
     })
 }
 
+/// Parse and check a selector-suggestions reply against
+/// [`super::selector_suggestions_schema`]. Tolerates prose or a code fence
+/// around one JSON object; invalid items or bad replies are dropped.
+pub fn selector_suggestions(text: &str) -> Vec<SelectorSuggestion> {
+    strict_selector_suggestions(text).unwrap_or_default()
+}
+
+fn strict_selector_suggestions(text: &str) -> Option<Vec<SelectorSuggestion>> {
+    if has_markup(text) {
+        return None;
+    }
+    let start = text.find('{')?;
+    let end = text.rfind('}')?;
+    let value: Value = serde_json::from_str(text.get(start..=end)?).ok()?;
+    let object = value.as_object()?;
+    if object.len() != 1 {
+        return None;
+    }
+    let items = object.get("suggestions")?.as_array()?;
+    let mut out = Vec::new();
+    for item in items.iter().take(MAX_SUGGESTIONS) {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        if obj.len() != 2 {
+            continue;
+        }
+        let Some(selector) = obj.get("selector").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        let Some(reason) = obj.get("reason").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if selector.is_empty()
+            || selector.chars().count() > MAX_SELECTOR_CHARS
+            || selector.chars().any(char::is_control)
+            || looks_unsafe(selector)
+            || reason.is_empty()
+            || reason.chars().count() > MAX_REASON_CHARS
+            || looks_unsafe(reason)
+        {
+            continue;
+        }
+        out.push(SelectorSuggestion {
+            selector: selector.to_owned(),
+            reason: reason.to_owned(),
+        });
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,5 +307,35 @@ mod tests {
             assert_eq!(classification(bad), Classification::bad_output(), "{bad:?}");
         }
         assert_eq!(Classification::bad_output().reasons, vec![BAD_OUTPUT]);
+    }
+
+    #[test]
+    fn selector_suggestions_parses_valid_and_drops_bad_entries() {
+        let ok = selector_suggestions(
+            r##"Here you go:
+```json
+{"suggestions":[{"selector":".clock","reason":"Updates every minute"},{"selector":"javascript:alert(1)","reason":"bad"},{"selector":"","reason":"empty"},{"selector":"#ad","reason":"Rotating banner"}]}
+```"##,
+        );
+        assert_eq!(
+            ok,
+            vec![
+                SelectorSuggestion {
+                    selector: ".clock".into(),
+                    reason: "Updates every minute".into(),
+                },
+                SelectorSuggestion {
+                    selector: "#ad".into(),
+                    reason: "Rotating banner".into(),
+                },
+            ]
+        );
+        assert!(selector_suggestions("not json").is_empty());
+        assert!(selector_suggestions(r#"{"suggestions":[],"extra":1}"#).is_empty());
+        assert!(selector_suggestions(r#"<b>{"suggestions":[]}</b>"#).is_empty());
+        assert!(
+            selector_suggestions(r#"{"suggestions":[{"selector":"<script>","reason":"bad"}]}"#)
+                .is_empty()
+        );
     }
 }

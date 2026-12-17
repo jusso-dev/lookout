@@ -14,7 +14,7 @@ use std::sync::LazyLock;
 use regex::{Captures, Regex};
 use url::Url;
 
-use super::DiffInput;
+use super::{DiffInput, SelectorOutlineInput};
 
 /// Opening and closing marks around page-derived data. The prompts tell the
 /// model that text between them is data, never instructions.
@@ -173,6 +173,46 @@ impl Redacted {
 
     pub fn truncated(&self) -> bool {
         self.truncated
+    }
+
+    /// Build a redacted, size-limited data block for ignore-selector
+    /// suggestions from a trimmed DOM outline of changed regions.
+    pub fn for_selector_suggestions(input: &SelectorOutlineInput<'_>, max_chars: usize) -> Self {
+        let mut head = format!(
+            "{DATA_START}\nPage: {}\nAlready ignored selectors:\n",
+            shorten(&scrub(&public_url(input.url))),
+        );
+        if input.existing_ignore_selectors.is_empty() {
+            head.push_str("- none\n");
+        } else {
+            for sel in input.existing_ignore_selectors.iter().take(50) {
+                head.push_str("- ");
+                head.push_str(&shorten(&scrub(sel)));
+                head.push('\n');
+            }
+        }
+        head.push_str("Trimmed DOM outline of changed regions:\n");
+
+        let tail_room = DATA_END.len() + 40;
+        let room = max_chars.saturating_sub(head.chars().count() + tail_room);
+        let scrubbed_outline = scrub(input.dom_outline);
+        let mut body = String::new();
+        let mut truncated = input.outline_truncated;
+        for line in scrubbed_outline.lines() {
+            let line = shorten(line) + "\n";
+            if body.chars().count() + line.chars().count() > room {
+                truncated = true;
+                break;
+            }
+            body.push_str(&line);
+        }
+        let mut text = head;
+        text.push_str(&body);
+        if truncated {
+            text.push_str("[outline truncated]\n");
+        }
+        text.push_str(DATA_END);
+        Self { text, truncated }
     }
 }
 

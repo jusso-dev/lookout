@@ -173,6 +173,12 @@ pub const PROBLEM_TYPES: &[ProblemType] = &[
         description: "Enable ai_enabled on the watch before requesting AI analysis.",
     },
     ProblemType {
+        code: "no_changes",
+        status: 409,
+        title: "No changes available",
+        description: "The watch has no recorded changes to inspect for selector suggestions.",
+    },
+    ProblemType {
         code: "payload_too_large",
         status: 413,
         title: "Payload too large",
@@ -215,6 +221,12 @@ pub const PROBLEM_TYPES: &[ProblemType] = &[
         description: "The server's concurrent filter preview limit has been reached.",
     },
     ProblemType {
+        code: "ai_budget_exhausted",
+        status: 429,
+        title: "AI daily budget exhausted",
+        description: "The instance daily AI call budget has been reached; it resets at 00:00 UTC.",
+    },
+    ProblemType {
         code: "internal_error",
         status: 500,
         title: "Internal server error",
@@ -225,6 +237,12 @@ pub const PROBLEM_TYPES: &[ProblemType] = &[
         status: 502,
         title: "Upstream fetch failed",
         description: "The target URL could not be fetched for preview.",
+    },
+    ProblemType {
+        code: "ai_failed",
+        status: 502,
+        title: "AI provider failed",
+        description: "The configured AI provider returned an error or timed out.",
     },
     ProblemType {
         code: "secret_key_missing",

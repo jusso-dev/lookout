@@ -118,6 +118,8 @@ const CHANNEL_KIND_KEYS: Record<string, MessageKey> = {
   webhook: "channelForm.kindWebhook",
   email: "channelForm.kindEmail",
   slack: "channelForm.kindSlack",
+  teams: "channelForm.kindTeams",
+  discord: "channelForm.kindDiscord",
 };
 
 /** Translate an alert channel kind using the active catalogue, falling back to the raw value. */

@@ -820,7 +820,7 @@ async fn channel_validation_is_per_field() {
         r.json["details"]["fields"]["kind"]
             .as_str()
             .unwrap()
-            .contains("webhook, slack or email")
+            .contains("webhook, slack, teams, discord or email")
     );
     // No SMTP server configured: email channels are refused up front.
     let r = send(

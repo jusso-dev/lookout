@@ -73,4 +73,41 @@ describe("channel validation", () => {
     expect(s).toMatch(/^[0-9a-f]{64}$/);
     expect(generateSecret()).not.toBe(s);
   });
+
+  it.each(["slack", "teams", "discord"] as const)(
+    "validates and serialises %s incoming webhook channels without a separate secret",
+    (kind) => {
+      const empty = { ...channelValues(), kind };
+      expect(validateChannel(empty, true).url).toBeDefined();
+      expect(validateChannel(empty, true).secret).toBeUndefined();
+      expect(validateChannel({ ...empty, url: "http://hooks.example.com/a" }, true).url).toMatch(
+        /https:\/\//,
+      );
+      const valid = {
+        ...empty,
+        url: " https://hooks.example.com/incoming/token ",
+        min_severity: "medium" as const,
+      };
+      expect(validateChannel(valid, true)).toEqual({});
+      expect(toChannelInput(valid)).toEqual({
+        kind,
+        url: "https://hooks.example.com/incoming/token",
+        min_severity: "medium",
+        enabled: true,
+      });
+      const existing = makeChannel({
+        kind,
+        name: "Chat",
+        config: { host: "hooks.example.com" },
+        secret_set: true,
+      });
+      const kept = channelValues(existing);
+      expect(kept.url).toBe("");
+      expect(validateChannel(kept, false)).toEqual({});
+      expect(toChannelInput(kept, existing)).toEqual({});
+      expect(toChannelInput({ ...kept, url: "https://hooks.example.com/new" }, existing)).toEqual({
+        url: "https://hooks.example.com/new",
+      });
+    },
+  );
 });

@@ -6,9 +6,11 @@
 //! [`dispatch::Dispatcher`], which claims due rows, sends them through a
 //! [`Notifier`] and retries failures with backoff. See `docs/alerting.md`.
 
+pub mod discord;
 pub mod dispatch;
 pub mod email;
 pub mod slack;
+pub mod teams;
 pub mod webhook;
 
 use std::future::Future;
@@ -23,8 +25,10 @@ use crate::crypto::Keyring;
 use crate::db::channels::Target;
 use crate::net::{ClientOptions, GuardedClient, SsrfPolicy};
 use crate::signals::{Severity, Signal};
+use discord::DiscordNotifier;
 use email::{EmailNotifier, Mailer};
 use slack::SlackNotifier;
+use teams::TeamsNotifier;
 use webhook::WebhookNotifier;
 
 /// Version of the [`ChangeEvent`] JSON. Bumped only for breaking changes.
@@ -221,7 +225,7 @@ impl Alerting {
     /// Whether channels of `kind` can be sent from this process.
     pub fn supports(&self, kind: &str) -> bool {
         match kind {
-            "webhook" | "slack" => true,
+            "webhook" | "slack" | "teams" | "discord" => true,
             "email" => self.mailer.is_some(),
             _ => false,
         }
@@ -236,6 +240,8 @@ impl Alerting {
         match channel.kind.as_str() {
             "webhook" => self.webhook(channel)?.notify(event).await,
             "slack" => self.slack(channel)?.notify(event).await,
+            "teams" => self.teams(channel)?.notify(event).await,
+            "discord" => self.discord(channel)?.notify(event).await,
             "email" => self.email(channel)?.notify(event).await,
             other => Err(NotifyError::permanent(format!(
                 "{other} channels are not supported"
@@ -243,14 +249,32 @@ impl Alerting {
         }
     }
 
-    fn slack(&self, channel: &Target) -> Result<SlackNotifier<'_>, NotifyError> {
-        // The Slack URL is itself the credential, so it is stored as the secret.
+    fn incoming_webhook_url(&self, channel: &Target) -> Result<Url, NotifyError> {
+        // Incoming webhook URLs (Slack, Teams, Discord) carry their own token,
+        // so they are stored encrypted as the channel secret.
         let url = self.open_secret(channel, "channel has no webhook URL")?;
-        let url = Url::parse(url.expose())
-            .map_err(|_| NotifyError::permanent("channel has no valid webhook URL"))?;
+        Url::parse(url.expose())
+            .map_err(|_| NotifyError::permanent("channel has no valid webhook URL"))
+    }
+
+    fn slack(&self, channel: &Target) -> Result<SlackNotifier<'_>, NotifyError> {
         Ok(SlackNotifier {
             client: &self.client,
-            url,
+            url: self.incoming_webhook_url(channel)?,
+        })
+    }
+
+    fn teams(&self, channel: &Target) -> Result<TeamsNotifier<'_>, NotifyError> {
+        Ok(TeamsNotifier {
+            client: &self.client,
+            url: self.incoming_webhook_url(channel)?,
+        })
+    }
+
+    fn discord(&self, channel: &Target) -> Result<DiscordNotifier<'_>, NotifyError> {
+        Ok(DiscordNotifier {
+            client: &self.client,
+            url: self.incoming_webhook_url(channel)?,
         })
     }
 

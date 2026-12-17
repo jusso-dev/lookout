@@ -14,6 +14,7 @@ import { SessionContext } from "../features/auth/session-context";
 import { AddIgnoreSelector } from "../features/changes/AddIgnoreSelector";
 import { AiPanel } from "../features/changes/AiPanel";
 import { DeliveryLog } from "../features/changes/DeliveryLog";
+import { SelectorSuggestions } from "../features/changes/SelectorSuggestions";
 import { useChange, useSetReviewed } from "../features/changes/hooks";
 import { SignalList } from "../features/changes/SignalList";
 import { SnapshotPreview } from "../features/changes/SnapshotPreview";
@@ -219,6 +220,13 @@ export function ChangeDetailPage() {
         </section>
 
         <AiPanel change={c} />
+
+        <SelectorSuggestions
+          watchId={c.watch_id}
+          changeId={c.id}
+          watch={watch.data}
+          canEdit={canEdit}
+        />
 
         <section className="stack-sm" aria-labelledby="diff-h">
           <h2 id="diff-h" className="section-title">

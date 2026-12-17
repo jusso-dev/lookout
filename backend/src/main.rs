@@ -134,7 +134,7 @@ async fn serve(mut config: Config) -> Result<(), BoxError> {
         max_page_size: config.api_max_page_size,
         previewer: api::preview::Previewer::new(preview_fetcher, config.analysis.clone()),
         alerting: Alerting::from_config(&config)?,
-        ai: api::ai::AiInfo::from_config(&config.ai),
+        ai: api::ai::AiInfo::from_full_config(&config)?,
         data: config.data.clone(),
         auth: config.auth.clone(),
     };
