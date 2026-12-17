@@ -232,6 +232,12 @@ pub const PROBLEM_TYPES: &[ProblemType] = &[
         title: "Secret key not configured",
         description: "LOOKOUT_SECRET_KEY must be configured to store or use encrypted secrets.",
     },
+    ProblemType {
+        code: "storage_unavailable",
+        status: 503,
+        title: "Object storage unavailable",
+        description: "The configured object storage backend could not be reached to read an offloaded body.",
+    },
 ];
 
 pub fn title_for(code: &str, status: StatusCode) -> &'static str {

@@ -10,6 +10,7 @@ use uuid::Uuid;
 use super::WorkspaceId;
 use super::cursor::{Page, TimestampTextCursor};
 use crate::signals::Signal;
+use crate::storage::{DEFAULT_MAX_DECOMPRESSED_BYTES, decode_diff_limited};
 
 /// SQL expression ranking a severity column, for `min_severity` filtering.
 macro_rules! rank {
@@ -49,7 +50,7 @@ pub async fn enqueue_for_snapshot(db: impl PgExecutor<'_>, snapshot_id: Uuid) ->
 }
 
 /// A claimed delivery with everything needed to build and send the event.
-#[derive(Debug, Clone, FromRow)]
+#[derive(Debug, Clone)]
 pub struct Claimed {
     pub id: Uuid,
     /// Including the one about to be made.
@@ -69,6 +70,29 @@ pub struct Claimed {
     pub channel_enabled: bool,
     pub channel_config: Json<Value>,
     pub secret_ciphertext: Option<Vec<u8>>,
+}
+
+#[derive(Debug, FromRow)]
+struct RawClaimed {
+    id: Uuid,
+    attempts: i32,
+    change_id: Uuid,
+    watch_id: Uuid,
+    watch_name: String,
+    watch_url: String,
+    detected_at: DateTime<Utc>,
+    severity: String,
+    diff_encoding: String,
+    diff: Option<String>,
+    diff_compressed: Option<Vec<u8>>,
+    signals: Json<Vec<Signal>>,
+    ai_summary: Option<String>,
+    ai_verdict: Option<String>,
+    channel_id: Uuid,
+    channel_kind: String,
+    channel_enabled: bool,
+    channel_config: Json<Value>,
+    secret_ciphertext: Option<Vec<u8>>,
 }
 
 /// Advisory lock key serialising the throttle and claim steps across
@@ -144,7 +168,7 @@ pub async fn claim_due(
         .execute(&mut *tx)
         .await?;
     }
-    let claimed = sqlx::query_as(
+    let raw: Vec<RawClaimed> = sqlx::query_as(
         "WITH claimed AS ( \
              UPDATE alert_deliveries d \
              SET attempts = d.attempts + 1, \
@@ -159,7 +183,7 @@ pub async fn claim_due(
              RETURNING d.id, d.attempts, d.change_id, d.channel_id, d.created_at) \
          SELECT cl.id, cl.attempts, c.id AS change_id, c.watch_id, \
              w.name AS watch_name, w.url AS watch_url, c.created_at AS detected_at, \
-             c.severity, c.diff, c.signals, \
+             c.severity, c.diff_encoding, c.diff, c.diff_compressed, c.signals, \
              NULL::text AS ai_summary, NULL::text AS ai_verdict, \
              ch.id AS channel_id, ch.kind AS channel_kind, ch.enabled AS channel_enabled, \
              ch.config AS channel_config, ch.secret_ciphertext \
@@ -174,7 +198,36 @@ pub async fn claim_due(
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(claimed)
+    raw.into_iter()
+        .map(|r| {
+            let diff = decode_diff_limited(
+                &r.diff_encoding,
+                r.diff,
+                r.diff_compressed,
+                DEFAULT_MAX_DECOMPRESSED_BYTES,
+            )
+            .map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+            Ok(Claimed {
+                id: r.id,
+                attempts: r.attempts,
+                change_id: r.change_id,
+                watch_id: r.watch_id,
+                watch_name: r.watch_name,
+                watch_url: r.watch_url,
+                detected_at: r.detected_at,
+                severity: r.severity,
+                diff,
+                signals: r.signals,
+                ai_summary: r.ai_summary,
+                ai_verdict: r.ai_verdict,
+                channel_id: r.channel_id,
+                channel_kind: r.channel_kind,
+                channel_enabled: r.channel_enabled,
+                channel_config: r.channel_config,
+                secret_ciphertext: r.secret_ciphertext,
+            })
+        })
+        .collect()
 }
 
 /// Changes rolled into the digest `head`: `(change_id, detected_at, severity)`,

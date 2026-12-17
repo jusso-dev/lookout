@@ -1,6 +1,7 @@
 import { http, HttpResponse } from "msw";
 import {
   downloadImportReport,
+  exportChangeHistory,
   exportWorkspace,
   parseTransferError,
   triggerBrowserDownload,
@@ -62,6 +63,46 @@ describe("transfer API helpers", () => {
     const res = await exportWorkspace("/api/v1", ["watches", "tags"]);
     expect(res.filename).toMatch(/^lookout-export-.*\.json$/);
     expect(res.blob.size).toBeGreaterThan(0);
+  });
+
+  it("exports change history as CSV and JSON with filters", async () => {
+    seedDefault();
+    const csvRes = await exportChangeHistory("/api/v1", {
+      format: "csv",
+      watchId: db.watches[0]?.id,
+      since: "2026-01-01T00:00:00Z",
+      until: "2026-12-31T23:59:59Z",
+      includeDiff: true,
+    });
+    expect(csvRes.filename).toMatch(/^lookout-changes-.*\.csv$/);
+    expect(csvRes.blob.size).toBeGreaterThan(0);
+
+    const jsonRes = await exportChangeHistory("/api/v1", {
+      format: "json",
+      reviewed: false,
+      includeDiff: false,
+    });
+    expect(jsonRes.filename).toMatch(/^lookout-changes-.*\.json$/);
+    expect(jsonRes.blob.size).toBeGreaterThan(0);
+
+    server.use(
+      http.get(`${API}/changes/export`, () =>
+        HttpResponse.json(
+          { error: { code: "invalid_query", message: "bad date range" } },
+          { status: 400 },
+        ),
+      ),
+    );
+    await expect(exportChangeHistory("/api/v1", { format: "csv" })).rejects.toMatchObject({
+      status: 400,
+      code: "invalid_query",
+    });
+
+    server.use(http.get(`${API}/changes/export`, () => HttpResponse.error()));
+    await expect(exportChangeHistory("/api/v1", { format: "json" })).rejects.toMatchObject({
+      status: 0,
+      code: "network_error",
+    });
   });
 
   it("uploads an import file with CSRF token and retries once on csrf_failed", async () => {

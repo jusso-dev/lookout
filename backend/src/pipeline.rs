@@ -16,11 +16,13 @@ use serde_json::Value;
 use serde_json_path::JsonPath;
 
 use crate::content::normalise;
+use crate::feed::{self, FeedError};
 use crate::filter::{self, Filters, Matches};
 use crate::html::{self, HtmlLimits};
 use crate::pattern;
+use crate::pdf::{self, PdfError, PdfLimits};
 
-pub const EXTRACT_MODES: &[&str] = &["html", "text", "json"];
+pub const EXTRACT_MODES: &[&str] = &["html", "text", "json", "feed", "pdf"];
 pub const MAX_JSON_PATH_LEN: usize = 500;
 pub const MAX_IGNORE_TEXT_LEN: usize = 500;
 /// Most values a JSONPath may select.
@@ -59,6 +61,10 @@ pub enum PipelineError {
     NotJson(String),
     #[error("json_path {0}")]
     JsonPath(String),
+    #[error("{0}")]
+    NotFeed(#[from] FeedError),
+    #[error("{0}")]
+    Pdf(#[from] PdfError),
     #[error("ignore_regex {0}")]
     Regex(String),
 }
@@ -145,7 +151,7 @@ fn json_path_shape(path: &str) -> (usize, usize) {
     (fanout, widest)
 }
 
-/// Run the pipeline on a page body.
+/// Run the pipeline on a text page body (`html`, `text`, `json` or `feed`).
 pub fn run(
     body: &str,
     content_type: Option<&str>,
@@ -153,34 +159,65 @@ pub fn run(
     limits: &HtmlLimits,
 ) -> Result<Output, PipelineError> {
     let is_html = html::is_html(content_type, body);
-    let (text, matches, include_matched_nothing) = if options.extract_mode == "json" {
-        (
+    let (text, matches, include_matched_nothing) = match options.extract_mode {
+        "json" => (
             extract_json(body, options.json_path)?,
             Matches::default(),
             false,
-        )
-    } else {
-        let filtered = filter::apply(body, content_type, &options.filters, limits)?;
-        let empty = filtered.applied
-            && !filtered.matches.include_selectors.is_empty()
-            && filtered.matches.include_selectors.iter().all(|&n| n == 0);
-        let text = if options.extract_mode == "text" && is_html {
-            // The filtered HTML is no bigger than the page, which parsed.
-            html::parse(&filtered.body, limits)
-                .map(|doc| html::visible_text(doc.tree.root()))
-                .map_err(filter::FilterError::from)?
-        } else {
-            filtered.body
-        };
-        (text, filtered.matches, empty)
+        ),
+        "feed" => (feed::extract(body)?, Matches::default(), false),
+        "pdf" => (
+            pdf::extract_text_sync(body.as_bytes(), PdfLimits::default())?,
+            Matches::default(),
+            false,
+        ),
+        _ => {
+            let filtered = filter::apply(body, content_type, &options.filters, limits)?;
+            let empty = filtered.applied
+                && !filtered.matches.include_selectors.is_empty()
+                && filtered.matches.include_selectors.iter().all(|&n| n == 0);
+            let text = if options.extract_mode == "text" && is_html {
+                // The filtered HTML is no bigger than the page, which parsed.
+                html::parse(&filtered.body, limits)
+                    .map(|doc| html::visible_text(doc.tree.root()))
+                    .map_err(filter::FilterError::from)?
+            } else {
+                filtered.body
+            };
+            (text, filtered.matches, empty)
+        }
     };
     let text = ignore(text, options)?;
     Ok(Output {
         text: normalise(&text),
         matches,
         include_matched_nothing,
-        is_html,
+        is_html: is_html && !matches!(options.extract_mode, "json" | "feed" | "pdf"),
     })
+}
+
+/// Async pipeline entry point that supports bounded `pdf` extraction off the
+/// async runtime as well as all synchronous extract modes.
+pub async fn run_async(
+    body: &str,
+    raw_bytes: Option<Vec<u8>>,
+    content_type: Option<&str>,
+    options: &Options<'_>,
+    html_limits: &HtmlLimits,
+    pdf_limits: PdfLimits,
+) -> Result<Output, PipelineError> {
+    if options.extract_mode == "pdf" {
+        let bytes = raw_bytes.unwrap_or_else(|| body.as_bytes().to_vec());
+        let extracted = pdf::extract_text_async(bytes, pdf_limits).await?;
+        let text = ignore(extracted, options)?;
+        return Ok(Output {
+            text: normalise(&text),
+            matches: Matches::default(),
+            include_matched_nothing: false,
+            is_html: false,
+        });
+    }
+    run(body, content_type, options, html_limits)
 }
 
 fn extract_json(body: &str, path: Option<&str>) -> Result<String, PipelineError> {

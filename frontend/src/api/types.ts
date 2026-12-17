@@ -14,7 +14,7 @@ export type Tag = Schemas["Tag"];
 export type PaletteColour = Schemas["PaletteColour"];
 export type TagList = Schemas["TagList"];
 
-export const EXTRACT_MODES = ["html", "text", "json"] as const;
+export const EXTRACT_MODES = ["html", "text", "json", "feed", "pdf"] as const;
 export type ExtractMode = (typeof EXTRACT_MODES)[number];
 
 export const REQUEST_METHODS = ["GET", "HEAD", "POST"] as const;
@@ -118,6 +118,19 @@ export type WatchStorageUsage = Schemas["WatchStorageUsage"];
 export type StorageSummary = Schemas["StorageSummary"];
 
 export type ExportSection = "watches" | "channels" | "tags" | "settings" | "history";
+
+export const CHANGE_EXPORT_FORMATS = ["csv", "json"] as const;
+export type ChangeExportFormat = (typeof CHANGE_EXPORT_FORMATS)[number];
+
+export interface ChangeHistoryExportOptions {
+  format: ChangeExportFormat;
+  watchId?: string;
+  since?: string;
+  until?: string;
+  severity?: Severity;
+  reviewed?: boolean;
+  includeDiff?: boolean;
+}
 export const EXPORT_SECTIONS: readonly ExportSection[] = [
   "watches",
   "channels",

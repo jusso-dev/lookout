@@ -13,9 +13,10 @@ use uuid::Uuid;
 
 use crate::ai::Classification;
 use crate::signals::Signal;
+use crate::storage::{DEFAULT_MAX_DECOMPRESSED_BYTES, decode_diff_limited};
 
 /// What the runner needs to analyse one change.
-#[derive(Debug, Clone, FromRow)]
+#[derive(Debug, Clone)]
 pub struct Pending {
     pub id: Uuid,
     pub claim: Uuid,
@@ -25,6 +26,18 @@ pub struct Pending {
     pub severity: String,
 }
 
+#[derive(Debug, FromRow)]
+struct RawPending {
+    id: Uuid,
+    claim: Uuid,
+    watch_url: String,
+    diff_encoding: String,
+    diff: Option<String>,
+    diff_compressed: Option<Vec<u8>>,
+    signals: Json<Vec<Signal>>,
+    severity: String,
+}
+
 /// Claim up to `batch` pending changes for `lease_secs`, oldest first, on
 /// watches that still have AI on.
 pub async fn claim_pending(
@@ -32,7 +45,7 @@ pub async fn claim_pending(
     batch: i64,
     lease_secs: f64,
 ) -> sqlx::Result<Vec<Pending>> {
-    sqlx::query_as(
+    let raw: Vec<RawPending> = sqlx::query_as(
         "WITH claimed AS ( \
              UPDATE changes c SET \
                  ai_next_attempt_at = now() + make_interval(secs => $2), \
@@ -44,9 +57,10 @@ pub async fn claim_pending(
                  ORDER BY c2.ai_next_attempt_at, c2.created_at \
                  LIMIT $1 \
                  FOR UPDATE OF c2 SKIP LOCKED) \
-             RETURNING c.id, c.ai_claim, c.watch_id, c.diff, c.signals, c.severity, \
-                 c.created_at) \
-         SELECT claimed.id, claimed.ai_claim AS claim, w.url AS watch_url, claimed.diff, \
+             RETURNING c.id, c.ai_claim, c.watch_id, c.diff_encoding, c.diff, \
+                 c.diff_compressed, c.signals, c.severity, c.created_at) \
+         SELECT claimed.id, claimed.ai_claim AS claim, w.url AS watch_url, \
+             claimed.diff_encoding, claimed.diff, claimed.diff_compressed, \
              claimed.signals, claimed.severity \
          FROM claimed JOIN watches w ON w.id = claimed.watch_id \
          ORDER BY claimed.created_at, claimed.id",
@@ -54,7 +68,27 @@ pub async fn claim_pending(
     .bind(batch)
     .bind(lease_secs)
     .fetch_all(pool)
-    .await
+    .await?;
+
+    raw.into_iter()
+        .map(|r| {
+            let diff = decode_diff_limited(
+                &r.diff_encoding,
+                r.diff,
+                r.diff_compressed,
+                DEFAULT_MAX_DECOMPRESSED_BYTES,
+            )
+            .map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+            Ok(Pending {
+                id: r.id,
+                claim: r.claim,
+                watch_url: r.watch_url,
+                diff,
+                signals: r.signals,
+                severity: r.severity,
+            })
+        })
+        .collect()
 }
 
 /// Drop queued work for watches whose AI toggle was turned off since, or

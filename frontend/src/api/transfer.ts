@@ -1,5 +1,10 @@
 import { ApiError, CSRF_HEADER, REQUEST_ID_HEADER, isAbortError } from "./client";
-import type { ConflictPolicy, ExportSection, ImportReport } from "./types";
+import type {
+  ChangeHistoryExportOptions,
+  ConflictPolicy,
+  ExportSection,
+  ImportReport,
+} from "./types";
 
 function buildUrl(
   baseUrl: string,
@@ -176,6 +181,56 @@ export async function exportWorkspace(
     res.headers.get("Content-Disposition"),
     "lookout-export.json",
   );
+  return { blob, filename };
+}
+
+/**
+ * Download streamed change history (`GET /api/v1/changes/export?format=csv|json&...`).
+ */
+export async function exportChangeHistory(
+  baseUrl: string,
+  options: ChangeHistoryExportOptions,
+  signal?: AbortSignal,
+): Promise<{ blob: Blob; filename: string }> {
+  const requestId = newRequestId();
+  const url = buildUrl(baseUrl, "/changes/export", {
+    format: options.format,
+    watch_id: options.watchId || undefined,
+    since: options.since || undefined,
+    until: options.until || undefined,
+    severity: options.severity || undefined,
+    reviewed: options.reviewed === undefined ? undefined : String(options.reviewed),
+    include_diff: options.includeDiff === undefined ? undefined : String(options.includeDiff),
+  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "GET",
+      headers: {
+        Accept: options.format === "csv" ? "text/csv" : "application/json",
+        [REQUEST_ID_HEADER]: requestId,
+      },
+      credentials: "same-origin",
+      signal,
+    });
+  } catch (e) {
+    if (isAbortError(e) || signal?.aborted) throw e;
+    throw new ApiError({
+      status: 0,
+      code: "network_error",
+      message: "Could not reach the Lookout API. Check your connection and try again.",
+      requestId,
+    });
+  }
+
+  const serverRequestId = res.headers.get(REQUEST_ID_HEADER) ?? requestId;
+  if (!res.ok) {
+    const text = await res.text();
+    throw parseTransferError(res.status, text, serverRequestId);
+  }
+  const blob = await res.blob();
+  const fallback = `lookout-changes.${options.format}`;
+  const filename = filenameFromDisposition(res.headers.get("Content-Disposition"), fallback);
   return { blob, filename };
 }
 

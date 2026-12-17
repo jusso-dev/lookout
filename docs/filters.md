@@ -35,7 +35,10 @@ Each check runs these steps in order:
 7. **Extract** with the watch's `extract_mode`: `html` serialises back to
    HTML, `text` keeps the visible text (no scripts or styles, one line per
    block), `json` parses the body instead (steps 2 to 6 are skipped),
-   applies `json_path` and writes it back with sorted keys.
+   applies `json_path` and writes it back with sorted keys, `feed` parses
+   RSS or Atom XML into canonical items keyed by id or link, and `pdf`
+   extracts plain text from a PDF document within configured size, page and
+   time limits.
 8. **Ignore text**: remove every `ignore_text` string and every
    `ignore_regex` match.
 9. **Whitespace and case**: `ignore_whitespace` collapses runs of spaces
@@ -74,9 +77,12 @@ usually records a change, because the compared text is different.
 | `html` (default) | The filtered markup. Attribute and tag changes count. | Defacement monitoring, where injected scripts and links matter. |
 | `text` | The visible text only. | Content pages where markup churns (class names, tracking attributes). |
 | `json` | The JSON body with keys sorted, optionally narrowed with `json_path` ([RFC 9535 JSONPath](https://www.rfc-editor.org/rfc/rfc9535)). A path matching one value compares that value; several become an array. | APIs. Key order never counts as a change. |
+| `feed` | RSS 2.0, RSS 1.0 (RDF) and Atom 1.0 items keyed by stable id (`<guid>` / `<id>`), falling back to `<link>` and then a content hash when ids are absent. Raw XML formatting, feed-level timestamps and item reordering never count as changes. | News, release notes and changelog feeds. |
+| `pdf` | Plain text extracted from `application/pdf` responses within `LOOKOUT_PDF_MAX_BYTES`, `LOOKOUT_PDF_MAX_PAGES` and `LOOKOUT_PDF_TIMEOUT_MS`. | Published PDF policies, schedules and reports. |
 
-`json_path` is only accepted with `extract_mode: "json"`. A body that is not
-valid JSON in `json` mode is recorded as a failed check (`could not extract
+`json_path` is only accepted with `extract_mode: "json"`. `HEAD` requests
+cannot be combined with `json`, `feed` or `pdf` modes. A body that cannot be
+parsed for the chosen mode is recorded as a failed check (`could not extract
 content: ...`).
 
 ## Ignore options

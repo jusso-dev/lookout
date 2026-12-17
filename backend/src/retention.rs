@@ -29,6 +29,7 @@ use serde_json::Value;
 use sqlx::{PgPool, Row};
 
 use crate::db::{audit, settings};
+use crate::storage::{self, ObjectStore};
 
 pub const SETTINGS_KEY: &str = "retention";
 const LAST_RUN_KEY: &str = "prune.last_run";
@@ -235,13 +236,26 @@ const PRUNABLE_SNAPSHOTS: &str = "\
             WHERE (c.from_snapshot_id = e.id OR c.to_snapshot_id = e.id) \
               AND NOT ($3 AND c.id IN (SELECT id FROM prunable_changes))))";
 
-/// Run one prune pass with the current global policy.
+/// Run one prune pass with the current global policy (no object-store cleanup).
 pub async fn prune(
     pool: &PgPool,
     defaults: Policy,
     batch: u32,
     dry_run: bool,
     actor: audit::Actor,
+) -> sqlx::Result<Report> {
+    prune_with_store(pool, defaults, batch, dry_run, actor, None).await
+}
+
+/// Run one prune pass with the current global policy, also removing any
+/// offloaded object keys for deleted snapshots and retrying queued deletes.
+pub async fn prune_with_store(
+    pool: &PgPool,
+    defaults: Policy,
+    batch: u32,
+    dry_run: bool,
+    actor: audit::Actor,
+    object_store: Option<&dyn ObjectStore>,
 ) -> sqlx::Result<Report> {
     let started = Instant::now();
     let started_at = Utc::now();
@@ -308,23 +322,28 @@ pub async fn prune(
         report.changes = n.0;
         report.deliveries = n.1;
         report.bytes += b;
-        let (n, b) = drain(
+        let (n, b, deleted_refs) = drain_snapshots(
             pool,
             batch,
-            "snapshots",
-            None,
             |limit| {
                 format!(
                     "{ctes}, d AS (DELETE FROM snapshots WHERE id IN \
-                    (SELECT id FROM prunable_snapshots LIMIT {limit}) RETURNING size_bytes) \
-                 SELECT count(*), COALESCE(sum(size_bytes), 0)::bigint FROM d"
+                    (SELECT id FROM prunable_snapshots LIMIT {limit}) \
+                    RETURNING size_bytes, body_ref) \
+                 SELECT count(*), COALESCE(sum(size_bytes), 0)::bigint, \
+                    COALESCE(array_agg(body_ref) FILTER (WHERE body_ref IS NOT NULL), ARRAY[]::text[]) \
+                 FROM d"
                 )
             },
             (days, keep, deliveries_days, errors_days),
         )
         .await?;
-        report.snapshots = n.0;
+        report.snapshots = n;
         report.bytes += b;
+        if !deleted_refs.is_empty() {
+            storage::delete_objects(pool, object_store, &deleted_refs).await;
+        }
+        let _ = storage::drain_pending_deletes(pool, object_store, batch).await;
     }
 
     // Failed fetches are never a baseline. A status change (2xx to an error)
@@ -484,6 +503,36 @@ async fn drain(
         extra += cascaded;
         if n < batch {
             return Ok(((rows, extra), bytes));
+        }
+    }
+}
+
+/// Batched snapshot deletion that also collects offloaded `body_ref` keys
+/// returned from every deleted batch so object storage can be cleaned up.
+async fn drain_snapshots(
+    pool: &PgPool,
+    batch: i64,
+    sql: impl Fn(i64) -> String,
+    (days, keep, deliveries_days, errors_days): (i32, i32, i32, i32),
+) -> sqlx::Result<(i64, i64, Vec<String>)> {
+    let (mut rows, mut bytes) = (0, 0);
+    let mut refs = Vec::new();
+    loop {
+        let (n, b, batch_refs): (i64, i64, Vec<String>) =
+            sqlx::query_as(sqlx::AssertSqlSafe(sql(batch)))
+                .bind(days)
+                .bind(keep)
+                .bind(false)
+                .bind(deliveries_days)
+                .bind(errors_days)
+                .fetch_one(pool)
+                .await?;
+        crate::metrics::METRICS.record_prune_batch("snapshots", n, b);
+        rows += n;
+        bytes += b;
+        refs.extend(batch_refs);
+        if n < batch {
+            return Ok((rows, bytes, refs));
         }
     }
 }

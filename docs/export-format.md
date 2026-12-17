@@ -51,6 +51,24 @@ The JSON Schema is [export-format.schema.json](export-format.schema.json).
   `LOOKOUT_EXPORT_INCLUDE_HISTORY_DEFAULT=true`). It holds change
   metadata and the diff, never snapshot bodies, oldest first. Imports keep
   it in the file but do not load it.
+
+## Change history export (CSV and JSON)
+
+For auditing and reporting, `GET /api/v1/changes/export` streams filtered
+change history directly as CSV (`format=csv`, default) or JSON
+(`format=json`), scoped to the caller's workspace.
+
+Supported query parameters:
+
+- `format`: `csv` (default) or `json`.
+- `watch_id`: restrict to a single watch.
+- `since`, `until`: inclusive RFC 3339 timestamp bounds on `detected_at`.
+- `severity`: filter by severity (`none`, `low`, `medium`, `high`, `critical`).
+- `reviewed`: `true` or `false`.
+- `include_diff`: `true` (default) or `false` to omit unified diffs.
+
+CSV cells starting with `=`, `+`, `-`, `@`, a tab or a carriage return are
+prefixed with a single quote (`'`) to prevent spreadsheet formula injection.
 - `schema_version` is bumped only for changes an older Lookout could not
   read. Lookout refuses files newer than it understands ("upgrade Lookout
   first"). Unknown top-level sections and unknown watch fields are

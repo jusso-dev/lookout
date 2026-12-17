@@ -54,6 +54,9 @@ Read by `lookout serve` (api), `lookout worker` and `lookout migrate`. In compos
 | `LOOKOUT_HTML_MAX_BYTES` | `8388608` | api, worker | Largest HTML document parsed for filters and signals (1 KiB to 100 MiB). |
 | `LOOKOUT_HTML_MAX_DEPTH` | `512` | api, worker | Deepest element nesting parsed (16 to 4096). |
 | `LOOKOUT_HTML_MAX_NODES` | `200000` | api, worker | Most nodes parsed per document (100 to 10000000). |
+| `LOOKOUT_PDF_MAX_BYTES` | `10485760` | api, worker | Largest PDF document accepted for `pdf` extract mode, in bytes (1 KiB to 100 MiB). |
+| `LOOKOUT_PDF_MAX_PAGES` | `200` | api, worker | Most pages extracted from one PDF document (1 to 10000). |
+| `LOOKOUT_PDF_TIMEOUT_MS` | `5000` | api, worker | Timeout for extracting text from one PDF document, in milliseconds (100 to 60000). |
 | `LOOKOUT_SHRINK_RATIO` | `0.2` | api, worker | `content_shrank` fires when the new text is below this fraction of the old (0 to 1). |
 | `LOOKOUT_MIN_BODY_FOR_SHRINK` | `500` | api, worker | Pages with less text than this, in bytes, never count as shrinking. |
 | `LOOKOUT_PHRASES_FILE` | unset | api, worker | Path to extra defacement phrases, one per line, added to the built-in list. |
@@ -87,6 +90,16 @@ Read by `lookout serve` (api), `lookout worker` and `lookout migrate`. In compos
 | `LOOKOUT_RETENTION_AUDIT_DAYS` | `365` | api, worker | Keep audit entries this many days (0 keeps them forever). |
 | `LOOKOUT_PRUNE_INTERVAL_SECS` | `3600` | api, worker | How often the worker prunes old data, in seconds (60 to 604800). |
 | `LOOKOUT_PRUNE_BATCH` | `500` | api, worker | Rows deleted per prune statement (1 to 100000). |
+| `LOOKOUT_COMPRESS_BODIES` | `true` | api, worker | Compress snapshot bodies and change diffs with zstd when smaller than plain text. Existing rows stay readable and are compressed lazily in batches. |
+| `LOOKOUT_BODY_OFFLOAD_THRESHOLD_BYTES` | `65536` | api, worker | Minimum uncompressed snapshot body size, in bytes, before offloading to object storage when configured (0 to 100 MiB). |
+| `LOOKOUT_OBJECT_STORAGE_DIR` | unset | api, worker | Local directory for offloaded snapshot bodies (mutually exclusive with `LOOKOUT_S3_*`). Unset keeps all bodies in Postgres. |
+| `LOOKOUT_S3_ENDPOINT` | unset | api, worker | Custom S3-compatible endpoint URL (for example `http://minio:9000`). Defaults to AWS S3 for `LOOKOUT_S3_REGION` when unset. |
+| `LOOKOUT_S3_BUCKET` | unset | api, worker | S3 bucket name for offloaded snapshot bodies. Requires `LOOKOUT_S3_ACCESS_KEY` and `LOOKOUT_S3_SECRET_KEY`. |
+| `LOOKOUT_S3_REGION` | `us-east-1` | api, worker | S3 signing region. |
+| `LOOKOUT_S3_FORCE_PATH_STYLE` | `true` | api, worker | Use path-style S3 URLs (`<endpoint>/<bucket>/<key>`). Keep `true` for MinIO, Garage, R2 and LocalStack. |
+| `LOOKOUT_S3_PREFIX` | unset | api, worker | Optional key prefix inside the S3 bucket (for example `lookout/prod`). |
+| `LOOKOUT_S3_ACCESS_KEY` | unset | api, worker | S3 access key ID. Required when `LOOKOUT_S3_BUCKET` is set. **Secret:** also `LOOKOUT_S3_ACCESS_KEY_FILE`. |
+| `LOOKOUT_S3_SECRET_KEY` | unset | api, worker | S3 secret access key. Required when `LOOKOUT_S3_BUCKET` is set. **Secret:** also `LOOKOUT_S3_SECRET_KEY_FILE`. |
 | `LOOKOUT_MAX_IMPORT_BYTES` | `52428800` | api, worker | Largest import upload, in bytes (1024 to 1073741824). Zip archives may expand to four times this. The bundled web proxy accepts import bodies up to 50 MiB; post larger ones to the API directly. |
 | `LOOKOUT_EXPORT_INCLUDE_HISTORY_DEFAULT` | `false` | api, worker | Include change history in exports when the request does not say. |
 

@@ -2,8 +2,10 @@ import { useContext, useState } from "react";
 import { isApiError } from "../api/client";
 import { triggerBrowserDownload } from "../api/transfer";
 import {
+  CHANGE_EXPORT_FORMATS,
   EXPORT_SECTIONS,
   type BulkFormat,
+  type ChangeExportFormat,
   type ConflictPolicy,
   type ExportSection,
   type ImportItemStatus,
@@ -29,11 +31,13 @@ import { useToast } from "../components/toast-context";
 import { SessionContext } from "../features/auth/session-context";
 import {
   useDownloadImportReport,
+  useExportChangeHistory,
   useExportWorkspace,
   useImportJob,
   useImportJobs,
   useRunImport,
 } from "../features/transfer/hooks";
+import { useWatchList } from "../features/watches/hooks";
 import { formatNumber, t, type MessageKey } from "../i18n";
 import { INTERVAL_PRESETS } from "../lib/interval";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
@@ -323,6 +327,131 @@ function ExportPanel() {
           }}
         >
           {t("transfer.downloadExport")}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+const ALL_WATCHES = "__all__";
+
+function ChangeHistoryExportPanel() {
+  const watchesQuery = useWatchList(0);
+  const exportMut = useExportChangeHistory();
+  const toast = useToast();
+
+  const [format, setFormat] = useState<ChangeExportFormat>("csv");
+  const [watchId, setWatchId] = useState(ALL_WATCHES);
+  const [sinceDate, setSinceDate] = useState("");
+  const [untilDate, setUntilDate] = useState("");
+  const [includeDiff, setIncludeDiff] = useState(true);
+
+  const watchOptions = [
+    { value: ALL_WATCHES, label: t("transfer.historyExport.allWatches") },
+    ...(watchesQuery.data?.items ?? []).map((w) => ({
+      value: w.id,
+      label: w.name,
+    })),
+  ];
+
+  const formatOptions = CHANGE_EXPORT_FORMATS.map((f) => ({
+    value: f,
+    label:
+      f === "csv" ? t("transfer.historyExport.formatCsv") : t("transfer.historyExport.formatJson"),
+  }));
+
+  const dateRangeInvalid = Boolean(sinceDate && untilDate && sinceDate > untilDate);
+
+  function handleExport() {
+    if (dateRangeInvalid) return;
+    exportMut.mutate(
+      {
+        format,
+        watchId: watchId === ALL_WATCHES ? undefined : watchId,
+        since: sinceDate ? `${sinceDate}T00:00:00Z` : undefined,
+        until: untilDate ? `${untilDate}T23:59:59Z` : undefined,
+        includeDiff,
+      },
+      {
+        onSuccess: (filename) => {
+          toast.push({
+            tone: "success",
+            message: t("transfer.historyExport.downloadedToast", { filename }),
+          });
+        },
+        onError: (err) => {
+          toast.push({
+            tone: "error",
+            message: t("transfer.historyExport.failedToast", { message: err.message }),
+          });
+        },
+      },
+    );
+  }
+
+  return (
+    <section className="card stack-sm" aria-labelledby="change-export-h">
+      <h2 id="change-export-h" className="section-title">
+        {t("transfer.historyExport.heading")}
+      </h2>
+      <p className="muted">{t("transfer.historyExport.description")}</p>
+      <div className="row">
+        <Select
+          id="change-export-watch"
+          label={t("transfer.historyExport.watchLabel")}
+          value={watchId}
+          options={watchOptions}
+          onChange={(e) => {
+            setWatchId(e.target.value);
+          }}
+        />
+        <Select
+          id="change-export-format"
+          label={t("transfer.historyExport.formatLabel")}
+          value={format}
+          options={formatOptions}
+          onChange={(e) => {
+            setFormat(e.target.value as ChangeExportFormat);
+          }}
+        />
+      </div>
+      <div className="row">
+        <Input
+          id="change-export-since"
+          label={t("transfer.historyExport.sinceLabel")}
+          type="date"
+          value={sinceDate}
+          onChange={(e) => {
+            setSinceDate(e.target.value);
+          }}
+        />
+        <Input
+          id="change-export-until"
+          label={t("transfer.historyExport.untilLabel")}
+          type="date"
+          value={untilDate}
+          error={dateRangeInvalid ? t("transfer.historyExport.dateRangeError") : undefined}
+          onChange={(e) => {
+            setUntilDate(e.target.value);
+          }}
+        />
+      </div>
+      <Checkbox
+        label={t("transfer.historyExport.includeDiffLabel")}
+        hint={t("transfer.historyExport.includeDiffHint")}
+        checked={includeDiff}
+        onChange={(e) => {
+          setIncludeDiff(e.target.checked);
+        }}
+      />
+      <div>
+        <Button
+          variant="primary"
+          disabled={dateRangeInvalid}
+          loading={exportMut.isPending}
+          onClick={handleExport}
+        >
+          {t("transfer.historyExport.download")}
         </Button>
       </div>
     </section>
@@ -914,6 +1043,7 @@ export function ImportExportPage() {
       <PageHeader title={t("transfer.title")} description={t("transfer.description")} />
       <div className="stack">
         <ExportPanel />
+        <ChangeHistoryExportPanel />
         {canEdit ? (
           <ImportWizard />
         ) : (

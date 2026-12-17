@@ -286,8 +286,11 @@ export function validateWatch(v: WatchFormValues): WatchErrors {
     t("validation.timeoutLabel"),
   );
   if (timeoutErr) errors.request = timeoutErr;
-  else if (v.extract_mode === "json" && v.request_method === "HEAD") {
-    errors.request = t("validation.headWithJson");
+  else if (
+    (v.extract_mode === "json" || v.extract_mode === "feed" || v.extract_mode === "pdf") &&
+    v.request_method === "HEAD"
+  ) {
+    errors.request = t("validation.headRequiresBody", { mode: v.extract_mode.toUpperCase() });
   } else {
     for (const row of v.request_headers) {
       const name = row.name.trim();

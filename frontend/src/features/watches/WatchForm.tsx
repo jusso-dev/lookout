@@ -127,14 +127,17 @@ const UNIT_OPTIONS = [
   { value: "hours", label: t("interval.unit.hours") },
 ] as const;
 
+const EXTRACT_MODE_LABELS: Record<ExtractMode, string> = {
+  html: t("watchForm.extractHtml"),
+  text: t("watchForm.extractText"),
+  json: t("watchForm.extractJson"),
+  feed: t("watchForm.extractFeed"),
+  pdf: t("watchForm.extractPdf"),
+};
+
 const EXTRACT_MODE_OPTIONS = EXTRACT_MODES.map((m) => ({
   value: m,
-  label:
-    m === "html"
-      ? t("watchForm.extractHtml")
-      : m === "text"
-        ? t("watchForm.extractText")
-        : t("watchForm.extractJson"),
+  label: EXTRACT_MODE_LABELS[m],
 }));
 
 const SCHEDULE_KIND_OPTIONS = [

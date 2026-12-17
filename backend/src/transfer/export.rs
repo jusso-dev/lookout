@@ -13,6 +13,7 @@ use uuid::Uuid;
 use super::{ExportedChannel, ExportedTag, ExportedWatch, FORMAT, SCHEMA_VERSION};
 use crate::db::WorkspaceId;
 use crate::db::watches::{self, ExportRow};
+use crate::storage::{DEFAULT_MAX_DECOMPRESSED_BYTES, decode_diff_limited};
 
 /// Rows fetched per database round trip.
 const PAGE: i64 = 200;
@@ -292,11 +293,21 @@ async fn history_page(
     ws: WorkspaceId,
     after: Option<(chrono::DateTime<chrono::Utc>, Uuid)>,
 ) -> sqlx::Result<Vec<(Value, chrono::DateTime<chrono::Utc>, Uuid)>> {
-    let rows: Vec<(Value, chrono::DateTime<chrono::Utc>, Uuid)> = sqlx::query_as(
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        meta: Value,
+        diff_encoding: String,
+        diff: Option<String>,
+        diff_compressed: Option<Vec<u8>>,
+        created_at: chrono::DateTime<chrono::Utc>,
+        id: Uuid,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
         "SELECT jsonb_build_object('watch_url', w.url, 'watch_name', w.name, \
              'detected_at', c.created_at, 'severity', c.severity, 'signals', c.signals, \
              'added_lines', c.added_lines, 'removed_lines', c.removed_lines, \
-             'reviewed_at', c.reviewed_at, 'diff', c.diff), c.created_at, c.id \
+             'reviewed_at', c.reviewed_at) AS meta, \
+             c.diff_encoding, c.diff, c.diff_compressed, c.created_at, c.id \
          FROM changes c JOIN watches w ON w.id = c.watch_id \
          WHERE w.workspace_id = $4 \
            AND ($1::timestamptz IS NULL OR (c.created_at, c.id) > ($1, $2)) \
@@ -308,7 +319,21 @@ async fn history_page(
     .bind(ws)
     .fetch_all(pool)
     .await?;
-    Ok(rows)
+    rows.into_iter()
+        .map(|mut r| {
+            let diff = decode_diff_limited(
+                &r.diff_encoding,
+                r.diff,
+                r.diff_compressed,
+                DEFAULT_MAX_DECOMPRESSED_BYTES,
+            )
+            .map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+            if let Value::Object(ref mut map) = r.meta {
+                map.insert("diff".into(), Value::String(diff));
+            }
+            Ok((r.meta, r.created_at, r.id))
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -6,14 +6,16 @@
 //! run the page's scripts in this origin.
 
 use axum::extract::State;
-use axum::http::{HeaderValue, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
 
 use super::AppState;
 use super::error::ApiError;
 use super::extract::Path;
-use crate::db::{WorkspaceId, snapshots};
+use crate::db::WorkspaceId;
+use crate::db::snapshots::{self, BodyLookupError, SnapshotBody};
+use crate::storage::BodyReadError;
 
 pub const BODY_CSP: &str = "default-src 'none'; sandbox";
 
@@ -22,10 +24,32 @@ pub async fn body(
     ws: WorkspaceId,
     Path(id): Path<Uuid>,
 ) -> Result<Response, ApiError> {
-    let body = snapshots::body(&state.pool, ws, id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("snapshot"))?
-        .ok_or_else(|| ApiError::not_found("snapshot body"))?;
+    let storage = state.data.storage.body_storage();
+    let body = match snapshots::body_with_storage(&state.pool, ws, id, &storage).await {
+        Ok(SnapshotBody::Text(text)) => text,
+        Ok(SnapshotBody::NotFound) => return Err(ApiError::not_found("snapshot")),
+        Ok(SnapshotBody::NoBody) => return Err(ApiError::not_found("snapshot body")),
+        Ok(SnapshotBody::MissingObject) => {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "snapshot body is no longer available in object storage",
+            ));
+        }
+        Err(BodyLookupError::Db(e)) => return Err(ApiError::from(e)),
+        Err(BodyLookupError::Read(BodyReadError::ObjectStore(e))) => {
+            tracing::warn!(snapshot_id = %id, error = %e, "object store unavailable while reading snapshot body");
+            return Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "storage_unavailable",
+                "object storage is temporarily unavailable; try again shortly",
+            ));
+        }
+        Err(BodyLookupError::Read(BodyReadError::Compression(e))) => {
+            tracing::error!(snapshot_id = %id, error = %e, "failed to decompress snapshot body");
+            return Err(ApiError::internal());
+        }
+    };
     Ok((
         [
             (

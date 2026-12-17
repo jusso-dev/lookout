@@ -468,23 +468,28 @@ async fn check_pipeline_baseline_unchanged_changed_and_error() {
         Outcome::Changed
     );
     assert_eq!((snapshots().await, changes().await), (4, 2));
-    let (diff, signals, severity, added, removed): (String, serde_json::Value, String, i32, i32) =
-        sqlx::query_as(
-            "SELECT diff, signals, severity, added_lines, removed_lines FROM changes \
-             WHERE watch_id = $1 ORDER BY created_at DESC LIMIT 1",
-        )
-        .bind(id)
-        .fetch_one(&db.pool)
+    let latest_change_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM changes WHERE watch_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let change = lookout::db::changes::get(&db.pool, WorkspaceId::DEFAULT, latest_change_id)
         .await
+        .unwrap()
         .unwrap();
     assert!(
-        diff.contains("-<h1>Hello</h1>\n+<h1>Hacked by nobody</h1>\n"),
-        "{diff}"
+        change
+            .diff
+            .contains("-<h1>Hello</h1>\n+<h1>Hacked by nobody</h1>\n"),
+        "{}",
+        change.diff
     );
-    assert!(diff.starts_with("--- before "), "{diff}");
-    assert_eq!(signals[0]["rule_id"], "defacement_phrase");
-    assert_eq!(severity, "high");
-    assert_eq!((added, removed), (1, 1));
+    assert!(change.diff.starts_with("--- before "), "{}", change.diff);
+    assert_eq!(change.signals.0[0].rule_id, "defacement_phrase");
+    assert_eq!(change.severity, "high");
+    assert_eq!((change.added_lines, change.removed_lines), (1, 1));
     let w = watches::get(&db.pool, WorkspaceId::DEFAULT, id)
         .await
         .unwrap()

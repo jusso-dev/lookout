@@ -677,6 +677,89 @@ export const handlers = [
     return json(cursorPage(items, url));
   }),
 
+  http.get(`${API}/changes/export`, ({ request }) => {
+    const url = new URL(request.url);
+    const format = url.searchParams.get("format") || "csv";
+    if (format !== "csv" && format !== "json") {
+      return apiError(400, "invalid_query", "unsupported format; expected csv or json");
+    }
+    const watchId = url.searchParams.get("watch_id");
+    const reviewedParam = url.searchParams.get("reviewed");
+    const since = url.searchParams.get("since");
+    const until = url.searchParams.get("until");
+    const includeDiff = url.searchParams.get("include_diff") !== "false";
+
+    let items = [...db.changes];
+    if (watchId) items = items.filter((c) => c.watch_id === watchId);
+    if (reviewedParam === "true") items = items.filter((c) => c.reviewed_at !== null);
+    if (reviewedParam === "false") items = items.filter((c) => c.reviewed_at === null);
+    if (since) items = items.filter((c) => c.created_at >= since);
+    if (until) items = items.filter((c) => c.created_at <= until);
+
+    if (format === "json") {
+      const payload = {
+        exported_at: "2026-12-17T00:00:00Z",
+        changes: items.map((c) => ({
+          id: c.id,
+          watch_id: c.watch_id,
+          watch_name: c.watch_name,
+          watch_url: c.watch_url,
+          detected_at: c.created_at,
+          severity: c.severity,
+          added_lines: c.added_lines,
+          removed_lines: c.removed_lines,
+          signal_count: c.signals.length,
+          signals: c.signals,
+          reviewed_at: c.reviewed_at,
+          ai_verdict: c.ai_verdict,
+          ai_summary: c.ai_summary,
+          ...(includeDiff ? { diff: c.diff } : {}),
+        })),
+      };
+      return new HttpResponse(JSON.stringify(payload), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="lookout-changes-20261217T000000Z.json"',
+          "X-Request-Id": "req-changes-export",
+        },
+      });
+    }
+
+    const header = includeDiff
+      ? "id,watch_id,watch_name,watch_url,detected_at,severity,added_lines,removed_lines,signal_count,signals,reviewed_at,ai_verdict,ai_summary,diff"
+      : "id,watch_id,watch_name,watch_url,detected_at,severity,added_lines,removed_lines,signal_count,signals,reviewed_at,ai_verdict,ai_summary";
+    const safeCell = (v: string) => (/^[=+\-@\t\r]/.test(v) ? `'${v}` : v);
+    const quote = (v: string) => `"${safeCell(v).replaceAll('"', '""')}"`;
+    const rows = items.map((c) => {
+      const cols = [
+        c.id,
+        c.watch_id,
+        quote(c.watch_name),
+        quote(c.watch_url),
+        c.created_at,
+        c.severity,
+        String(c.added_lines),
+        String(c.removed_lines),
+        String(c.signals.length),
+        quote(c.signals.map((s) => s.rule_id).join(";")),
+        c.reviewed_at ?? "",
+        quote(c.ai_verdict ?? ""),
+        quote(c.ai_summary ?? ""),
+      ];
+      if (includeDiff) cols.push(quote(c.diff));
+      return cols.join(",");
+    });
+    return new HttpResponse([header, ...rows].join("\n") + "\n", {
+      status: 200,
+      headers: {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="lookout-changes-20261217T000000Z.csv"',
+        "X-Request-Id": "req-changes-export",
+      },
+    });
+  }),
+
   http.get(`${API}/changes/:id`, ({ params }) => {
     const c = db.changes.find((x) => x.id === params.id);
     return c

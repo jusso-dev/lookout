@@ -9,6 +9,9 @@ use uuid::Uuid;
 use super::WorkspaceId;
 use super::cursor::{ChangeCursor, ChangeSort, Page, SortOrder};
 use crate::signals::Signal;
+use crate::storage::{
+    BodyStorage, DEFAULT_MAX_DECOMPRESSED_BYTES, PreparedDiff, decode_diff_limited,
+};
 
 /// List item. Never includes the diff or snapshot bodies.
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -82,13 +85,32 @@ pub struct NewChange<'a> {
 }
 
 pub async fn insert(db: impl PgExecutor<'_>, c: &NewChange<'_>) -> sqlx::Result<Uuid> {
+    insert_prepared(db, c, &PreparedDiff::plain(c.diff.to_owned())).await
+}
+
+/// Insert a change row, compressing the diff when enabled in `storage`.
+pub async fn insert_with_storage(
+    db: impl PgExecutor<'_>,
+    c: &NewChange<'_>,
+    storage: &BodyStorage,
+) -> sqlx::Result<Uuid> {
+    let prepared = storage.prepare_diff(c.diff);
+    insert_prepared(db, c, &prepared).await
+}
+
+async fn insert_prepared(
+    db: impl PgExecutor<'_>,
+    c: &NewChange<'_>,
+    prepared: &PreparedDiff,
+) -> sqlx::Result<Uuid> {
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO changes (id, watch_id, from_snapshot_id, to_snapshot_id, created_at, \
-             diff, added_lines, removed_lines, signals, severity, ai_status, ai_next_attempt_at) \
-         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, \
-             CASE WHEN $11 AND w.ai_enabled THEN 'pending' END, \
-             CASE WHEN $11 AND w.ai_enabled THEN now() END \
+             diff, diff_encoding, diff_compressed, added_lines, removed_lines, signals, \
+             severity, ai_status, ai_next_attempt_at) \
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, \
+             CASE WHEN $13 AND w.ai_enabled THEN 'pending' END, \
+             CASE WHEN $13 AND w.ai_enabled THEN now() END \
          FROM watches w WHERE w.id = $2",
     )
     .bind(id)
@@ -96,7 +118,9 @@ pub async fn insert(db: impl PgExecutor<'_>, c: &NewChange<'_>) -> sqlx::Result<
     .bind(c.from_snapshot_id)
     .bind(c.to_snapshot_id)
     .bind(c.created_at)
-    .bind(c.diff)
+    .bind(prepared.plain.as_deref())
+    .bind(prepared.encoding.as_str())
+    .bind(prepared.compressed.as_deref())
     .bind(c.added_lines)
     .bind(c.removed_lines)
     .bind(Json(c.signals))
@@ -259,16 +283,61 @@ pub async fn list(
     }))
 }
 
+#[derive(Debug, FromRow)]
+struct RawChangeDetail {
+    id: Uuid,
+    watch_id: Uuid,
+    watch_name: String,
+    watch_url: String,
+    created_at: DateTime<Utc>,
+    from_snapshot_id: Uuid,
+    to_snapshot_id: Uuid,
+    from_fetched_at: DateTime<Utc>,
+    to_fetched_at: DateTime<Utc>,
+    diff_encoding: String,
+    diff: Option<String>,
+    diff_compressed: Option<Vec<u8>>,
+    added_lines: i32,
+    removed_lines: i32,
+    signals: Json<Vec<Signal>>,
+    severity: String,
+    ai_status: Option<String>,
+    ai_summary: Option<String>,
+    ai_verdict: Option<String>,
+    ai_confidence: Option<f32>,
+    ai_reasons: Option<Json<Vec<String>>>,
+    ai_model: Option<String>,
+    ai_prompt_version: Option<String>,
+    ai_latency_ms: Option<i32>,
+    ai_tokens_in: Option<i32>,
+    ai_tokens_out: Option<i32>,
+    ai_error: Option<String>,
+    ai_analysed_at: Option<DateTime<Utc>>,
+    reviewed_at: Option<DateTime<Utc>>,
+    prev_id: Option<Uuid>,
+    next_id: Option<Uuid>,
+}
+
 pub async fn get(
     db: impl PgExecutor<'_>,
     ws: WorkspaceId,
     id: Uuid,
 ) -> sqlx::Result<Option<ChangeDetail>> {
-    sqlx::query_as(
+    get_with_limit(db, ws, id, DEFAULT_MAX_DECOMPRESSED_BYTES).await
+}
+
+pub async fn get_with_limit(
+    db: impl PgExecutor<'_>,
+    ws: WorkspaceId,
+    id: Uuid,
+    max_decompressed_bytes: usize,
+) -> sqlx::Result<Option<ChangeDetail>> {
+    let raw: Option<RawChangeDetail> = sqlx::query_as(
         "SELECT c.id, c.watch_id, w.name AS watch_name, w.url AS watch_url, c.created_at, \
              c.from_snapshot_id, c.to_snapshot_id, \
              fs.fetched_at AS from_fetched_at, ts.fetched_at AS to_fetched_at, \
-             c.diff, c.added_lines, c.removed_lines, c.signals, c.severity, \
+             c.diff_encoding, c.diff, c.diff_compressed, \
+             c.added_lines, c.removed_lines, c.signals, c.severity, \
              c.ai_status, c.ai_summary, c.ai_verdict, c.ai_confidence, c.ai_reasons, \
              c.ai_model, c.ai_prompt_version, c.ai_latency_ms, c.ai_tokens_in, \
              c.ai_tokens_out, c.ai_error, c.ai_analysed_at, c.reviewed_at, \
@@ -287,7 +356,50 @@ pub async fn get(
     .bind(id)
     .bind(ws)
     .fetch_optional(db)
-    .await
+    .await?;
+
+    let Some(r) = raw else {
+        return Ok(None);
+    };
+    let diff = decode_diff_limited(
+        &r.diff_encoding,
+        r.diff,
+        r.diff_compressed,
+        max_decompressed_bytes,
+    )
+    .map_err(|e| sqlx::Error::Decode(Box::new(e)))?;
+
+    Ok(Some(ChangeDetail {
+        id: r.id,
+        watch_id: r.watch_id,
+        watch_name: r.watch_name,
+        watch_url: r.watch_url,
+        created_at: r.created_at,
+        from_snapshot_id: r.from_snapshot_id,
+        to_snapshot_id: r.to_snapshot_id,
+        from_fetched_at: r.from_fetched_at,
+        to_fetched_at: r.to_fetched_at,
+        diff,
+        added_lines: r.added_lines,
+        removed_lines: r.removed_lines,
+        signals: r.signals,
+        severity: r.severity,
+        ai_status: r.ai_status,
+        ai_summary: r.ai_summary,
+        ai_verdict: r.ai_verdict,
+        ai_confidence: r.ai_confidence,
+        ai_reasons: r.ai_reasons,
+        ai_model: r.ai_model,
+        ai_prompt_version: r.ai_prompt_version,
+        ai_latency_ms: r.ai_latency_ms,
+        ai_tokens_in: r.ai_tokens_in,
+        ai_tokens_out: r.ai_tokens_out,
+        ai_error: r.ai_error,
+        ai_analysed_at: r.ai_analysed_at,
+        reviewed_at: r.reviewed_at,
+        prev_id: r.prev_id,
+        next_id: r.next_id,
+    }))
 }
 
 /// Mark reviewed by `user` (none when auth is off). Idempotent: an
