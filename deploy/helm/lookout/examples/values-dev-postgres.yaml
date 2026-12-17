@@ -1,0 +1,31 @@
+# Development-only values using the optional in-cluster Postgres StatefulSet.
+#
+# WARNING: Do NOT use `postgresql.enabled=true` in production.
+#
+# Create the Secret first (replace RELEASE with your Helm release name, e.g. `lookout`):
+#   PW=$(openssl rand -hex 24)
+#   kubectl create secret generic lookout-dev-postgres \
+#     --from-literal=postgres-password="$PW" \
+#     --from-literal=database-url="postgres://lookout:${PW}@lookout-postgres:5432/lookout"
+
+postgresql:
+  enabled: true
+  auth:
+    username: lookout
+    database: lookout
+    existingSecret: lookout-dev-postgres
+  storage:
+    persistence: false
+
+config:
+  env: development
+  publicUrl: http://localhost:8080
+  authMode: password
+
+api:
+  pdb:
+    enabled: false
+
+web:
+  pdb:
+    enabled: false

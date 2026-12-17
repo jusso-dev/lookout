@@ -1,0 +1,78 @@
+{{- if and .Values.metrics.enabled .Values.metrics.prometheusRule.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "lookout.fullname" . }}
+  {{- if .Values.metrics.prometheusRule.namespace }}
+  namespace: {{ .Values.metrics.prometheusRule.namespace }}
+  {{- end }}
+  labels:
+    {{- include "lookout.labels" . | nindent 4 }}
+    {{- with .Values.metrics.prometheusRule.additionalLabels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  groups:
+    - name: lookout
+      rules:
+        - alert: LookoutChecksFailing
+          expr: sum(rate(lookout_checks_total{outcome="error"}[15m])) / clamp_min(sum(rate(lookout_checks_total[15m])), 1e-9) > 0.5
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: More than half of Lookout's checks are failing.
+        - alert: LookoutQueueLagging
+          expr: histogram_quantile(0.9, sum by (le) (rate(lookout_queue_lag_seconds_bucket[10m]))) > 300
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Watches are being checked more than 5 minutes late; scale workers or raise LOOKOUT_WORKER_CONCURRENCY.
+        - alert: LookoutAlertsDead
+          expr: increase(lookout_alerts_total{result="dead"}[1h]) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: Lookout gave up delivering an alert; see the delivery log.
+        - alert: LookoutOutboxBacklog
+          expr: lookout_outbox_depth > 100
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: More than 100 alerts are waiting to be sent.
+        - alert: LookoutNoChecks
+          expr: sum(rate(lookout_checks_total[30m])) == 0
+          for: 30m
+          labels:
+            severity: critical
+          annotations:
+            summary: No checks have run for 30 minutes; is the worker up?
+        - alert: LookoutPruneStale
+          expr: >-
+            (
+              lookout_prune_last_success_timestamp_seconds{job="lookout-worker"} > 0
+              and (time() - lookout_prune_last_success_timestamp_seconds{job="lookout-worker"}) > 86400
+            )
+            or (
+              lookout_prune_last_success_timestamp_seconds{job="lookout-worker"} == 0
+              and lookout_worker_start_timestamp_seconds{job="lookout-worker"} > 0
+              and (time() - lookout_worker_start_timestamp_seconds{job="lookout-worker"}) > 86400
+            )
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: Retention pruning has not succeeded in over 24 hours.
+        - alert: LookoutPruneFailing
+          expr: increase(lookout_prune_failures_total[1h]) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: Scheduled retention pruning failed; check worker logs.
+{{- end }}

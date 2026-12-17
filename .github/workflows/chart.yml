@@ -1,0 +1,420 @@
+name: chart
+
+# Helm chart CI (#187):
+# - lint: helm lint, values.schema.json negative tests, kubeconform against
+#   the latest two Kubernetes minors, and template unit assertions
+# - kind-test: builds backend and web images, creates an ephemeral kind cluster
+#   with Calico CNI (enforcing NetworkPolicies), installs into a `restricted`
+#   Pod Security namespace with external Postgres, verifies migration on install
+#   and upgrade, runs helm test and API smoke test (creating a watch), and
+#   proves the worker pod cannot reach cluster-internal services (#185).
+
+on:
+  pull_request:
+    paths:
+      - "deploy/helm/**"
+      - "scripts/test-helm-chart.sh"
+      - "scripts/smoke.sh"
+      - ".github/workflows/chart.yml"
+      - ".github/workflows/chart-release.yml"
+      - "backend/**"
+      - "frontend/**"
+  push:
+    branches: [main]
+    paths:
+      - "deploy/helm/**"
+      - "scripts/test-helm-chart.sh"
+      - ".github/workflows/chart.yml"
+      - ".github/workflows/chart-release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chart-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HELM_VERSION: v4.3.3
+  HELM_SHA256: 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+  KUBECONFORM_VERSION: v0.8.0
+  KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+  KIND_VERSION: v0.33.0
+  KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+  KUBECTL_VERSION: v1.38.0
+  KUBECTL_SHA256: 1926169e7cc6b4db41157ea544fb523ef2bf610602d2685839e5628fea9c6cdd
+  CALICO_VERSION: v3.33.1
+
+jobs:
+  lint:
+    name: Helm lint, schema and kubeconform
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Helm (checksum verified)
+        run: |
+          set -euo pipefail
+          tarball="helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" "https://get.helm.sh/${tarball}"
+          echo "${HELM_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" linux-amd64/helm
+          mv "$RUNNER_TEMP/linux-amd64/helm" "$RUNNER_TEMP/helm"
+          chmod +x "$RUNNER_TEMP/helm"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Install kubeconform (checksum verified)
+        run: |
+          set -euo pipefail
+          tarball="kubeconform-linux-amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/${tarball}"
+          echo "${KUBECONFORM_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" kubeconform
+          chmod +x "$RUNNER_TEMP/kubeconform"
+
+      - name: Run Helm lint, kubeconform and unit checks
+        run: scripts/test-helm-chart.sh deploy/helm/lookout
+
+  kind-test:
+    name: Kind install, PSS restricted and NetworkPolicy test
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build backend image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: backend
+          load: true
+          push: false
+          tags: lookout-backend:ci
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,scope=backend,mode=max
+
+      - name: Build web image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: frontend
+          load: true
+          push: false
+          tags: lookout-web:ci
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
+
+      - name: Install Helm, kind and kubectl (checksum verified)
+        run: |
+          set -euo pipefail
+          tarball="helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" "https://get.helm.sh/${tarball}"
+          echo "${HELM_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" linux-amd64/helm
+          mv "$RUNNER_TEMP/linux-amd64/helm" "$RUNNER_TEMP/helm"
+          chmod +x "$RUNNER_TEMP/helm"
+
+          curl -fsSL -o "$RUNNER_TEMP/kind" \
+            "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  $RUNNER_TEMP/kind" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/kind"
+
+          curl -fsSL -o "$RUNNER_TEMP/kubectl" \
+            "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          echo "${KUBECTL_SHA256}  $RUNNER_TEMP/kubectl" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/kubectl"
+
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Create kind cluster with Calico CNI
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/kind-config.yaml" <<'EOF'
+          kind: Cluster
+          apiVersion: kind.x-k8s.io/v1alpha4
+          networking:
+            disableDefaultCNI: true
+            podSubnet: 192.168.0.0/16
+          nodes:
+            - role: control-plane
+          EOF
+          kind create cluster --name lookout-ci --config "$RUNNER_TEMP/kind-config.yaml" --wait 120s
+          kubectl apply -f "https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/calico.yaml"
+          kubectl -n kube-system set env daemonset/calico-node FELIX_IGNORELOOSERPF=true
+          kubectl -n kube-system rollout status daemonset/calico-node --timeout=180s
+          kubectl -n kube-system rollout status deployment/calico-kube-controllers --timeout=180s
+          kubectl -n kube-system rollout status deployment/coredns --timeout=120s
+
+      - name: Load images into kind
+        run: |
+          set -euo pipefail
+          kind load docker-image lookout-backend:ci --name lookout-ci
+          kind load docker-image lookout-web:ci --name lookout-ci
+
+      - name: Deploy external Postgres and internal target service
+        run: |
+          set -euo pipefail
+          PG_PASS=$(openssl rand -hex 24)
+          SECRET_KEY=$(openssl rand -base64 32)
+          DB_URL="postgres://lookout:${PG_PASS}@postgres.postgres-ext.svc.cluster.local:5432/lookout"
+
+          # External Postgres in a separate namespace
+          kubectl create namespace postgres-ext
+          kubectl -n postgres-ext create secret generic postgres-auth \
+            --from-literal=password="$PG_PASS"
+          cat <<'EOF' | kubectl apply -f -
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: postgres
+            namespace: postgres-ext
+          spec:
+            selector:
+              app: postgres
+            ports:
+              - name: postgres
+                port: 5432
+                targetPort: 5432
+          ---
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: postgres
+            namespace: postgres-ext
+          spec:
+            replicas: 1
+            selector:
+              matchLabels:
+                app: postgres
+            template:
+              metadata:
+                labels:
+                  app: postgres
+              spec:
+                containers:
+                  - name: postgres
+                    image: docker.io/library/postgres:17.12-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+                    ports:
+                      - containerPort: 5432
+                    env:
+                      - name: POSTGRES_USER
+                        value: lookout
+                      - name: POSTGRES_DB
+                        value: lookout
+                      - name: POSTGRES_PASSWORD
+                        valueFrom:
+                          secretKeyRef:
+                            name: postgres-auth
+                            key: password
+                    readinessProbe:
+                      exec:
+                        command: ["pg_isready", "-U", "lookout", "-d", "lookout"]
+                      initialDelaySeconds: 5
+                      periodSeconds: 5
+          EOF
+          kubectl -n postgres-ext rollout status deployment/postgres --timeout=180s
+
+          # Cluster-internal HTTP service used to prove worker NetworkPolicy blocks internal egress (#185)
+          kubectl create namespace internal-svc
+          cat <<'EOF' | kubectl apply -f -
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: internal-target
+            namespace: internal-svc
+          spec:
+            selector:
+              app: internal-target
+            ports:
+              - name: http
+                port: 8080
+                targetPort: 8080
+          ---
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: internal-target
+            namespace: internal-svc
+          spec:
+            replicas: 1
+            selector:
+              matchLabels:
+                app: internal-target
+            template:
+              metadata:
+                labels:
+                  app: internal-target
+              spec:
+                automountServiceAccountToken: false
+                securityContext:
+                  runAsNonRoot: true
+                  runAsUser: 10001
+                  runAsGroup: 10001
+                  seccompProfile:
+                    type: RuntimeDefault
+                containers:
+                  - name: web
+                    image: lookout-web:ci
+                    imagePullPolicy: Never
+                    ports:
+                      - containerPort: 8080
+                    securityContext:
+                      allowPrivilegeEscalation: false
+                      readOnlyRootFilesystem: true
+                      capabilities:
+                        drop: [ALL]
+                    readinessProbe:
+                      httpGet:
+                        path: /nginx-health
+                        port: 8080
+                    volumeMounts:
+                      - name: tmp
+                        mountPath: /tmp
+                volumes:
+                  - name: tmp
+                    emptyDir: {}
+          EOF
+          kubectl -n internal-svc rollout status deployment/internal-target --timeout=120s
+
+          # Lookout namespace with `restricted` Pod Security Standard enforcement (#183)
+          kubectl create namespace lookout-test
+          kubectl label namespace lookout-test \
+            pod-security.kubernetes.io/enforce=restricted \
+            pod-security.kubernetes.io/audit=restricted \
+            pod-security.kubernetes.io/warn=restricted
+
+          kubectl -n lookout-test create secret generic lookout-postgres \
+            --from-literal=database-url="$DB_URL"
+          kubectl -n lookout-test create secret generic lookout-secrets \
+            --from-literal=secret-key="$SECRET_KEY"
+
+      - name: Install chart and verify restricted PSS + migrations
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/ci-values.yaml" <<'EOF'
+          image:
+            pullPolicy: Never
+            backend:
+              repository: lookout-backend
+              tag: ci
+            web:
+              repository: lookout-web
+              tag: ci
+          postgres:
+            existingSecret: lookout-postgres
+          secrets:
+            secretKey:
+              existingSecret: lookout-secrets
+              key: secret-key
+          config:
+            env: production
+            publicUrl: http://127.0.0.1:18080
+            authMode: password
+          metrics:
+            enabled: true
+          networkPolicy:
+            enabled: true
+            postgres:
+              namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: postgres-ext
+              podSelector:
+                matchLabels:
+                  app: postgres
+          EOF
+
+          helm install lookout deploy/helm/lookout \
+            --namespace lookout-test \
+            --values "$RUNNER_TEMP/ci-values.yaml" \
+            --wait \
+            --timeout 5m
+
+          kubectl -n lookout-test get pods,svc,pdb,networkpolicy
+
+          # Run Helm test hook (verifies web /nginx-health, api /healthz, api /readyz under restricted PSS & NetworkPolicies)
+          helm test lookout --namespace lookout-test --timeout 2m
+
+          # Verify upgrade runs pre-upgrade migration cleanly (#181)
+          helm upgrade lookout deploy/helm/lookout \
+            --namespace lookout-test \
+            --values "$RUNNER_TEMP/ci-values.yaml" \
+            --set config.worker.tickSecs=20 \
+            --wait \
+            --timeout 5m
+
+      - name: Smoke test API (create, read and delete watch)
+        run: |
+          set -euo pipefail
+          kubectl -n lookout-test port-forward svc/lookout-web 18080:8080 > "$RUNNER_TEMP/port-forward.log" 2>&1 &
+          pf_pid=$!
+          trap 'kill "$pf_pid" 2>/dev/null || true' EXIT
+
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/nginx-health > /dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          SMOKE_SETUP=1 scripts/smoke.sh http://127.0.0.1:18080
+
+      - name: Verify worker NetworkPolicy blocks cluster-internal services
+        run: |
+          set -euo pipefail
+          # 1. Confirm the internal target IS reachable from an unrestricted pod in internal-svc
+          kubectl -n internal-svc run probe-baseline \
+            --image=lookout-backend:ci \
+            --image-pull-policy=Never \
+            --restart=Never \
+            --rm -i --quiet \
+            -- healthcheck --url http://internal-target.internal-svc.svc.cluster.local:8080/nginx-health --timeout 5
+          echo "ok    baseline pod reached internal-target"
+
+          # 2. Prove the Lookout worker pod CANNOT reach internal-target (#185)
+          if kubectl -n lookout-test exec deploy/lookout-worker -- \
+            /usr/local/bin/lookout healthcheck \
+            --url http://internal-target.internal-svc.svc.cluster.local:8080/nginx-health \
+            --timeout 3; then
+            echo "::error::worker pod unexpectedly reached cluster-internal service!"
+            exit 1
+          fi
+          echo "ok    worker pod blocked from reaching internal-target"
+
+          # 3. Prove the Lookout worker pod CANNOT reach the Lookout API service either
+          if kubectl -n lookout-test exec deploy/lookout-worker -- \
+            /usr/local/bin/lookout healthcheck \
+            --url http://lookout-api.lookout-test.svc.cluster.local:8080/healthz \
+            --timeout 3; then
+            echo "::error::worker pod unexpectedly reached lookout-api!"
+            exit 1
+          fi
+          echo "ok    worker pod blocked from reaching lookout-api"
+
+      - name: Uninstall release cleanly
+        run: helm uninstall lookout --namespace lookout-test --wait
+
+      - name: Dump diagnostics on failure
+        if: failure()
+        run: |
+          kubectl get nodes -o wide || true
+          kubectl -n kube-system get pods || true
+          kubectl -n postgres-ext get pods,events || true
+          kubectl -n lookout-test get all,networkpolicy,events || true
+          kubectl -n lookout-test describe pods || true
+          kubectl -n lookout-test logs -l app.kubernetes.io/name=lookout --all-containers --tail=100 || true
+          cat "$RUNNER_TEMP/port-forward.log" 2>/dev/null || true
+
+      - name: Tear down kind cluster
+        if: always()
+        run: kind delete cluster --name lookout-ci || true

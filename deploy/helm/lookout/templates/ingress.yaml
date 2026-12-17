@@ -1,0 +1,61 @@
+{{- if .Values.ingress.enabled }}
+{{- $fullName := include "lookout.fullname" . -}}
+{{- $webPort := .Values.web.service.port -}}
+{{- $annotations := dict -}}
+{{- if .Values.commonAnnotations -}}
+  {{- $annotations = merge $annotations .Values.commonAnnotations -}}
+{{- end -}}
+{{- if .Values.ingress.sseFriendlyAnnotations -}}
+  {{- $sseDefaults := dict
+    "nginx.ingress.kubernetes.io/proxy-buffering" "off"
+    "nginx.ingress.kubernetes.io/proxy-read-timeout" "3600"
+    "nginx.ingress.kubernetes.io/proxy-send-timeout" "3600"
+    "nginx.ingress.kubernetes.io/proxy-body-size" "50m"
+  -}}
+  {{- $annotations = merge $annotations $sseDefaults -}}
+{{- end -}}
+{{- if .Values.ingress.annotations -}}
+  {{- $annotations = mergeOverwrite $annotations .Values.ingress.annotations -}}
+{{- end -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullName }}
+  labels:
+    {{- include "lookout.labels" . | nindent 4 }}
+  {{- if $annotations }}
+  annotations:
+    {{- toYaml $annotations | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if .Values.ingress.className }}
+  ingressClassName: {{ .Values.ingress.className | quote }}
+  {{- end }}
+  {{- if .Values.ingress.tls }}
+  tls:
+    {{- range .Values.ingress.tls }}
+    - hosts:
+        {{- range .hosts }}
+        - {{ . | quote }}
+        {{- end }}
+      {{- if .secretName }}
+      secretName: {{ .secretName | quote }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+  rules:
+    {{- range .Values.ingress.hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          {{- range .paths }}
+          - path: {{ .path }}
+            pathType: {{ .pathType }}
+            backend:
+              service:
+                name: {{ $fullName }}-web
+                port:
+                  number: {{ $webPort }}
+          {{- end }}
+    {{- end }}
+{{- end }}
