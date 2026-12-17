@@ -28,5 +28,6 @@ pub mod signals;
 pub mod storage;
 pub mod transfer;
 pub mod trigger;
+pub mod visual;
 pub mod worker;
 pub mod xpath;

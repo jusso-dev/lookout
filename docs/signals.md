@@ -41,6 +41,7 @@ them. Treat a quiet change as "nothing obvious", not "safe".
 | `js_redirect_external` | high | An inline script now assigns a string to `location` / `location.href`, or passes one to `location.replace()` / `location.assign()`, pointing at a third-party host. This is a simple scan for the usual injected one-liners, not a JavaScript parser: obfuscated code can avoid it. |
 | `status_regressed` | medium | The page answered 2xx last time and now answers with another status. Recorded once, on the check where it happens; a page that keeps failing is not re-flagged. |
 | `final_host_changed` | medium | After redirects, the page ends up on a different site than last time (not the same host or a subdomain, and not the host the watch's URL now points at). |
+| `visual_change` | medium | For `render_mode = "browser"` watches, the pixel difference between the previous and current screenshots meets or exceeds the watch's `visual_threshold_pct` (default `1.0%`). Details include `change_pct`, `threshold_pct`, `changed_pixels`, `total_pixels`, `dhash_distance`, and `dimensions_changed`. |
 
 `GET /api/v1/rules` lists the same ids, descriptions and default severities
 for the UI.
@@ -123,7 +124,15 @@ A change's severity comes from adding up the weight of each signal:
 
 A change is never less severe than its worst signal. So a new third-party
 script alone is `high`, but a new script plus a new external form action
-(6 + 6) is `critical`, and two medium signals together (3 + 3) are `high`.
+(6 + 6) is `critical`, and two medium signals together (3 + 3) are `high` (for
+example `visual_change` combined with `dom_structure_shift`).
+
+The default weight of `visual_change` is **3** (`medium`), so an isolated
+visual change above the watch's `visual_threshold_pct` scores `medium`, while
+a visual change paired with another signal (such as `content_shrank` or
+`defacement_phrase`) escalates the overall severity to `high` or `critical`.
+Use `severity_overrides` to tune or disable `visual_change` per watch
+([visual comparison](visual.md)).
 
 The weights live in `signals::weight` and `signals::overall_severity`; keep
 this table in step with them. `GET /api/v1/rules` also returns the weights.

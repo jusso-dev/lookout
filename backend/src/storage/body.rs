@@ -280,9 +280,25 @@ pub async fn delete_objects(
     object_store: Option<&dyn ObjectStore>,
     keys: &[String],
 ) -> usize {
+    delete_objects_routed(pool, object_store, None, keys).await
+}
+
+/// Delete object keys, routing `screenshots/...` keys to `screenshot_store`
+/// (falling back to `body_store`) and `bodies/...` keys to `body_store` (#98).
+pub async fn delete_objects_routed(
+    pool: &PgPool,
+    body_store: Option<&dyn ObjectStore>,
+    screenshot_store: Option<&dyn ObjectStore>,
+    keys: &[String],
+) -> usize {
     let mut deleted = 0usize;
     for key in keys {
-        match object_store {
+        let target = if key.starts_with("screenshots/") {
+            screenshot_store.or(body_store)
+        } else {
+            body_store
+        };
+        match target {
             Some(store) => match store.delete(key).await {
                 Ok(()) => deleted += 1,
                 Err(e) => {
@@ -323,9 +339,19 @@ pub async fn drain_pending_deletes(
     object_store: Option<&dyn ObjectStore>,
     batch: i64,
 ) -> sqlx::Result<usize> {
-    let Some(store) = object_store else {
+    drain_pending_deletes_routed(pool, object_store, None, batch).await
+}
+
+/// Retry up to `batch` queued object deletions across both body and screenshot stores (#98).
+pub async fn drain_pending_deletes_routed(
+    pool: &PgPool,
+    body_store: Option<&dyn ObjectStore>,
+    screenshot_store: Option<&dyn ObjectStore>,
+    batch: i64,
+) -> sqlx::Result<usize> {
+    if body_store.is_none() && screenshot_store.is_none() {
         return Ok(0);
-    };
+    }
     let keys: Vec<String> =
         sqlx::query_scalar("SELECT key FROM pending_object_deletes ORDER BY created_at LIMIT $1")
             .bind(batch.max(1))
@@ -333,6 +359,14 @@ pub async fn drain_pending_deletes(
             .await?;
     let mut removed = 0usize;
     for key in keys {
+        let target = if key.starts_with("screenshots/") {
+            screenshot_store.or(body_store)
+        } else {
+            body_store
+        };
+        let Some(store) = target else {
+            continue;
+        };
         match store.delete(&key).await {
             Ok(()) => {
                 sqlx::query("DELETE FROM pending_object_deletes WHERE key = $1")

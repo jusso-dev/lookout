@@ -113,6 +113,19 @@ function SelectorWarningBanner({ watch }: { watch: Watch }) {
   );
 }
 
+function RenderDegradedBanner({ watch }: { watch: Watch }) {
+  if (watch.render_mode !== "browser" || !watch.last_render_fallback_reason) return null;
+  return (
+    <div className="banner banner-warning" role="status">
+      <p>
+        <strong>Browser unavailable, used plain fetch.</strong>{" "}
+        <code>{watch.last_render_fallback_reason}</code>{" "}
+        <Link to={`/watches/${watch.id}/edit?tab=visual`}>Visual settings</Link>
+      </p>
+    </div>
+  );
+}
+
 function BaselineBanner({
   watch,
   snapshots,
@@ -183,6 +196,28 @@ function Settings({
         </dd>
         <dt>{t("watchDetail.schedule")}</dt>
         <dd>{scheduleSummary(watch)}</dd>
+        <dt>Render mode</dt>
+        <dd>
+          {watch.render_mode === "browser" ? (
+            <span className="row">
+              <span>
+                Browser ({watch.viewport_width}×{watch.viewport_height}, {watch.wait_until},{" "}
+                {watch.visual_threshold_pct}% threshold)
+              </span>
+              {watch.last_render_fallback_reason ? <Badge tone="warning">degraded</Badge> : null}
+            </span>
+          ) : (
+            "Plain HTTP fetch"
+          )}
+        </dd>
+        {watch.render_mode === "browser" ? (
+          <>
+            <dt>Mask selectors</dt>
+            <dd>
+              <SelectorList items={watch.mask_selectors} />
+            </dd>
+          </>
+        ) : null}
         <dt>{t("watchDetail.tags")}</dt>
         <dd>
           {tags.length > 0 ? (
@@ -675,6 +710,7 @@ export function WatchDetailPage() {
       />
       <div className="stack">
         <FailingBanner watch={w} />
+        <RenderDegradedBanner watch={w} />
         <SelectorWarningBanner watch={w} />
         <BaselineBanner
           watch={w}

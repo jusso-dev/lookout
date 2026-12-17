@@ -684,6 +684,42 @@ pub const ENV_VARS: &[EnvVar] = &[
         Value("false"),
         "Include change history in exports when the request does not say.",
     ),
+    // --- backend: visual comparison & browser sidecar (docs/visual.md) -----
+    var(
+        "LOOKOUT_BROWSER_URL",
+        Backend,
+        AW,
+        Unset,
+        "Base URL of the optional headless browser sidecar (for example `http://browser:3000`). Unset disables browser rendering; browser watches fall back to plain HTTP.",
+    ),
+    var(
+        "LOOKOUT_SCREENSHOT_DIR",
+        Backend,
+        AW,
+        Unset,
+        "Local directory for screenshots and visual diff PNGs. When unset, falls back to `LOOKOUT_OBJECT_STORAGE_DIR` or `LOOKOUT_S3_*`. Compose defaults this to `/data/screenshots` on a shared volume.",
+    ),
+    var(
+        "LOOKOUT_RENDER_TIMEOUT_SECS",
+        Backend,
+        "worker, browser",
+        Value("45"),
+        "Timeout for one browser sidecar render, in seconds (5 to 300).",
+    ),
+    var(
+        "LOOKOUT_BROWSER_MAX_CONCURRENCY",
+        Backend,
+        "worker, browser",
+        Value("2"),
+        "Maximum concurrent browser renders across the pool (1 to 32).",
+    ),
+    var(
+        "LOOKOUT_VISUAL_DEFAULT_THRESHOLD_PCT",
+        Backend,
+        AW,
+        Value("1.0"),
+        "Default visual change percentage threshold for new watches (0.0 to 100.0).",
+    ),
     // --- web container ----------------------------------------------------
     var(
         "LOOKOUT_WEB_API_BASE_URL",
@@ -811,6 +847,13 @@ pub const ENV_VARS: &[EnvVar] = &[
         "web",
         Value("ghcr.io/jusso-dev/lookout-web"),
         "Web image repository.",
+    ),
+    var(
+        "LOOKOUT_BROWSER_IMAGE",
+        Compose,
+        "browser (browser profile)",
+        Value("ghcr.io/jusso-dev/lookout-browser"),
+        "Optional browser sidecar image repository.",
     ),
     var(
         "LOOKOUT_API_PORT",

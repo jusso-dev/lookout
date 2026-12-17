@@ -23,7 +23,9 @@ macro_rules! config_columns {
     w.include_selectors, w.exclude_selectors, w.ignore_selectors, w.severity_overrides, \
     w.script_allowlist, w.ignore_robots, w.alert_min_severity, w.ai_enabled, w.extract_mode, w.json_path, w.ignore_text, w.ignore_regex, w.ignore_whitespace, \
     w.ignore_case, w.trigger_rules, w.request, w.request_secret, w.schedule, \
-    w.retention_days, w.retention_snapshots"
+    w.retention_days, w.retention_snapshots, \
+    w.render_mode, w.viewport_width, w.viewport_height, w.wait_until, \
+    w.visual_threshold_pct, w.mask_selectors"
     };
 }
 
@@ -34,7 +36,7 @@ macro_rules! columns {
             "w.id, ",
             config_columns!(),
             ", w.baseline_snapshot_id, w.last_checked_at, w.next_check_at, w.last_changed_at, \
-    w.consecutive_failures, w.last_error, w.created_at, w.updated_at, w.include_empty_checks, \
+    w.consecutive_failures, w.last_error, w.last_render_fallback_reason, w.created_at, w.updated_at, w.include_empty_checks, \
     w.include_empty_checks >= 3 AS selector_warning, \
     (SELECT count(*) FROM changes c WHERE c.watch_id = w.id AND c.reviewed_at IS NULL) \
         AS unreviewed_count, \
@@ -76,6 +78,13 @@ pub struct WatchConfig {
     pub schedule: Json<ScheduleSpec>,
     pub retention_days: Option<i32>,
     pub retention_snapshots: Option<i32>,
+    /// Visual comparison settings (Epic 8).
+    pub render_mode: String,
+    pub viewport_width: i32,
+    pub viewport_height: i32,
+    pub wait_until: String,
+    pub visual_threshold_pct: f32,
+    pub mask_selectors: Vec<String>,
 }
 
 impl Default for WatchConfig {
@@ -105,6 +114,12 @@ impl Default for WatchConfig {
             schedule: Json::default(),
             retention_days: None,
             retention_snapshots: None,
+            render_mode: "http".into(),
+            viewport_width: crate::visual::DEFAULT_VIEWPORT_WIDTH,
+            viewport_height: crate::visual::DEFAULT_VIEWPORT_HEIGHT,
+            wait_until: "networkidle".into(),
+            visual_threshold_pct: crate::visual::DEFAULT_VISUAL_THRESHOLD_PCT,
+            mask_selectors: Vec::new(),
         }
     }
 }
@@ -129,6 +144,8 @@ pub struct Watch {
     pub last_changed_at: Option<DateTime<Utc>>,
     pub consecutive_failures: i32,
     pub last_error: Option<String>,
+    /// Reason the most recent browser-mode check degraded to plain HTTP fetch (#102).
+    pub last_render_fallback_reason: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     /// Checks in a row where the include selectors matched nothing.
@@ -153,9 +170,11 @@ pub async fn create(
              extract_mode, json_path, ignore_text, ignore_regex, ignore_whitespace, ignore_case, \
              trigger_rules, request, request_secret, schedule, retention_days, \
              retention_snapshots, next_check_at, script_allowlist, ignore_robots, \
-             alert_min_severity, ai_enabled, workspace_id) \
+             alert_min_severity, ai_enabled, workspace_id, \
+             render_mode, viewport_width, viewport_height, wait_until, \
+             visual_threshold_pct, mask_selectors) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
-             $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)",
+             $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)",
     )
     .bind(id)
     .bind(&c.name)
@@ -184,6 +203,12 @@ pub async fn create(
     .bind(&c.alert_min_severity)
     .bind(c.ai_enabled)
     .bind(ws)
+    .bind(&c.render_mode)
+    .bind(c.viewport_width)
+    .bind(c.viewport_height)
+    .bind(&c.wait_until)
+    .bind(c.visual_threshold_pct)
+    .bind(&c.mask_selectors)
     .execute(db)
     .await?;
     Ok(())
@@ -204,7 +229,9 @@ pub async fn create_batch(
                  extract_mode, json_path, ignore_text, ignore_regex, ignore_whitespace, \
                  ignore_case, trigger_rules, request, request_secret, schedule, retention_days, \
                  retention_snapshots, next_check_at, script_allowlist, ignore_robots, \
-                 alert_min_severity, ai_enabled, workspace_id) ",
+                 alert_min_severity, ai_enabled, workspace_id, \
+                 render_mode, viewport_width, viewport_height, wait_until, \
+                 visual_threshold_pct, mask_selectors) ",
         );
         qb.push_values(chunk, |mut b, (id, c, next_check_at)| {
             b.push_bind(*id)
@@ -233,7 +260,13 @@ pub async fn create_batch(
                 .push_bind(c.ignore_robots)
                 .push_bind(&c.alert_min_severity)
                 .push_bind(c.ai_enabled)
-                .push_bind(ws);
+                .push_bind(ws)
+                .push_bind(&c.render_mode)
+                .push_bind(c.viewport_width)
+                .push_bind(c.viewport_height)
+                .push_bind(&c.wait_until)
+                .push_bind(c.visual_threshold_pct)
+                .push_bind(&c.mask_selectors);
         });
         qb.build().execute(&mut *conn).await?;
     }
@@ -716,6 +749,9 @@ pub async fn write_config(
              next_check_at = COALESCE($22, next_check_at), \
              script_allowlist = $23, ignore_robots = $24, alert_min_severity = $25, \
              ai_enabled = $26, \
+             render_mode = $28, viewport_width = $29, viewport_height = $30, \
+             wait_until = $31, visual_threshold_pct = $32, mask_selectors = $33, \
+             last_render_fallback_reason = CASE WHEN $28 = 'http' THEN NULL ELSE last_render_fallback_reason END, \
              include_empty_checks = CASE WHEN include_selectors = $6 \
                  THEN include_empty_checks ELSE 0 END, \
              updated_at = GREATEST(now(), updated_at + interval '1 microsecond') \
@@ -748,6 +784,12 @@ pub async fn write_config(
     .bind(&c.alert_min_severity)
     .bind(c.ai_enabled)
     .bind(ws)
+    .bind(&c.render_mode)
+    .bind(c.viewport_width)
+    .bind(c.viewport_height)
+    .bind(&c.wait_until)
+    .bind(c.visual_threshold_pct)
+    .bind(&c.mask_selectors)
     .execute(db)
     .await?;
     Ok(())
@@ -877,10 +919,14 @@ pub struct Deleted {
     pub changes: i64,
     pub deliveries: i64,
     pub bytes: i64,
-    /// Offloaded object keys that must be removed from object storage after commit.
+    /// Offloaded body object keys that must be removed from object storage after commit.
     #[sqlx(skip)]
     #[serde(skip)]
     pub body_refs: Vec<String>,
+    /// Screenshot and visual diff object keys that must be removed after commit (#98).
+    #[sqlx(skip)]
+    #[serde(skip)]
+    pub screenshot_refs: Vec<String>,
 }
 
 /// Hard delete a watch and everything that hangs off it (snapshots,
@@ -914,6 +960,14 @@ pub async fn delete(pool: &PgPool, actor: Actor, id: Uuid) -> sqlx::Result<Optio
     .await?;
     deleted.body_refs = sqlx::query_scalar(
         "SELECT body_ref FROM snapshots WHERE watch_id = $1 AND body_ref IS NOT NULL",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    deleted.screenshot_refs = sqlx::query_scalar(
+        "SELECT screenshot_ref FROM snapshots WHERE watch_id = $1 AND screenshot_ref IS NOT NULL \
+         UNION ALL \
+         SELECT visual_diff_ref FROM changes WHERE watch_id = $1 AND visual_diff_ref IS NOT NULL",
     )
     .bind(id)
     .fetch_all(&mut *tx)
@@ -1206,4 +1260,18 @@ pub async fn record_include_health(
     .bind(version)
     .fetch_optional(db)
     .await
+}
+
+/// Record or clear the watch's last browser-render fallback reason (#102).
+pub async fn record_render_fallback(
+    db: impl PgExecutor<'_>,
+    id: Uuid,
+    reason: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE watches SET last_render_fallback_reason = $2 WHERE id = $1")
+        .bind(id)
+        .bind(reason)
+        .execute(db)
+        .await?;
+    Ok(())
 }

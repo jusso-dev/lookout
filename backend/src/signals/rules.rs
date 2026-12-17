@@ -24,6 +24,7 @@ pub static RULES: &[&dyn Rule] = &[
     &JsRedirectExternal,
     &StatusRegressed,
     &FinalHostChanged,
+    &VisualChange,
 ];
 
 /// Most values listed in a signal's details.
@@ -765,6 +766,37 @@ impl Rule for FinalHostChanged {
     }
 }
 
+pub struct VisualChange;
+
+impl Rule for VisualChange {
+    fn id(&self) -> &'static str {
+        "visual_change"
+    }
+    fn description(&self) -> &'static str {
+        "The rendered page screenshot changed by more than the watch's visual threshold."
+    }
+    fn default_severity(&self) -> Severity {
+        Severity::Medium
+    }
+    fn check(&self, _: &Document, _: &Document, meta: &Meta<'_>, _: &Config) -> Option<Hit> {
+        let pct = meta.visual_change_pct?;
+        if pct <= 0.0 || pct < meta.visual_threshold_pct {
+            return None;
+        }
+        let rounded_pct = (f64::from(pct) * 100.0).round() / 100.0;
+        let rounded_threshold = (f64::from(meta.visual_threshold_pct) * 100.0).round() / 100.0;
+        Some(Hit {
+            message: format!(
+                "Screenshot changed by {rounded_pct:.2}% (threshold {rounded_threshold:.2}%)"
+            ),
+            details: json!({
+                "change_pct": rounded_pct,
+                "threshold_pct": rounded_threshold,
+            }),
+        })
+    }
+}
+
 fn list(items: &[String]) -> String {
     items.join(", ")
 }
@@ -1301,5 +1333,50 @@ mod tests {
             ..hosts(&a, &c)
         };
         assert!(run_meta(&FinalHostChanged, edited).is_none());
+    }
+
+    #[test]
+    fn visual_change_fires_above_threshold_only() {
+        let run_meta = |meta: Meta<'_>| {
+            VisualChange.check(
+                &Document::empty(),
+                &Document::empty(),
+                &meta,
+                &Config::default(),
+            )
+        };
+        // No screenshot diff -> quiet.
+        assert!(run_meta(Meta::default()).is_none());
+        // Below threshold -> quiet.
+        assert!(
+            run_meta(Meta {
+                visual_change_pct: Some(0.5),
+                visual_threshold_pct: 1.0,
+                ..Meta::default()
+            })
+            .is_none()
+        );
+        // Zero change even with 0% threshold -> quiet.
+        assert!(
+            run_meta(Meta {
+                visual_change_pct: Some(0.0),
+                visual_threshold_pct: 0.0,
+                ..Meta::default()
+            })
+            .is_none()
+        );
+        // Above threshold -> fires with percentage metadata.
+        let hit = run_meta(Meta {
+            visual_change_pct: Some(12.345),
+            visual_threshold_pct: 1.0,
+            ..Meta::default()
+        })
+        .unwrap();
+        assert_eq!(
+            hit.message,
+            "Screenshot changed by 12.35% (threshold 1.00%)"
+        );
+        assert_eq!(hit.details["change_pct"], 12.35);
+        assert_eq!(hit.details["threshold_pct"], 1.0);
     }
 }

@@ -17,6 +17,12 @@ export type TagList = Schemas["TagList"];
 export const EXTRACT_MODES = ["html", "text", "json", "feed", "pdf"] as const;
 export type ExtractMode = (typeof EXTRACT_MODES)[number];
 
+export const RENDER_MODES = ["http", "browser"] as const;
+export type RenderMode = (typeof RENDER_MODES)[number];
+
+export const WAIT_STRATEGIES = ["load", "domcontentloaded", "networkidle"] as const;
+export type WaitStrategy = (typeof WAIT_STRATEGIES)[number];
+
 export const REQUEST_METHODS = ["GET", "HEAD", "POST"] as const;
 export type RequestMethod = (typeof REQUEST_METHODS)[number];
 

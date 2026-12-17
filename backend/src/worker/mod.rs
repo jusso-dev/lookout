@@ -95,6 +95,7 @@ impl Worker {
         shutdown: impl std::future::Future<Output = ()>,
     ) {
         let storage = data.storage.body_storage();
+        let screenshots = data.visual.screenshot_store(&data.storage).ok().flatten();
         METRICS.worker_start.set(chrono::Utc::now().timestamp());
         let mut ticker = tokio::time::interval(data.prune_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -107,13 +108,14 @@ impl Worker {
                     // is its own statement, so finished batches stay done and
                     // the rest wait for the next run.
                     let prune = async {
-                        let res = crate::retention::prune_with_store(
+                        let res = crate::retention::prune_with_stores(
                             &pool,
                             data.retention,
                             data.prune_batch,
                             false,
                             crate::db::audit::Actor::INSTANCE,
                             storage.object_store.as_deref(),
+                            screenshots.as_ref().map(|s| s.object_store().as_ref()),
                         )
                         .await;
                         if res.is_ok() && storage.compress_bodies {

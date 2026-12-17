@@ -48,6 +48,10 @@ pub struct Metrics {
     pub prune_last_success: Gauge,
     pub prune_failures: Counter,
     pub worker_start: Gauge,
+    /// Visual sidecar render metrics (Epic 8).
+    pub render_duration: Histogram,
+    pub render_failures: Family<Labels, Counter>,
+    pub browser_pool_in_use: Gauge,
     registry: Registry,
 }
 
@@ -172,6 +176,24 @@ impl Metrics {
             "Unix timestamp when the worker's retention pruner started (worker only)",
             worker_start.clone(),
         );
+        let render_duration = Histogram::new(exponential_buckets(0.1, 2.0, 12));
+        registry.register(
+            "render_duration_seconds",
+            "Wall time of a browser sidecar render call",
+            render_duration.clone(),
+        );
+        let render_failures = Family::<Labels, Counter>::default();
+        registry.register(
+            "render_failures",
+            "Browser sidecar render failures, by reason",
+            render_failures.clone(),
+        );
+        let browser_pool_in_use = Gauge::default();
+        registry.register(
+            "browser_pool_in_use",
+            "Browser sidecar render slots currently in use",
+            browser_pool_in_use.clone(),
+        );
         Self {
             checks,
             check_duration,
@@ -192,6 +214,9 @@ impl Metrics {
             prune_last_success,
             prune_failures,
             worker_start,
+            render_duration,
+            render_failures,
+            browser_pool_in_use,
             registry,
         }
     }

@@ -104,6 +104,11 @@ Read by `lookout serve` (api), `lookout worker` and `lookout migrate`. In compos
 | `LOOKOUT_S3_SECRET_KEY` | unset | api, worker | S3 secret access key. Required when `LOOKOUT_S3_BUCKET` is set. **Secret:** also `LOOKOUT_S3_SECRET_KEY_FILE`. |
 | `LOOKOUT_MAX_IMPORT_BYTES` | `52428800` | api, worker | Largest import upload, in bytes (1024 to 1073741824). Zip archives may expand to four times this. The bundled web proxy accepts import bodies up to 50 MiB; post larger ones to the API directly. |
 | `LOOKOUT_EXPORT_INCLUDE_HISTORY_DEFAULT` | `false` | api, worker | Include change history in exports when the request does not say. |
+| `LOOKOUT_BROWSER_URL` | unset | api, worker | Base URL of the optional headless browser sidecar (for example `http://browser:3000`). Unset disables browser rendering; browser watches fall back to plain HTTP. |
+| `LOOKOUT_SCREENSHOT_DIR` | unset | api, worker | Local directory for screenshots and visual diff PNGs. When unset, falls back to `LOOKOUT_OBJECT_STORAGE_DIR` or `LOOKOUT_S3_*`. Compose defaults this to `/data/screenshots` on a shared volume. |
+| `LOOKOUT_RENDER_TIMEOUT_SECS` | `45` | worker, browser | Timeout for one browser sidecar render, in seconds (5 to 300). |
+| `LOOKOUT_BROWSER_MAX_CONCURRENCY` | `2` | worker, browser | Maximum concurrent browser renders across the pool (1 to 32). |
+| `LOOKOUT_VISUAL_DEFAULT_THRESHOLD_PCT` | `1.0` | api, worker | Default visual change percentage threshold for new watches (0.0 to 100.0). |
 
 ## Web container
 
@@ -136,6 +141,7 @@ Read by `docker compose` while it renders the compose files. The last four belon
 | `LOOKOUT_VERSION` | `edge` | api, worker, web | Image tag to run or to tag local builds with, for example `0.2.0`. |
 | `LOOKOUT_BACKEND_IMAGE` | `ghcr.io/jusso-dev/lookout-backend` | api, worker | Backend image repository. |
 | `LOOKOUT_WEB_IMAGE` | `ghcr.io/jusso-dev/lookout-web` | web | Web image repository. |
+| `LOOKOUT_BROWSER_IMAGE` | `ghcr.io/jusso-dev/lookout-browser` | browser (browser profile) | Optional browser sidecar image repository. |
 | `LOOKOUT_API_PORT` | `8081` | api (dev profile) | Host port the `dev` compose file publishes the API on, bound to 127.0.0.1. |
 | `LOOKOUT_DEV_WEB_PORT` | `5173` | web-dev (dev profile) | Host port of the Vite dev server in the `dev` profile, bound to 127.0.0.1. |
 | `LOOKOUT_DOMAIN` | **required** | caddy, traefik | Public host name for the reverse proxy examples, for example `lookout.example.com`. |

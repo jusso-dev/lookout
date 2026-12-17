@@ -130,6 +130,10 @@ pub struct Meta<'a> {
     /// Hosts (and their subdomains) `new_script_src` ignores.
     pub script_allowlist: &'a [String],
     pub compared_to: Comparison,
+    /// Visual pixel change percentage (`0.0..=100.0`) from screenshot diffing (#104).
+    pub visual_change_pct: Option<f32>,
+    /// Per-watch visual change threshold percentage (`0.0..=100.0`).
+    pub visual_threshold_pct: f32,
 }
 
 static NO_OVERRIDES: Overrides = Overrides::new();
@@ -145,6 +149,8 @@ impl Default for Meta<'_> {
             status: None,
             script_allowlist: &[],
             compared_to: Comparison::Previous,
+            visual_change_pct: None,
+            visual_threshold_pct: crate::visual::DEFAULT_VISUAL_THRESHOLD_PCT,
         }
     }
 }

@@ -94,7 +94,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/hadolint"
 
       - name: hadolint
-        run: '"$RUNNER_TEMP/hadolint" backend/Dockerfile frontend/Dockerfile'
+        run: '"$RUNNER_TEMP/hadolint" backend/Dockerfile frontend/Dockerfile browser/Dockerfile'
 
       - name: Webhook echo server compiles
         run: python3 -I -m py_compile scripts/webhook-echo.py
@@ -114,6 +114,7 @@ jobs:
         run: |
           set -euo pipefail
           docker compose config --quiet
+          docker compose --profile browser config --quiet
           docker compose --profile mail-test --profile dev config --quiet
           docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile dev config --quiet
           docker compose -f docker-compose.yml -f docker-compose.test.yml config --quiet

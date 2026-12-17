@@ -15,7 +15,14 @@ describe("Add watch form", () => {
   it("passes axe across tabs", async () => {
     const { user } = await openNew();
     await expectNoSeriousA11yViolations();
-    for (const tab of [/^Filters/, /^Schedule/, /^Request/, /^Triggers/, /^Defacement/]) {
+    for (const tab of [
+      /^Filters/,
+      /^Visual/,
+      /^Schedule/,
+      /^Request/,
+      /^Triggers/,
+      /^Defacement/,
+    ]) {
       await user.click(screen.getByRole("tab", { name: tab }));
       await expectNoSeriousA11yViolations();
     }
@@ -236,6 +243,47 @@ describe("Edit watch form", () => {
     expect(db.watches[0]).toMatchObject({ name: "Renamed", interval_secs: 120 });
     const saved = db.watches.at(0);
     expect(saved?.request.header_names).toEqual(["authorization", "x-test"]);
+  });
+
+  it("configures visual browser rendering, custom viewport, threshold, and validates mask selectors", async () => {
+    seedDefault();
+    db.watches = [];
+    const { user } = await openNew();
+    await user.type(screen.getByRole("textbox", { name: /URL/ }), "https://visual.example.com/");
+    await user.click(screen.getByRole("tab", { name: /^Visual/ }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Render mode" }), "browser");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Viewport preset" }), "custom");
+    const widthInput = screen.getByRole("textbox", { name: "Viewport width (px)" });
+    const heightInput = screen.getByRole("textbox", { name: "Viewport height (px)" });
+    await user.clear(widthInput);
+    await user.type(widthInput, "1366");
+    await user.clear(heightInput);
+    await user.type(heightInput, "768");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Wait strategy" }), "load");
+    const threshold = screen.getByRole("textbox", { name: "Visual change threshold (%)" });
+    await user.clear(threshold);
+    await user.type(threshold, "2.5");
+    await user.click(screen.getByRole("button", { name: "Add mask selector" }));
+    const mask1 = screen.getByRole("textbox", { name: "Mask selector 1" });
+    await user.type(mask1, "xpath://div");
+    await user.click(screen.getByRole("button", { name: "Add watch" }));
+    expect(await screen.findByRole("link", { name: /must be a CSS selector/ })).toBeInTheDocument();
+
+    await user.clear(mask1);
+    await user.type(mask1, ".carousel");
+    await expectNoSeriousA11yViolations();
+    await user.click(screen.getByRole("button", { name: "Add watch" }));
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "https://visual.example.com/" }),
+    ).toBeInTheDocument();
+    expect(db.watches[0]).toMatchObject({
+      render_mode: "browser",
+      viewport_width: 1366,
+      viewport_height: 768,
+      wait_until: "load",
+      visual_threshold_pct: 2.5,
+      mask_selectors: [".carousel"],
+    });
   });
 
   it("creates a new tag inline in TagPicker and configures JSON filters, custom TZ, and POST body", async () => {

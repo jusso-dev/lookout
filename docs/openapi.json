@@ -294,9 +294,15 @@
             "format": "date-time",
             "type": "string"
           },
+          "from_has_screenshot": {
+            "type": "boolean"
+          },
           "from_snapshot_id": {
             "format": "uuid",
             "type": "string"
+          },
+          "has_visual_diff": {
+            "type": "boolean"
           },
           "id": {
             "format": "uuid",
@@ -340,15 +346,37 @@
             "format": "date-time",
             "type": "string"
           },
+          "to_has_screenshot": {
+            "type": "boolean"
+          },
+          "to_render_fallback_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to_render_mode": {
+            "type": "string"
+          },
           "to_snapshot_id": {
             "format": "uuid",
             "type": "string"
+          },
+          "visual_change_pct": {
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "watch_id": {
             "format": "uuid",
             "type": "string"
           },
           "watch_name": {
+            "type": "string"
+          },
+          "watch_render_mode": {
             "type": "string"
           },
           "watch_url": {
@@ -369,7 +397,12 @@
           "added_lines",
           "removed_lines",
           "signals",
-          "severity"
+          "severity",
+          "has_visual_diff",
+          "from_has_screenshot",
+          "to_has_screenshot",
+          "to_render_mode",
+          "watch_render_mode"
         ],
         "type": "object"
       },
@@ -436,6 +469,13 @@
           "signal_count": {
             "format": "int32",
             "type": "integer"
+          },
+          "visual_change_pct": {
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
           },
           "watch_id": {
             "format": "uuid",
@@ -2046,8 +2086,20 @@
               "null"
             ]
           },
+          "has_screenshot": {
+            "type": "boolean"
+          },
           "id": {
             "format": "uuid",
+            "type": "string"
+          },
+          "render_fallback_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "render_mode": {
             "type": "string"
           },
           "status_code": {
@@ -2070,7 +2122,9 @@
           "watch_id",
           "fetched_at",
           "truncated",
-          "duration_ms"
+          "duration_ms",
+          "render_mode",
+          "has_screenshot"
         ],
         "type": "object"
       },
@@ -2489,11 +2543,26 @@
               "null"
             ]
           },
+          "last_render_fallback_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mask_selectors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "name": {
             "type": "string"
           },
           "next_check_at": {
             "format": "date-time",
+            "type": "string"
+          },
+          "render_mode": {
             "type": "string"
           },
           "request": {
@@ -2553,6 +2622,21 @@
           },
           "url": {
             "type": "string"
+          },
+          "viewport_height": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "viewport_width": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "visual_threshold_pct": {
+            "format": "float",
+            "type": "number"
+          },
+          "wait_until": {
+            "type": "string"
           }
         },
         "required": [
@@ -2576,6 +2660,12 @@
           "trigger_rules",
           "request",
           "schedule",
+          "render_mode",
+          "viewport_width",
+          "viewport_height",
+          "wait_until",
+          "visual_threshold_pct",
+          "mask_selectors",
           "next_check_at",
           "consecutive_failures",
           "created_at",
@@ -2705,7 +2795,22 @@
               "null"
             ]
           },
+          "mask_selectors": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "render_mode": {
             "type": [
               "string",
               "null"
@@ -2778,6 +2883,33 @@
           },
           "url": {
             "type": "string"
+          },
+          "viewport_height": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "viewport_width": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "visual_threshold_pct": {
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "wait_until": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -2990,7 +3122,22 @@
               "null"
             ]
           },
+          "mask_selectors": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "render_mode": {
             "type": [
               "string",
               "null"
@@ -3062,6 +3209,33 @@
             ]
           },
           "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "viewport_height": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "viewport_width": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "visual_threshold_pct": {
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "wait_until": {
             "type": [
               "string",
               "null"
@@ -4064,6 +4238,77 @@
           }
         ],
         "summary": "Mark a change as reviewed",
+        "tags": [
+          "Changes"
+        ]
+      }
+    },
+    "/api/v1/changes/{id}/visual-diff": {
+      "get": {
+        "operationId": "op_changes_visual_diff",
+        "parameters": [
+          {
+            "description": "Change ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Highlighted PNG visual diff image served with sandbox CSP"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Change or visual diff image not found"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Screenshot storage backend temporarily unavailable"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "RFC 9457 problem details error response"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "session_cookie": []
+          }
+        ],
+        "summary": "Read highlighted visual diff PNG for a change",
         "tags": [
           "Changes"
         ]
@@ -6148,6 +6393,77 @@
           }
         ],
         "summary": "Read stored snapshot text body",
+        "tags": [
+          "Snapshots"
+        ]
+      }
+    },
+    "/api/v1/snapshots/{id}/screenshot": {
+      "get": {
+        "operationId": "op_snapshots_screenshot",
+        "parameters": [
+          {
+            "description": "Snapshot ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "PNG screenshot image served with sandbox CSP"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Snapshot or screenshot not found"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "Screenshot storage backend temporarily unavailable"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "RFC 9457 problem details error response"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          },
+          {
+            "session_cookie": []
+          }
+        ],
+        "summary": "Read captured PNG screenshot for a snapshot",
         "tags": [
           "Snapshots"
         ]

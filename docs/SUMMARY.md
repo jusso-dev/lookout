@@ -13,6 +13,7 @@
 # Features & API
 
 - [Watch filters and options](filters.md)
+- [Visual and screenshot comparison](visual.md)
 - [Defacement signals](signals.md)
 - [Alerting](alerting.md)
 - [AI change analysis and data handling](ai.md)

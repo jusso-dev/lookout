@@ -420,4 +420,26 @@ describe("Change detail", () => {
       expect(await screen.findByRole("button", { name: "Trusted baseline" })).toBeDisabled();
     });
   });
+
+  describe("visual comparison", () => {
+    it("renders visual comparison alongside text diff when screenshots are present", async () => {
+      seedDefault();
+      db.changes[0] = makeChange({
+        watch_render_mode: "browser",
+        to_render_mode: "browser",
+        from_has_screenshot: true,
+        to_has_screenshot: true,
+        has_visual_diff: true,
+        visual_change_pct: 8.4,
+      });
+      renderApp(`/changes/${C1}`);
+      const visual = await screen.findByRole("region", { name: "Visual comparison" });
+      expect(within(visual).getByText("8.40% visual change")).toBeInTheDocument();
+      expect(
+        within(visual).getByRole("slider", { name: "Before and after comparison slider" }),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("region", { name: "Text diff" })).toBeInTheDocument();
+      await expectNoSeriousA11yViolations();
+    });
+  });
 });

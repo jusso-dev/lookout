@@ -582,6 +582,9 @@ async fn changes_filtering_sorting_and_cursor_pagination() {
                 signals: &[],
                 severity: sev,
                 queue_ai: false,
+                visual_diff_ref: None,
+                visual_diff_bytes: 0,
+                visual_change_pct: None,
             },
         )
         .await
@@ -850,6 +853,9 @@ async fn cursor_pagination_across_all_remaining_list_endpoints() {
             signals: &[],
             severity: "high",
             queue_ai: false,
+            visual_diff_ref: None,
+            visual_diff_bytes: 0,
+            visual_change_pct: None,
         },
     )
     .await

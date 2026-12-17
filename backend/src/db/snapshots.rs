@@ -22,6 +22,12 @@ pub struct Snapshot {
     pub truncated: bool,
     pub error: Option<String>,
     pub duration_ms: i32,
+    /// `http` or `browser` — the mode actually used for this check.
+    pub render_mode: String,
+    /// Whether a PNG screenshot is stored for this snapshot.
+    pub has_screenshot: bool,
+    /// Why a browser-mode watch fell back to plain HTTP, if degraded (#102).
+    pub render_fallback_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -38,6 +44,11 @@ pub struct NewSnapshot<'a> {
     pub duration_ms: i32,
     pub etag: Option<&'a str>,
     pub last_modified: Option<&'a str>,
+    /// `http` or `browser` (empty defaults to `http`).
+    pub render_mode: Option<&'a str>,
+    pub screenshot_ref: Option<&'a str>,
+    pub screenshot_bytes: i32,
+    pub render_fallback_reason: Option<&'a str>,
 }
 
 /// Insert a snapshot row with plain inline body (used by tests and callers
@@ -66,11 +77,14 @@ pub async fn insert_prepared(
         ),
         None => ("plain", None, None, None, 0),
     };
+    let render_mode = s.render_mode.filter(|m| !m.is_empty()).unwrap_or("http");
     sqlx::query(
         "INSERT INTO snapshots (id, watch_id, fetched_at, status_code, final_url, \
              content_type, content_hash, body, body_encoding, body_compressed, \
-             body_ref, body_ref_bytes, truncated, error, duration_ms, etag, last_modified) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+             body_ref, body_ref_bytes, truncated, error, duration_ms, etag, last_modified, \
+             render_mode, screenshot_ref, screenshot_bytes, render_fallback_reason) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
+             $18, $19, $20, $21)",
     )
     .bind(id)
     .bind(s.watch_id)
@@ -89,6 +103,10 @@ pub async fn insert_prepared(
     .bind(s.duration_ms)
     .bind(s.etag)
     .bind(s.last_modified)
+    .bind(render_mode)
+    .bind(s.screenshot_ref)
+    .bind(s.screenshot_bytes)
+    .bind(s.render_fallback_reason)
     .execute(db)
     .await?;
     Ok(id)
@@ -106,6 +124,8 @@ pub struct Baseline {
     pub final_url: Option<String>,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
+    pub render_mode: String,
+    pub screenshot_ref: Option<String>,
 }
 
 #[derive(Debug, FromRow)]
@@ -122,10 +142,13 @@ struct RawBaseline {
     final_url: Option<String>,
     etag: Option<String>,
     last_modified: Option<String>,
+    render_mode: String,
+    screenshot_ref: Option<String>,
 }
 
 const BASELINE_COLUMNS: &str = "id, fetched_at, content_hash, body_encoding, body, \
-    body_compressed, body_ref, content_type, status_code, final_url, etag, last_modified";
+    body_compressed, body_ref, content_type, status_code, final_url, etag, last_modified, \
+    render_mode, screenshot_ref";
 
 async fn decode_baseline(row: RawBaseline, storage: &BodyStorage) -> Baseline {
     let body = match storage
@@ -161,6 +184,8 @@ async fn decode_baseline(row: RawBaseline, storage: &BodyStorage) -> Baseline {
         final_url: row.final_url,
         etag: row.etag,
         last_modified: row.last_modified,
+        render_mode: row.render_mode,
+        screenshot_ref: row.screenshot_ref,
     }
 }
 
@@ -246,6 +271,48 @@ pub async fn update_validators(
     Ok(())
 }
 
+/// Attach a baseline screenshot to a snapshot that previously had none (for
+/// example when an existing HTTP watch is switched to browser render mode and
+/// the first browser check finds unchanged HTML).
+pub async fn attach_screenshot(
+    db: impl PgExecutor<'_>,
+    id: Uuid,
+    screenshot_ref: &str,
+    screenshot_bytes: i32,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE snapshots \
+         SET render_mode = 'browser', screenshot_ref = $2, screenshot_bytes = $3 \
+         WHERE id = $1 AND screenshot_ref IS NULL",
+    )
+    .bind(id)
+    .bind(screenshot_ref)
+    .bind(screenshot_bytes)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Look up the screenshot object key for a snapshot in `ws`.
+/// Returns `Ok(None)` if the snapshot does not exist in `ws`,
+/// `Ok(Some(None))` if it exists without a screenshot, or `Ok(Some(Some(key)))`.
+pub async fn screenshot_ref(
+    db: impl PgExecutor<'_>,
+    ws: WorkspaceId,
+    id: Uuid,
+) -> sqlx::Result<Option<Option<String>>> {
+    let row: Option<(Option<String>,)> = sqlx::query_as(
+        "SELECT s.screenshot_ref \
+         FROM snapshots s JOIN watches w ON w.id = s.watch_id \
+         WHERE s.id = $1 AND w.workspace_id = $2",
+    )
+    .bind(id)
+    .bind(ws)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|(r,)| r))
+}
+
 /// A watch's snapshots, newest first. Empty for a watch outside `ws`.
 pub async fn list(
     db: impl PgExecutor<'_>,
@@ -257,7 +324,8 @@ pub async fn list(
 ) -> sqlx::Result<Page<Snapshot>> {
     let rows: Vec<Snapshot> = sqlx::query_as(
         "SELECT id, watch_id, fetched_at, status_code, final_url, content_type, \
-             content_hash, truncated, error, duration_ms \
+             content_hash, truncated, error, duration_ms, \
+             render_mode, screenshot_ref IS NOT NULL AS has_screenshot, render_fallback_reason \
          FROM snapshots \
          WHERE watch_id = (SELECT id FROM watches WHERE id = $1 AND workspace_id = $6) \
            AND (NOT $2 OR error IS NOT NULL) \

@@ -1322,6 +1322,12 @@ fn cross_workspace_requests(
             None,
         ),
         (
+            "GET",
+            "/snapshots/{id}/screenshot",
+            format!("/snapshots/{snap}/screenshot"),
+            None,
+        ),
+        (
             "PATCH",
             "/tags/{id}",
             format!("/tags/{tag}"),
@@ -1393,6 +1399,12 @@ fn cross_workspace_requests(
             None,
         ),
         ("GET", "/changes/{id}", format!("/changes/{c}"), None),
+        (
+            "GET",
+            "/changes/{id}/visual-diff",
+            format!("/changes/{c}/visual-diff"),
+            None,
+        ),
         (
             "POST",
             "/changes/{id}/review",

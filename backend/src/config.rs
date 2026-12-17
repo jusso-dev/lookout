@@ -20,6 +20,10 @@ use crate::net::ssrf::{AllowEntry, SsrfPolicy};
 use crate::pdf::PdfLimits;
 use crate::signals;
 use crate::storage::{ObjectBackendConfig, S3Config, StorageConfig};
+use crate::visual::{
+    DEFAULT_BROWSER_MAX_CONCURRENCY, DEFAULT_RENDER_TIMEOUT_SECS, DEFAULT_VISUAL_THRESHOLD_PCT,
+    VisualConfig,
+};
 
 /// Passwords that ship in examples and must never reach production.
 const DEFAULT_PASSWORDS: &[&str] = &[
@@ -211,6 +215,8 @@ pub struct DataConfig {
     pub ssrf: SsrfPolicy,
     /// Compression and optional object storage offloading (#168, #171).
     pub storage: StorageConfig,
+    /// Optional browser sidecar and screenshot comparison settings (Epic 8).
+    pub visual: VisualConfig,
 }
 
 impl Default for DataConfig {
@@ -228,6 +234,7 @@ impl Default for DataConfig {
             export_history_default: false,
             ssrf: SsrfPolicy::default(),
             storage: StorageConfig::default(),
+            visual: VisualConfig::default(),
         }
     }
 }
@@ -739,6 +746,48 @@ fn data_config<E: Env>(r: &Reader<'_, E>) -> Result<DataConfig, ConfigError> {
         export_history_default: r.parse("LOOKOUT_EXPORT_INCLUDE_HISTORY_DEFAULT", false)?,
         ssrf: d.ssrf,
         storage: storage_config(r)?,
+        visual: visual_config(r)?,
+    })
+}
+
+fn visual_config<E: Env>(r: &Reader<'_, E>) -> Result<VisualConfig, ConfigError> {
+    let browser_url = r.parse_with("LOOKOUT_BROWSER_URL", None, |v| {
+        let url = url::Url::parse(v).map_err(|e| e.to_string())?;
+        if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+            return Err("must be an http or https URL".into());
+        }
+        if !url.username().is_empty() || url.password().is_some() || url.query().is_some() {
+            return Err("must not contain credentials or a query".into());
+        }
+        Ok(Some(url))
+    })?;
+    let screenshot_dir = r
+        .raw("LOOKOUT_SCREENSHOT_DIR")
+        .map(|s| std::path::PathBuf::from(s.trim()));
+    let render_timeout = secs(r.bounded(
+        "LOOKOUT_RENDER_TIMEOUT_SECS",
+        DEFAULT_RENDER_TIMEOUT_SECS,
+        5,
+        300,
+    )?);
+    let max_concurrency = r.bounded(
+        "LOOKOUT_BROWSER_MAX_CONCURRENCY",
+        DEFAULT_BROWSER_MAX_CONCURRENCY,
+        1,
+        32,
+    )?;
+    let default_threshold_pct = r.bounded(
+        "LOOKOUT_VISUAL_DEFAULT_THRESHOLD_PCT",
+        DEFAULT_VISUAL_THRESHOLD_PCT,
+        0.0,
+        100.0,
+    )?;
+    Ok(VisualConfig {
+        browser_url,
+        screenshot_dir,
+        render_timeout,
+        max_concurrency,
+        default_threshold_pct,
     })
 }
 

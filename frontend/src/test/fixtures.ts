@@ -94,6 +94,13 @@ export function makeWatch(overrides: Partial<Watch> = {}): Watch {
     schedule: {},
     retention_days: null,
     retention_snapshots: null,
+    render_mode: "http",
+    viewport_width: 1280,
+    viewport_height: 800,
+    wait_until: "networkidle",
+    visual_threshold_pct: 1,
+    mask_selectors: [],
+    last_render_fallback_reason: null,
     include_empty_checks: 0,
     selector_warning: false,
     unreviewed_count: 0,
@@ -134,6 +141,13 @@ export function makeChange(overrides: Partial<ChangeDetail> = {}): ChangeDetail 
     removed_lines: 1,
     reviewed_at: null,
     severity: "high",
+    visual_change_pct: null,
+    has_visual_diff: false,
+    from_has_screenshot: false,
+    to_has_screenshot: false,
+    to_render_mode: "http",
+    to_render_fallback_reason: null,
+    watch_render_mode: "http",
     diff: SAMPLE_DIFF,
     signals: [
       {
@@ -166,6 +180,9 @@ export function makeSnapshot(overrides: Partial<Snapshot> = {}): Snapshot {
     truncated: false,
     error: null,
     duration_ms: 120,
+    render_mode: "http",
+    has_screenshot: false,
+    render_fallback_reason: null,
     ...overrides,
   };
 }

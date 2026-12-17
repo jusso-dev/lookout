@@ -93,6 +93,7 @@ function summary(c: ChangeDetail): ChangeSummary {
     removed_lines: c.removed_lines,
     ai_status: c.ai_status ?? null,
     ai_verdict: c.ai_verdict ?? null,
+    visual_change_pct: c.visual_change_pct ?? null,
   };
 }
 
@@ -174,6 +175,14 @@ function validate(body: Partial<WatchInput>): Record<string, string> | null {
     for (const h of body.script_allowlist) {
       if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(h.trim().replace(/\.$/, ""))) {
         fields.script_allowlist = `"${h}" is not a host name like cdn.example.com`;
+        break;
+      }
+    }
+  }
+  if (body.mask_selectors) {
+    for (const sel of body.mask_selectors) {
+      if (sel.startsWith("xpath:") || sel.startsWith("/") || sel.includes(":has(")) {
+        fields.mask_selectors = `"${sel}" is not a valid CSS selector`;
         break;
       }
     }
@@ -472,6 +481,13 @@ export const handlers = [
       schedule: body.schedule ?? {},
       retention_days: body.retention_days ?? null,
       retention_snapshots: body.retention_snapshots ?? null,
+      render_mode: body.render_mode ?? "http",
+      viewport_width: body.viewport_width ?? 1280,
+      viewport_height: body.viewport_height ?? 800,
+      wait_until: body.wait_until ?? "networkidle",
+      visual_threshold_pct: body.visual_threshold_pct ?? 1,
+      mask_selectors: body.mask_selectors ?? [],
+      last_render_fallback_reason: null,
       include_empty_checks: 0,
       selector_warning: false,
       unreviewed_count: 0,
@@ -530,6 +546,12 @@ export const handlers = [
         patch.retention_snapshots !== undefined
           ? patch.retention_snapshots
           : current.retention_snapshots,
+      render_mode: patch.render_mode ?? current.render_mode,
+      viewport_width: patch.viewport_width ?? current.viewport_width,
+      viewport_height: patch.viewport_height ?? current.viewport_height,
+      wait_until: patch.wait_until ?? current.wait_until,
+      visual_threshold_pct: patch.visual_threshold_pct ?? current.visual_threshold_pct,
+      mask_selectors: patch.mask_selectors ?? current.mask_selectors,
       ...(patch.request !== undefined
         ? { request: mergeRequestView(current.request, patch.request) }
         : {}),
@@ -844,6 +866,29 @@ export const handlers = [
     });
   }),
 
+  http.get(`${API}/snapshots/:id/screenshot`, () => {
+    // 1x1 transparent PNG
+    const png = new Uint8Array([
+      137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+      0, 0, 31, 21, 196, 137, 0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 0, 1, 0, 0, 5, 0, 1, 13,
+      10, 45, 180, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ]);
+    return new HttpResponse(png, {
+      headers: { "Content-Type": "image/png", "X-Content-Type-Options": "nosniff" },
+    });
+  }),
+
+  http.get(`${API}/changes/:id/visual-diff`, () => {
+    const png = new Uint8Array([
+      137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+      0, 0, 31, 21, 196, 137, 0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 0, 1, 0, 0, 5, 0, 1, 13,
+      10, 45, 180, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ]);
+    return new HttpResponse(png, {
+      headers: { "Content-Type": "image/png", "X-Content-Type-Options": "nosniff" },
+    });
+  }),
+
   http.get(`${API}/ai/status`, () => json(db.aiStatus)),
 
   http.get(`${API}/rules`, () =>
@@ -880,6 +925,11 @@ export const handlers = [
           id: "defacement_phrase",
           description: "Text often left by defacers.",
           default_severity: "high",
+        },
+        {
+          id: "visual_change",
+          description: "Rendered screenshots changed visually above the watch threshold.",
+          default_severity: "medium",
         },
       ],
       weights: [

@@ -1,9 +1,11 @@
 import type {
   ExtractMode,
+  RenderMode,
   RequestMethod,
   ScheduleSpec,
   Severity,
   TriggerRules,
+  WaitStrategy,
   Watch,
   WatchInput,
   WatchRequestInput,
@@ -26,6 +28,20 @@ export const MAX_PATTERN_LENGTH = 500;
 export const MAX_TIMEOUT_SECS = 120;
 export const MAX_RETENTION_DAYS = 36500;
 export const MAX_RETENTION_SNAPSHOTS = 1000000;
+export const MIN_VIEWPORT_WIDTH = 320;
+export const MAX_VIEWPORT_WIDTH = 3840;
+export const MIN_VIEWPORT_HEIGHT = 240;
+export const MAX_VIEWPORT_HEIGHT = 2160;
+
+export const VIEWPORT_PRESETS = [
+  { id: "desktop", label: "Desktop (1280 × 800)", width: 1280, height: 800 },
+  { id: "laptop", label: "Laptop (1440 × 900)", width: 1440, height: 900 },
+  { id: "fhd", label: "Full HD (1920 × 1080)", width: 1920, height: 1080 },
+  { id: "tablet", label: "Tablet (768 × 1024)", width: 768, height: 1024 },
+  { id: "mobile", label: "Mobile (390 × 844)", width: 390, height: 844 },
+] as const;
+
+export const CUSTOM_VIEWPORT_PRESET = "custom";
 
 export interface HeaderRow {
   id: string;
@@ -78,6 +94,15 @@ export interface WatchFormValues {
   trigger_regex: string[];
   trigger_min_change_percent: string;
 
+  // Visual comparison (Epic 8)
+  render_mode: RenderMode;
+  viewport_preset: string;
+  viewport_width: string;
+  viewport_height: string;
+  wait_until: WaitStrategy;
+  visual_threshold_pct: string;
+  mask_selectors: string[];
+
   // Defacement, AI & Retention
   alert_min_severity: Severity | "inherit";
   ignore_robots: boolean;
@@ -105,7 +130,13 @@ export type WatchField =
   | "script_allowlist"
   | "severity_overrides"
   | "retention_days"
-  | "retention_snapshots";
+  | "retention_snapshots"
+  | "render_mode"
+  | "viewport_width"
+  | "viewport_height"
+  | "wait_until"
+  | "visual_threshold_pct"
+  | "mask_selectors";
 
 export type WatchErrors = Partial<Record<WatchField, string>>;
 
@@ -152,6 +183,25 @@ export function validateSelectorField(list: string[]): string | undefined {
         document.createDocumentFragment().querySelector(s);
       } catch {
         return t("validation.selectorInvalid", { selector: s });
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Client-side CSS-only selector checks for screenshot masking (#100). */
+export function validateMaskSelectorField(list: string[]): string | undefined {
+  const cleaned = cleanList(list);
+  if (cleaned.length > MAX_SELECTORS) return `Use ${MAX_SELECTORS} selectors or fewer`;
+  const long = cleaned.find((s) => s.length > MAX_SELECTOR_LENGTH);
+  if (long) return `Each selector must be ${MAX_SELECTOR_LENGTH} characters or fewer`;
+  for (const s of cleaned) {
+    if (isXPath(s)) return `"${s}" must be a CSS selector (XPath is not supported for masking)`;
+    if (typeof document !== "undefined") {
+      try {
+        document.createDocumentFragment().querySelector(s);
+      } catch {
+        return `"${s}" is not a valid CSS selector`;
       }
     }
   }
@@ -332,6 +382,40 @@ export function validateWatch(v: WatchFormValues): WatchErrors {
   );
   if (snapsErr) errors.retention_snapshots = snapsErr;
 
+  if (v.render_mode === "browser") {
+    const wRaw = v.viewport_width.trim();
+    if (!wRaw) {
+      errors.viewport_width = `Viewport width must be a whole number from ${MIN_VIEWPORT_WIDTH} to ${MAX_VIEWPORT_WIDTH}`;
+    } else {
+      const wErr = validateWholeNumber(
+        wRaw,
+        MIN_VIEWPORT_WIDTH,
+        MAX_VIEWPORT_WIDTH,
+        "Viewport width",
+      );
+      if (wErr) errors.viewport_width = wErr;
+    }
+    const hRaw = v.viewport_height.trim();
+    if (!hRaw) {
+      errors.viewport_height = `Viewport height must be a whole number from ${MIN_VIEWPORT_HEIGHT} to ${MAX_VIEWPORT_HEIGHT}`;
+    } else {
+      const hErr = validateWholeNumber(
+        hRaw,
+        MIN_VIEWPORT_HEIGHT,
+        MAX_VIEWPORT_HEIGHT,
+        "Viewport height",
+      );
+      if (hErr) errors.viewport_height = hErr;
+    }
+    const threshRaw = v.visual_threshold_pct.trim();
+    const thresh = Number(threshRaw);
+    if (!threshRaw || !Number.isFinite(thresh) || thresh < 0 || thresh > 100) {
+      errors.visual_threshold_pct = "Visual threshold must be a number between 0 and 100";
+    }
+    const maskErr = validateMaskSelectorField(v.mask_selectors);
+    if (maskErr) errors.mask_selectors = maskErr;
+  }
+
   return errors;
 }
 
@@ -447,6 +531,13 @@ export function toWatchInput(v: WatchFormValues, initial?: Watch): WatchInput {
     retention_days: v.retention_days.trim() === "" ? null : Number(v.retention_days.trim()),
     retention_snapshots:
       v.retention_snapshots.trim() === "" ? null : Number(v.retention_snapshots.trim()),
+    render_mode: v.render_mode,
+    viewport_width: Number(v.viewport_width.trim()) || 1280,
+    viewport_height: Number(v.viewport_height.trim()) || 800,
+    wait_until: v.wait_until,
+    visual_threshold_pct:
+      v.visual_threshold_pct.trim() === "" ? 1.0 : Number(v.visual_threshold_pct.trim()),
+    mask_selectors: cleanList(v.mask_selectors),
   };
 }
 
@@ -469,6 +560,12 @@ const API_FIELD_MAP: Record<string, WatchField> = {
   severity_overrides: "severity_overrides",
   retention_days: "retention_days",
   retention_snapshots: "retention_snapshots",
+  render_mode: "render_mode",
+  viewport_width: "viewport_width",
+  viewport_height: "viewport_height",
+  wait_until: "wait_until",
+  visual_threshold_pct: "visual_threshold_pct",
+  mask_selectors: "mask_selectors",
 };
 
 /** Map API validation details onto form fields; unknown keys are dropped. */
@@ -481,10 +578,17 @@ export function mapServerErrors(fieldErrors: Record<string, string>): WatchError
   return out;
 }
 
+export function matchViewportPreset(width: number, height: number): string {
+  const found = VIEWPORT_PRESETS.find((p) => p.width === width && p.height === height);
+  return found ? found.id : CUSTOM_VIEWPORT_PRESET;
+}
+
 export function initialValues(watch?: Watch): WatchFormValues {
   const sched = watch?.schedule;
   const req = watch?.request;
   const triggers = watch?.trigger_rules;
+  const vpW = watch?.viewport_width ?? 1280;
+  const vpH = watch?.viewport_height ?? 800;
   return {
     name: watch?.name ?? "",
     url: watch?.url ?? "",
@@ -493,7 +597,10 @@ export function initialValues(watch?: Watch): WatchFormValues {
     tag_ids: (watch?.tags ?? []).map((t) => t.id),
 
     extract_mode:
-      watch?.extract_mode === "text" || watch?.extract_mode === "json"
+      watch?.extract_mode === "text" ||
+      watch?.extract_mode === "json" ||
+      watch?.extract_mode === "feed" ||
+      watch?.extract_mode === "pdf"
         ? watch.extract_mode
         : "html",
     json_path: watch?.json_path ?? "",
@@ -540,5 +647,16 @@ export function initialValues(watch?: Watch): WatchFormValues {
     retention_days: watch?.retention_days != null ? String(watch.retention_days) : "",
     retention_snapshots:
       watch?.retention_snapshots != null ? String(watch.retention_snapshots) : "",
+
+    render_mode: watch?.render_mode === "browser" ? "browser" : "http",
+    viewport_preset: matchViewportPreset(vpW, vpH),
+    viewport_width: String(vpW),
+    viewport_height: String(vpH),
+    wait_until:
+      watch?.wait_until === "load" || watch?.wait_until === "domcontentloaded"
+        ? watch.wait_until
+        : "networkidle",
+    visual_threshold_pct: String(watch?.visual_threshold_pct ?? 1),
+    mask_selectors: watch?.mask_selectors ?? [],
   };
 }

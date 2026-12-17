@@ -21,6 +21,7 @@ import { isApiError } from "../api/client";
 const VALID_TABS: readonly WatchTabId[] = [
   "general",
   "filters",
+  "visual",
   "schedule",
   "request",
   "triggers",

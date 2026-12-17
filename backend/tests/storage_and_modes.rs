@@ -340,6 +340,9 @@ async fn zstd_compression_round_trip_and_lazy_migration() {
             signals: &[],
             severity: "low",
             queue_ai: false,
+            visual_diff_ref: None,
+            visual_diff_bytes: 0,
+            visual_change_pct: None,
         },
     )
     .await
@@ -730,6 +733,9 @@ async fn change_history_export_csv_and_json_with_filters_and_formula_protection(
             signals: &[],
             severity: "high",
             queue_ai: false,
+            visual_diff_ref: None,
+            visual_diff_bytes: 0,
+            visual_change_pct: None,
         },
         &BodyStorage::default(),
     )
@@ -773,6 +779,9 @@ async fn change_history_export_csv_and_json_with_filters_and_formula_protection(
             signals: &[],
             severity: "low",
             queue_ai: false,
+            visual_diff_ref: None,
+            visual_diff_bytes: 0,
+            visual_change_pct: None,
         },
     )
     .await

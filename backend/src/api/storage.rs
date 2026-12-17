@@ -91,13 +91,20 @@ pub async fn prune(
 ) -> Result<Json<Report>, ApiError> {
     let dry_run = optional_bool("dry_run", params.dry_run.as_deref())?.unwrap_or(false);
     let body_storage = state.data.storage.body_storage();
-    let report = retention::prune_with_store(
+    let screenshots = state
+        .data
+        .visual
+        .screenshot_store(&state.data.storage)
+        .ok()
+        .flatten();
+    let report = retention::prune_with_stores(
         &state.pool,
         state.data.retention,
         state.data.prune_batch,
         dry_run,
         access.actor(),
         body_storage.object_store.as_deref(),
+        screenshots.as_ref().map(|s| s.object_store().as_ref()),
     )
     .await?;
     Ok(Json(report))
