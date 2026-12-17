@@ -3,13 +3,14 @@ import { Navigate, useNavigate, useSearchParams } from "react-router";
 import { Button } from "../../components/Button";
 import { ErrorSummary } from "../../components/ErrorSummary";
 import { Input } from "../../components/Input";
-import { useLogin, useSession } from "../../features/auth/hooks";
 import { safeNext, useFormErrors, validateEmail } from "../../features/auth/form";
+import { useLogin, useSession } from "../../features/auth/hooks";
+import { t } from "../../i18n";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
 import "../../features/auth/auth.css";
 
 export function LoginPage() {
-  useDocumentTitle("Sign in");
+  useDocumentTitle(t("auth.loginTitle"));
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const session = useSession();
@@ -26,7 +27,7 @@ export function LoginPage() {
     e.preventDefault();
     const ok = form.check({
       email: validateEmail(email),
-      password: password ? undefined : "Enter your password",
+      password: password ? undefined : t("auth.enterPassword"),
     });
     if (!ok) return;
     login.mutate(
@@ -38,12 +39,12 @@ export function LoginPage() {
   return (
     <main id="main" className="auth-page">
       <div className="auth-card stack">
-        <h1 className="page-title">Sign in to Lookout</h1>
+        <h1 className="page-title">{t("auth.loginHeading")}</h1>
         <ErrorSummary errors={form.summary} focusKey={form.focusKey} />
         <form className="stack" noValidate onSubmit={onSubmit}>
           <Input
             id="login-email"
-            label="Email"
+            label={t("auth.emailLabel")}
             type="email"
             autoComplete="username"
             value={email}
@@ -54,7 +55,7 @@ export function LoginPage() {
           />
           <Input
             id="login-password"
-            label="Password"
+            label={t("auth.passwordLabel")}
             type="password"
             autoComplete="current-password"
             value={password}
@@ -65,13 +66,13 @@ export function LoginPage() {
           />
           <div>
             <Button type="submit" variant="primary" loading={login.isPending}>
-              Sign in
+              {t("auth.signInButton")}
             </Button>
           </div>
         </form>
         <p className="muted">
-          Forgot your password? Ask a workspace owner, or run{" "}
-          <code>lookout reset-password --email you@example.com</code> on the server.
+          {t("auth.forgotPrefix")} <code>lookout reset-password --email you@example.com</code>{" "}
+          {t("auth.forgotSuffix")}
         </p>
       </div>
     </main>

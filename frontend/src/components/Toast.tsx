@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { t, type MessageKey } from "../i18n";
 import { ToastContext, type ToastInput, type ToastItem } from "./toast-context";
 
 const DEFAULT_DURATION = 6000;
@@ -68,18 +69,22 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 }
 
-const TONE_LABEL = { success: "Done", error: "Error", info: "Note" } as const;
+const TONE_LABEL: Record<ToastItem["tone"], MessageKey> = {
+  success: "common.toastSuccess",
+  error: "common.toastError",
+  info: "common.toastInfo",
+};
 
 function ToastView({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: number) => void }) {
   return (
     <div className={`toast toast-${toast.tone}`}>
       <p className="toast-message">
-        <strong>{TONE_LABEL[toast.tone]}:</strong> {toast.message}
+        <strong>{t(TONE_LABEL[toast.tone])}:</strong> {toast.message}
       </p>
       <button
         type="button"
         className="toast-dismiss"
-        aria-label="Dismiss notification"
+        aria-label={t("common.toastDismissAria")}
         onClick={() => {
           onDismiss(toast.id);
         }}

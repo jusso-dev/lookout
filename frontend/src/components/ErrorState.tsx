@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { describeError } from "../lib/errors";
 import { Button } from "./Button";
 
@@ -10,7 +11,7 @@ export interface ErrorStateProps {
 
 /** Inline error with retry and the API request id for support. */
 export function ErrorState({
-  title = "Could not load this",
+  title = t("common.errorStateTitle"),
   error,
   onRetry,
   retrying,
@@ -22,13 +23,13 @@ export function ErrorState({
       <p>{message}</p>
       {requestId ? (
         <p className="error-request-id">
-          Request id: <code>{requestId}</code>
+          {t("common.requestIdLabel")} <code>{requestId}</code>
         </p>
       ) : null}
       {onRetry ? (
         <div>
           <Button onClick={onRetry} loading={retrying}>
-            Try again
+            {t("common.tryAgain")}
           </Button>
         </div>
       ) : null}

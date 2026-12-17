@@ -28,6 +28,7 @@ import { AiPanel } from "../features/changes/AiPanel";
 import { DeliveryStatusBadge } from "../features/changes/DeliveryLog";
 import { SignalList } from "../features/changes/SignalList";
 import { DiffViewer } from "../features/diff/DiffViewer";
+import { formatNumber, t } from "../i18n";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 
 /*
@@ -136,7 +137,7 @@ function Variant({ label, children }: { label: string; children: ReactNode }) {
 }
 
 export function CataloguePage() {
-  useDocumentTitle("Component catalogue");
+  useDocumentTitle(t("catalogue.title"));
   const config = useConfig();
   const toast = useToast();
   const [sw, setSw] = useState(true);
@@ -149,166 +150,199 @@ export function CataloguePage() {
   return (
     <>
       <PageHeader
-        back={<Link to="/settings">Settings</Link>}
-        title="Component catalogue"
-        description="Every shared component and state, rendered from the real components with sample data."
+        back={<Link to="/settings">{t("settings.title")}</Link>}
+        title={t("catalogue.title")}
+        description={t("catalogue.description")}
       />
       <div className="stack catalogue">
-        <Specimen title="Buttons">
-          <Variant label="Variants">
-            <Button variant="primary">Primary</Button>
-            <Button>Secondary</Button>
-            <Button variant="ghost">Ghost</Button>
-            <Button variant="danger">Danger</Button>
+        <Specimen title={t("catalogue.buttons")}>
+          <Variant label={t("catalogue.variants")}>
+            <Button variant="primary">{t("catalogue.primary")}</Button>
+            <Button>{t("catalogue.secondary")}</Button>
+            <Button variant="ghost">{t("catalogue.ghost")}</Button>
+            <Button variant="danger">{t("catalogue.danger")}</Button>
           </Variant>
-          <Variant label="States">
-            <Button size="sm">Small</Button>
-            <Button loading>Loading</Button>
-            <Button disabled>Disabled</Button>
+          <Variant label={t("catalogue.states")}>
+            <Button size="sm">{t("catalogue.small")}</Button>
+            <Button loading>{t("common.loading")}</Button>
+            <Button disabled>{t("common.disabled")}</Button>
           </Variant>
         </Specimen>
 
-        <Specimen title="Links">
-          <Variant label="Kinds">
-            <Link to="/catalogue">In-app link</Link>
+        <Specimen title={t("catalogue.links")}>
+          <Variant label={t("catalogue.kinds")}>
+            <Link to="/catalogue">{t("catalogue.inAppLink")}</Link>
             <Link to="/catalogue" variant="button">
-              Link as button
+              {t("catalogue.linkAsButton")}
             </Link>
-            <ExternalLink href="https://example.com/">External link</ExternalLink>
+            <ExternalLink href="https://example.com/">{t("catalogue.externalLink")}</ExternalLink>
           </Variant>
         </Specimen>
 
-        <Specimen title="Badges">
-          <Variant label="Tones">
-            <Badge>neutral</Badge>
-            <Badge tone="info">info</Badge>
-            <Badge tone="success">success</Badge>
-            <Badge tone="warning">warning</Badge>
-            <Badge tone="danger">danger</Badge>
+        <Specimen title={t("catalogue.badges")}>
+          <Variant label={t("catalogue.tones")}>
+            <Badge>{t("catalogue.toneNeutral")}</Badge>
+            <Badge tone="info">{t("catalogue.toneInfo")}</Badge>
+            <Badge tone="success">{t("catalogue.toneSuccess")}</Badge>
+            <Badge tone="warning">{t("common.warningBadge")}</Badge>
+            <Badge tone="danger">{t("catalogue.toneDanger")}</Badge>
           </Variant>
-          <Variant label="Severity">
+          <Variant label={t("common.severity")}>
             {SEVERITIES.map((s) => (
               <SeverityBadge key={s} severity={s} />
             ))}
             <SeverityBadge severity={null} />
           </Variant>
-          <Variant label="Watch status">
+          <Variant label={t("catalogue.watchStatus")}>
             <WatchStatusBadge watch={WATCH} />
             <WatchStatusBadge watch={{ ...WATCH, consecutive_failures: 2 }} />
             <WatchStatusBadge watch={{ ...WATCH, enabled: false }} />
           </Variant>
-          <Variant label="Delivery status">
+          <Variant label={t("catalogue.deliveryStatus")}>
             {["sent", "pending", "failed", "dead"].map((s) => (
               <DeliveryStatusBadge key={s} status={s} />
             ))}
           </Variant>
         </Specimen>
 
-        <Specimen title="Form fields">
+        <Specimen title={t("catalogue.formFields")}>
           <div className="catalogue-grid">
-            <Input label="Text input" hint="With a hint." defaultValue="Value" />
-            <Input label="Required with error" required error="Enter a value" defaultValue="" />
+            <Input
+              label={t("catalogue.textInput")}
+              hint={t("catalogue.withHint")}
+              defaultValue={t("catalogue.value")}
+            />
+            <Input
+              label={t("catalogue.requiredWithError")}
+              required
+              error={t("catalogue.enterValue")}
+              defaultValue=""
+            />
             <Select
-              label="Select"
+              label={t("catalogue.select")}
               defaultValue="b"
               options={[
-                { value: "a", label: "Option A" },
-                { value: "b", label: "Option B" },
+                { value: "a", label: t("catalogue.optionA") },
+                { value: "b", label: t("catalogue.optionB") },
               ]}
             />
             <Select
-              label="Select with error"
-              error="Pick another option"
-              options={[{ value: "x", label: "Only option" }]}
+              label={t("catalogue.selectWithError")}
+              error={t("catalogue.pickAnother")}
+              options={[{ value: "x", label: t("catalogue.onlyOption") }]}
             />
           </div>
-          <Variant label="Checkbox and switch">
-            <Checkbox label="Checkbox" hint="Checked by default" defaultChecked />
-            <Checkbox label="Disabled checkbox" disabled />
-            <Switch label="Switch" checked={sw} onChange={setSw} />
-            <Switch label="Disabled switch" checked={false} onChange={() => undefined} disabled />
+          <Variant label={t("catalogue.checkboxAndSwitch")}>
+            <Checkbox
+              label={t("catalogue.checkbox")}
+              hint={t("catalogue.checkedByDefault")}
+              defaultChecked
+            />
+            <Checkbox label={t("catalogue.disabledCheckbox")} disabled />
+            <Switch label={t("catalogue.switch")} checked={sw} onChange={setSw} />
+            <Switch
+              label={t("catalogue.disabledSwitch")}
+              checked={false}
+              onChange={() => undefined}
+              disabled
+            />
           </Variant>
           <ListInput
             id="cat-list"
-            label="List input"
-            itemLabel="Selector"
-            hint="Add and remove rows."
+            label={t("catalogue.listInput")}
+            itemLabel={t("catalogue.selector")}
+            hint={t("catalogue.addRemoveRows")}
             values={list}
             onChange={setList}
-            addLabel="Add selector"
+            addLabel={t("catalogue.addSelector")}
           />
         </Specimen>
 
-        <Specimen title="Error summary">
+        <Specimen title={t("catalogue.errorSummary")}>
           <Button
             size="sm"
             onClick={() => {
               setSummaryKey((n) => n + 1);
             }}
           >
-            Focus the summary
+            {t("catalogue.focusSummary")}
           </Button>
           <ErrorSummary
             focusKey={summaryKey}
-            errors={[{ fieldId: "cat-list", message: "Example error that links to a field" }]}
+            errors={[{ fieldId: "cat-list", message: t("catalogue.exampleSummaryError") }]}
           />
         </Specimen>
 
-        <Specimen title="Tabs">
+        <Specimen title={t("catalogue.tabs")}>
           <Tabs
-            label="Example tabs"
+            label={t("catalogue.exampleTabs")}
             value={tab}
             onChange={setTab}
             items={[
-              { id: "one", label: "First", panel: <p>First panel.</p> },
-              { id: "two", label: "Second", panel: <p>Second panel.</p> },
-              { id: "three", label: "Disabled", panel: null, disabled: true },
+              { id: "one", label: t("catalogue.first"), panel: <p>{t("catalogue.firstPanel")}</p> },
+              {
+                id: "two",
+                label: t("catalogue.second"),
+                panel: <p>{t("catalogue.secondPanel")}</p>,
+              },
+              { id: "three", label: t("common.disabled"), panel: null, disabled: true },
             ]}
           />
         </Specimen>
 
-        <Specimen title="Table">
+        <Specimen title={t("catalogue.table")}>
           <Table
-            caption="Example table (stacks below 720px)"
+            caption={t("catalogue.exampleTableCaption")}
             columns={[
-              { key: "n", label: "Name", header: "Name", rowHeader: true, cell: (r) => r.name },
-              { key: "t", label: "When", header: "When", cell: (r) => <Time value={r.at} /> },
+              {
+                key: "n",
+                label: t("account.nameLabel"),
+                header: t("account.nameLabel"),
+                rowHeader: true,
+                cell: (r) => r.name,
+              },
+              {
+                key: "t",
+                label: t("delivery.colWhen"),
+                header: t("delivery.colWhen"),
+                cell: (r) => <Time value={r.at} />,
+              },
               {
                 key: "c",
-                label: "Count",
-                header: "Count",
+                label: t("catalogue.colCount"),
+                header: t("catalogue.colCount"),
                 className: "num",
-                cell: (r) => r.count,
+                cell: (r) => formatNumber(r.count),
               },
             ]}
             rows={[
-              { id: "1", name: "A watch with a long name that wraps", at: NOW, count: 3 },
-              { id: "2", name: "Another", at: null, count: 0 },
+              { id: "1", name: t("catalogue.sampleWatchLong"), at: NOW, count: 3 },
+              { id: "2", name: t("catalogue.sampleAnother"), at: null, count: 0 },
             ]}
             rowKey={(r) => r.id}
           />
         </Specimen>
 
-        <Specimen title="Loading, empty and error states">
-          <Variant label="Spinner">
-            <Spinner label="Loading example" />
-            <Spinner size="sm" label="Small spinner" />
+        <Specimen title={t("catalogue.statesSpecimen")}>
+          <Variant label={t("catalogue.spinner")}>
+            <Spinner label={t("catalogue.loadingExample")} />
+            <Spinner size="sm" label={t("catalogue.smallSpinner")} />
           </Variant>
-          <Skeleton rows={2} label="Loading example rows" />
+          <Skeleton rows={2} label={t("catalogue.loadingExampleRows")} />
           <EmptyState
-            title="Nothing here yet"
+            title={t("catalogue.emptyTitle")}
             headingLevel={3}
-            action={<Button>Do something</Button>}
+            action={<Button>{t("catalogue.doSomething")}</Button>}
           >
-            An empty state explains what to do next.
+            {t("catalogue.emptyBody")}
           </EmptyState>
           <ErrorState
-            title="Could not load this"
+            title={t("common.errorStateTitle")}
             error={
               new ApiError({
                 status: 502,
                 code: "fetch_failed",
-                message: "The API returned an error.",
+                message: t("catalogue.apiErrorMsg"),
                 requestId: "req-example-123",
               })
             }
@@ -316,45 +350,45 @@ export function CataloguePage() {
           />
           <div className="banner banner-warning">
             <p>
-              <strong>Warning banner.</strong> Used for stale or partial data.
+              <strong>{t("catalogue.warningBannerLead")}</strong> {t("catalogue.warningBannerBody")}
             </p>
           </div>
           <div className="banner banner-danger">
             <p>
-              <strong>Danger banner.</strong> Used for a failing watch.
+              <strong>{t("catalogue.dangerBannerLead")}</strong> {t("catalogue.dangerBannerBody")}
             </p>
           </div>
         </Specimen>
 
-        <Specimen title="Dialogs and toasts">
-          <Variant label="Triggers">
+        <Specimen title={t("catalogue.dialogsAndToasts")}>
+          <Variant label={t("catalogue.triggers")}>
             <Button
               onClick={() => {
                 setDialog(true);
               }}
             >
-              Open dialog
+              {t("catalogue.openDialog")}
             </Button>
             <Button
               onClick={() => {
                 setConfirm(true);
               }}
             >
-              Open confirm dialog
+              {t("catalogue.openConfirm")}
             </Button>
             <Button
               onClick={() => {
-                toast.push({ tone: "success", message: "Example success toast." });
+                toast.push({ tone: "success", message: t("catalogue.exampleSuccessToast") });
               }}
             >
-              Success toast
+              {t("catalogue.successToast")}
             </Button>
             <Button
               onClick={() => {
-                toast.push({ tone: "error", message: "Example error toast." });
+                toast.push({ tone: "error", message: t("catalogue.exampleErrorToast") });
               }}
             >
-              Error toast
+              {t("catalogue.errorToast")}
             </Button>
           </Variant>
           <Dialog
@@ -362,24 +396,24 @@ export function CataloguePage() {
             onClose={() => {
               setDialog(false);
             }}
-            title="Example dialog"
-            description={<p>Native dialog: Escape closes it and focus returns to the trigger.</p>}
+            title={t("catalogue.exampleDialogTitle")}
+            description={<p>{t("catalogue.exampleDialogDesc")}</p>}
             footer={
               <Button
                 onClick={() => {
                   setDialog(false);
                 }}
               >
-                Close
+                {t("common.close")}
               </Button>
             }
           />
           <ConfirmDialog
             open={confirm}
             destructive
-            title="Delete example?"
-            description={<p>Cancel has initial focus, so the safe choice is the default.</p>}
-            confirmLabel="Delete"
+            title={t("catalogue.deleteExampleTitle")}
+            description={<p>{t("catalogue.deleteExampleDesc")}</p>}
+            confirmLabel={t("common.delete")}
             onCancel={() => {
               setConfirm(false);
             }}
@@ -389,20 +423,20 @@ export function CataloguePage() {
           />
         </Specimen>
 
-        <Specimen title="Signals">
+        <Specimen title={t("changeDetail.signalsHeading")}>
           <SignalList
             signals={[
               {
                 rule_id: "defacement_phrase",
                 severity: "high",
-                message: 'Text "hacked by" newly appeared.',
+                message: t("catalogue.sampleDefacementMsg"),
                 details: { phrase: "hacked by" },
                 compared_to: "previous",
               },
               {
                 rule_id: "title_changed",
                 severity: "low",
-                message: "The page title changed.",
+                message: t("catalogue.sampleTitleMsg"),
                 details: {},
                 compared_to: "previous",
               },
@@ -411,15 +445,15 @@ export function CataloguePage() {
           <SignalList signals={[]} />
         </Specimen>
 
-        <Specimen title="AI analysis states">
+        <Specimen title={t("catalogue.aiStates")}>
           <ConfigContext value={{ ...config, aiEnabled: true }}>
             <AiPanel
               change={change({
                 ai_status: "done",
                 ai_verdict: "likely_defacement",
                 ai_confidence: 0.91,
-                ai_summary: "The main heading was replaced with a defacement banner.",
-                ai_reasons: ["Defacement phrase in the heading", "New third-party script"],
+                ai_summary: t("catalogue.sampleAiSummary"),
+                ai_reasons: [t("catalogue.sampleAiReason1"), t("catalogue.sampleAiReason2")],
                 ai_model: "example-model",
               })}
             />
@@ -432,9 +466,9 @@ export function CataloguePage() {
           </ConfigContext>
         </Specimen>
 
-        <Specimen title="Diff viewer">
-          <DiffViewer diff={SAMPLE_DIFF} label="Example diff" />
-          <DiffViewer diff="" label="Empty diff" />
+        <Specimen title={t("catalogue.diffViewer")}>
+          <DiffViewer diff={SAMPLE_DIFF} label={t("catalogue.exampleDiff")} />
+          <DiffViewer diff="" label={t("catalogue.emptyDiff")} />
         </Specimen>
       </div>
     </>

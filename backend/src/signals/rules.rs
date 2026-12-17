@@ -596,7 +596,10 @@ fn refresh_target(content: &str) -> Option<String> {
         .split_once(';')
         .or_else(|| content.split_once(','))?;
     let rest = rest.trim_start();
-    let url = if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("url=") {
+    let url = if rest
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("url="))
+    {
         &rest[4..]
     } else {
         rest
@@ -667,8 +670,9 @@ pub fn js_redirects(code: &str) -> Vec<String> {
         else {
             continue;
         };
-        if let Some(end) = rest[1..].find(quote) {
-            found.push(rest[1..=end].to_owned());
+        let inner = &rest[1..];
+        if let Some(end) = inner.find(quote) {
+            found.push(inner[..end].to_owned());
         }
     }
     found
@@ -1218,6 +1222,11 @@ mod tests {
         assert_eq!(
             refresh_target("0,url=\"https://a.example\""),
             Some("https://a.example".into())
+        );
+        // Non-ASCII characters straddling byte 4 must not panic on slicing.
+        assert_eq!(
+            refresh_target("0; a\u{1f389}https://a.example"),
+            Some("a\u{1f389}https://a.example".into())
         );
     }
 

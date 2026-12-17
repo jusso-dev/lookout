@@ -20,6 +20,7 @@ import { SnapshotPreview } from "../features/changes/SnapshotPreview";
 import { DiffViewer } from "../features/diff/DiffViewer";
 import { firstChangedLine } from "../features/diff/parse";
 import { useSetBaseline, useUpdateWatch, useWatch } from "../features/watches/hooks";
+import { t } from "../i18n";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 import { NotFoundPage } from "./NotFoundPage";
 
@@ -34,14 +35,14 @@ export function ChangeDetailPage() {
   const session = useContext(SessionContext);
   const toast = useToast();
   const [allowingHost, setAllowingHost] = useState<string | null>(null);
-  useDocumentTitle("Change");
+  useDocumentTitle(t("changeDetail.title"));
 
-  if (change.isPending) return <Skeleton rows={10} label="Loading change" />;
+  if (change.isPending) return <Skeleton rows={10} label={t("changeDetail.loading")} />;
   if (change.isError) {
     if (isApiError(change.error) && change.error.status === 404) return <NotFoundPage />;
     return (
       <ErrorState
-        title="Could not load this change"
+        title={t("changeDetail.errorTitle")}
         error={change.error}
         onRetry={() => void change.refetch()}
         retrying={change.isFetching}
@@ -51,7 +52,7 @@ export function ChangeDetailPage() {
 
   const c = change.data;
   const reviewed = Boolean(c.reviewed_at);
-  const watchName = c.watch_name.trim() || c.watch_url || "watch";
+  const watchName = c.watch_name.trim() || c.watch_url || t("changeDetail.watchFallback");
   const canEdit = session?.role !== "viewer";
   const isCurrentBaseline = Boolean(
     c.to_snapshot_id && watch.data?.baseline_snapshot_id === c.to_snapshot_id,
@@ -68,13 +69,13 @@ export function ChangeDetailPage() {
         onSuccess: () => {
           toast.push({
             tone: "success",
-            message: `Added ${host} to this watch's script allowlist.`,
+            message: t("changeDetail.allowHostAdded", { host }),
           });
         },
         onError: (e) => {
           toast.push({
             tone: "error",
-            message: `Could not allow ${host}: ${e.message}`,
+            message: t("changeDetail.allowHostFailed", { host, message: e.message }),
           });
         },
         onSettled: () => {
@@ -87,33 +88,37 @@ export function ChangeDetailPage() {
   return (
     <>
       <PageHeader
-        back={<Link to={`/watches/${c.watch_id}`}>Back to {watchName}</Link>}
+        back={
+          <Link to={`/watches/${c.watch_id}`}>{t("changeDetail.backTo", { name: watchName })}</Link>
+        }
         title={
           <>
-            Change <Time value={c.created_at} />
+            {t("changeDetail.title")} <Time value={c.created_at} />
           </>
         }
         description={
           <span className="row">
             <SeverityBadge severity={c.severity} />
             {reviewed ? (
-              <Badge tone="neutral">reviewed</Badge>
+              <Badge tone="neutral">{t("changeTable.reviewed")}</Badge>
             ) : (
-              <Badge tone="warning">needs review</Badge>
+              <Badge tone="warning">{t("changeTable.needsReview")}</Badge>
             )}
-            {isCurrentBaseline ? <Badge tone="info">trusted baseline</Badge> : null}
+            {isCurrentBaseline ? (
+              <Badge tone="info">{t("watchDetail.trustedBaselineBadge")}</Badge>
+            ) : null}
           </span>
         }
         actions={
           <>
             {c.prev_id ? (
               <Link to={`/changes/${c.prev_id}`} variant="button">
-                Older
+                {t("changeDetail.older")}
               </Link>
             ) : null}
             {c.next_id ? (
               <Link to={`/changes/${c.next_id}`} variant="button">
-                Newer
+                {t("changeDetail.newer")}
               </Link>
             ) : null}
             {c.to_snapshot_id && canEdit ? (
@@ -127,19 +132,21 @@ export function ChangeDetailPage() {
                     onSuccess: () => {
                       toast.push({
                         tone: "success",
-                        message: "Snapshot set as trusted baseline.",
+                        message: t("watchDetail.baselineSetToast"),
                       });
                     },
                     onError: (e) => {
                       toast.push({
                         tone: "error",
-                        message: `Could not set trusted baseline: ${e.message}`,
+                        message: t("watchDetail.baselineSetFailed", { message: e.message }),
                       });
                     },
                   });
                 }}
               >
-                {isCurrentBaseline ? "Trusted baseline" : "Set as trusted baseline"}
+                {isCurrentBaseline
+                  ? t("watchDetail.trustedBaselineButton")
+                  : t("watchDetail.setBaselineButton")}
               </Button>
             ) : null}
             <AddIgnoreSelector watchId={c.watch_id} hint={firstChangedLine(c.diff)} />
@@ -153,20 +160,22 @@ export function ChangeDetailPage() {
                     onSuccess: () => {
                       toast.push({
                         tone: "success",
-                        message: reviewed ? "Marked as not reviewed." : "Marked as reviewed.",
+                        message: reviewed
+                          ? t("changeDetail.markedNotReviewed")
+                          : t("changeDetail.markedReviewed"),
                       });
                     },
                     onError: (e) => {
                       toast.push({
                         tone: "error",
-                        message: `Could not update review state: ${e.message}`,
+                        message: t("changeDetail.reviewUpdateFailed", { message: e.message }),
                       });
                     },
                   },
                 );
               }}
             >
-              {reviewed ? "Mark not reviewed" : "Mark reviewed"}
+              {reviewed ? t("changeDetail.markNotReviewed") : t("changeDetail.markReviewed")}
             </Button>
           </>
         }
@@ -174,31 +183,31 @@ export function ChangeDetailPage() {
       <div className="stack">
         <section className="card" aria-labelledby="meta-h">
           <h2 id="meta-h" className="visually-hidden">
-            Change details
+            {t("changeDetail.metaHeading")}
           </h2>
           <dl className="dl">
-            <dt>Detected</dt>
+            <dt>{t("changeDetail.detected")}</dt>
             <dd>
               <Time value={c.created_at} mode="absolute" />
             </dd>
-            <dt>Previous snapshot</dt>
+            <dt>{t("changeDetail.previousSnapshot")}</dt>
             <dd>
-              <Time value={c.from_fetched_at} mode="absolute" empty="Unknown" />
+              <Time value={c.from_fetched_at} mode="absolute" empty={t("common.unknown")} />
             </dd>
-            <dt>This snapshot</dt>
+            <dt>{t("changeDetail.thisSnapshot")}</dt>
             <dd>
-              <Time value={c.to_fetched_at} mode="absolute" empty="Unknown" />
+              <Time value={c.to_fetched_at} mode="absolute" empty={t("common.unknown")} />
             </dd>
-            <dt>Reviewed</dt>
+            <dt>{t("changeDetail.reviewed")}</dt>
             <dd>
-              <Time value={c.reviewed_at} mode="absolute" empty="Not yet" />
+              <Time value={c.reviewed_at} mode="absolute" empty={t("common.notYet")} />
             </dd>
           </dl>
         </section>
 
         <section className="stack-sm" aria-labelledby="signals-h">
           <h2 id="signals-h" className="section-title">
-            Signals
+            {t("changeDetail.signalsHeading")}
           </h2>
           <SignalList
             signals={c.signals}
@@ -213,9 +222,9 @@ export function ChangeDetailPage() {
 
         <section className="stack-sm" aria-labelledby="diff-h">
           <h2 id="diff-h" className="section-title">
-            Diff
+            {t("changeDetail.diffHeading")}
           </h2>
-          <DiffViewer diff={c.diff} label="Text diff" />
+          <DiffViewer diff={c.diff} label={t("changeDetail.diffLabel")} />
         </section>
 
         <SnapshotPreview change={c} />

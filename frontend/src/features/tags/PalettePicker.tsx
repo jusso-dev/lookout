@@ -1,4 +1,5 @@
 import type { PaletteColour } from "../../api/types";
+import { t } from "../../i18n";
 
 export interface PalettePickerProps {
   palette: readonly PaletteColour[];
@@ -15,7 +16,7 @@ export function PalettePicker({
   palette,
   value,
   onChange,
-  label = "Tag colour",
+  label = t("tags.colourLabel"),
 }: PalettePickerProps) {
   const selectedHex = value.toLowerCase();
   return (
@@ -29,7 +30,7 @@ export function PalettePicker({
             type="button"
             className={selected ? "palette-swatch palette-swatch-selected" : "palette-swatch"}
             style={{ backgroundColor: c.hex }}
-            aria-label={`Colour ${c.name}`}
+            aria-label={t("tags.colourAria", { name: c.name })}
             aria-pressed={selected}
             title={c.name}
             onClick={() => {

@@ -8,6 +8,7 @@ import type {
   WatchInput,
   WatchRequestInput,
 } from "../../api/types";
+import { t } from "../../i18n";
 import {
   MIN_INTERVAL_SECS,
   partsToSecs,
@@ -111,18 +112,18 @@ export type WatchErrors = Partial<Record<WatchField, string>>;
 /** Mirrors the API rules: http(s) only, <= 2048 chars. */
 export function validateUrl(raw: string): string | undefined {
   const url = raw.trim();
-  if (!url) return "Enter the URL to watch";
-  if (url.length > MAX_URL_LENGTH) return `URL must be ${MAX_URL_LENGTH} characters or fewer`;
+  if (!url) return t("validation.urlRequired");
+  if (url.length > MAX_URL_LENGTH) return t("validation.urlTooLong", { max: MAX_URL_LENGTH });
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
-    return "Enter a full URL, starting with https:// or http://";
+    return t("validation.urlInvalid");
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return "URL must start with https:// or http://";
+    return t("validation.urlProtocol");
   }
-  if (!parsed.hostname) return "URL must include a host name";
+  if (!parsed.hostname) return t("validation.urlHostname");
   return undefined;
 }
 
@@ -137,16 +138,16 @@ function isXPath(selector: string): boolean {
 /** Client-side selector checks, shared with the filter preview. Supports CSS and XPath. */
 export function validateSelectorField(list: string[]): string | undefined {
   const cleaned = cleanList(list);
-  if (cleaned.length > MAX_SELECTORS) return `Use ${MAX_SELECTORS} selectors or fewer`;
+  if (cleaned.length > MAX_SELECTORS) return t("validation.selectorsMax", { max: MAX_SELECTORS });
   const long = cleaned.find((s) => s.length > MAX_SELECTOR_LENGTH);
-  if (long) return `Each selector must be ${MAX_SELECTOR_LENGTH} characters or fewer`;
+  if (long) return t("validation.selectorTooLong", { max: MAX_SELECTOR_LENGTH });
   if (typeof document !== "undefined") {
     for (const s of cleaned) {
       if (isXPath(s)) continue;
       try {
         document.createDocumentFragment().querySelector(s);
       } catch {
-        return `"${s}" is not a valid CSS selector`;
+        return t("validation.selectorInvalid", { selector: s });
       }
     }
   }
@@ -174,10 +175,10 @@ export function isValidAllowlistHost(raw: string): boolean {
 
 export function validateAllowlistField(list: string[]): string | undefined {
   const cleaned = cleanList(list);
-  if (cleaned.length > MAX_ALLOWLIST) return `Use ${MAX_ALLOWLIST} hosts or fewer`;
+  if (cleaned.length > MAX_ALLOWLIST) return t("validation.allowlistMax", { max: MAX_ALLOWLIST });
   for (const h of cleaned) {
     if (!isValidAllowlistHost(h)) {
-      return `"${h}" is not a host name like cdn.example.com`;
+      return t("validation.allowlistInvalid", { host: h });
     }
   }
   return undefined;
@@ -185,9 +186,11 @@ export function validateAllowlistField(list: string[]): string | undefined {
 
 function validatePatternList(list: string[], label: string): string | undefined {
   const cleaned = cleanList(list);
-  if (cleaned.length > MAX_PATTERNS) return `${label} must have at most ${MAX_PATTERNS} entries`;
+  if (cleaned.length > MAX_PATTERNS) {
+    return t("validation.patternsMax", { label, max: MAX_PATTERNS });
+  }
   const long = cleaned.find((s) => s.length > MAX_PATTERN_LENGTH);
-  if (long) return `Each entry must be ${MAX_PATTERN_LENGTH} characters or fewer`;
+  if (long) return t("validation.patternTooLong", { max: MAX_PATTERN_LENGTH });
   return undefined;
 }
 
@@ -197,32 +200,32 @@ function validateWholeNumber(
   max: number,
   label: string,
 ): string | undefined {
-  const t = raw.trim();
-  if (!t) return undefined;
-  if (!/^\d+$/.test(t)) return `${label} must be a whole number from ${min} to ${max}`;
-  const n = Number(t);
-  if (n < min || n > max) return `${label} must be a whole number from ${min} to ${max}`;
+  const tVal = raw.trim();
+  if (!tVal) return undefined;
+  if (!/^\d+$/.test(tVal)) return t("validation.wholeNumberRange", { label, min, max });
+  const n = Number(tVal);
+  if (n < min || n > max) return t("validation.wholeNumberRange", { label, min, max });
   return undefined;
 }
 
 export function validateScheduleValues(v: WatchFormValues): string | undefined {
   if (v.schedule_kind === "cron") {
     const expr = v.cron.trim();
-    if (!expr) return "Enter a five-field cron expression";
+    if (!expr) return t("validation.cronRequired");
     if (expr.split(/\s+/).length !== 5) {
-      return "Cron must have five fields: minute hour day-of-month month day-of-week";
+      return t("validation.cronFiveFields");
     }
   }
   if (v.active_hours_enabled) {
     const hhmm = /^\d{1,2}:\d{2}$/;
     if (!hhmm.test(v.active_hours_start.trim()) || !hhmm.test(v.active_hours_end.trim())) {
-      return "Active hours start and end must be times like 09:00";
+      return t("validation.activeHoursFormat");
     }
     if (v.active_hours_start.trim() === v.active_hours_end.trim()) {
-      return "Active hours start and end must differ";
+      return t("validation.activeHoursDiffer");
     }
     if (v.active_hours_days.length === 0) {
-      return "Select at least one day for active hours";
+      return t("validation.activeHoursDays");
     }
   }
   return undefined;
@@ -233,11 +236,13 @@ export function validateWatch(v: WatchFormValues): WatchErrors {
   const url = validateUrl(v.url);
   if (url) errors.url = url;
   if (v.name.trim().length > MAX_NAME_LENGTH) {
-    errors.name = `Name must be ${MAX_NAME_LENGTH} characters or fewer`;
+    errors.name = t("validation.nameTooLong", { max: MAX_NAME_LENGTH });
   }
   const secs = partsToSecs(v.interval);
-  if (secs === null) errors.interval = "Enter a whole number for the custom interval";
-  else if (secs < MIN_INTERVAL_SECS) errors.interval = "Interval must be at least 60 seconds";
+  if (secs === null) errors.interval = t("validation.intervalWholeNumber");
+  else if (secs < MIN_INTERVAL_SECS) {
+    errors.interval = t("validation.intervalMin", { min: MIN_INTERVAL_SECS });
+  }
 
   for (const field of ["include_selectors", "exclude_selectors", "ignore_selectors"] as const) {
     const e = validateSelectorField(v[field]);
@@ -245,32 +250,37 @@ export function validateWatch(v: WatchFormValues): WatchErrors {
   }
 
   if (v.extract_mode === "json" && v.json_path.trim().length > 500) {
-    errors.json_path = "JSONPath must be 500 characters or fewer";
+    errors.json_path = t("validation.jsonPathTooLong", { max: 500 });
   }
 
-  const ignoreTextErr = validatePatternList(v.ignore_text, "Ignore text");
+  const ignoreTextErr = validatePatternList(v.ignore_text, t("watchForm.ignoreTextLabel"));
   if (ignoreTextErr) errors.ignore_text = ignoreTextErr;
-  const ignoreRegexErr = validatePatternList(v.ignore_regex, "Ignore regex");
+  const ignoreRegexErr = validatePatternList(v.ignore_regex, t("watchForm.ignoreRegexLabel"));
   if (ignoreRegexErr) errors.ignore_regex = ignoreRegexErr;
 
   const schedErr = validateScheduleValues(v);
   if (schedErr) errors.schedule = schedErr;
 
-  const timeoutErr = validateWholeNumber(v.request_timeout_secs, 1, MAX_TIMEOUT_SECS, "Timeout");
+  const timeoutErr = validateWholeNumber(
+    v.request_timeout_secs,
+    1,
+    MAX_TIMEOUT_SECS,
+    t("validation.timeoutLabel"),
+  );
   if (timeoutErr) errors.request = timeoutErr;
   else if (v.extract_mode === "json" && v.request_method === "HEAD") {
-    errors.request = "HEAD returns no body, so it cannot be used with JSON extract mode";
+    errors.request = t("validation.headWithJson");
   } else {
     for (const row of v.request_headers) {
       const name = row.name.trim();
       const val = row.value;
       if (!name && !val && !row.stored) continue;
       if (!name) {
-        errors.request = "Each custom header must have a name";
+        errors.request = t("validation.headerNameRequired");
         break;
       }
       if (!row.stored && !val) {
-        errors.request = `Enter a value for header "${name}"`;
+        errors.request = t("validation.headerValueRequired", { name });
         break;
       }
     }
@@ -279,20 +289,25 @@ export function validateWatch(v: WatchFormValues): WatchErrors {
   if (v.trigger_min_change_percent.trim()) {
     const n = Number(v.trigger_min_change_percent.trim());
     if (!Number.isFinite(n) || n < 0 || n > 100) {
-      errors.trigger_rules = "Minimum change percent must be between 0 and 100";
+      errors.trigger_rules = t("validation.minChangePercentRange");
     }
   }
 
   const allowErr = validateAllowlistField(v.script_allowlist);
   if (allowErr) errors.script_allowlist = allowErr;
 
-  const daysErr = validateWholeNumber(v.retention_days, 0, MAX_RETENTION_DAYS, "Retention days");
+  const daysErr = validateWholeNumber(
+    v.retention_days,
+    0,
+    MAX_RETENTION_DAYS,
+    t("validation.retentionDaysLabel"),
+  );
   if (daysErr) errors.retention_days = daysErr;
   const snapsErr = validateWholeNumber(
     v.retention_snapshots,
     0,
     MAX_RETENTION_SNAPSHOTS,
-    "Retention snapshots",
+    t("validation.retentionSnapshotsLabel"),
   );
   if (snapsErr) errors.retention_snapshots = snapsErr;
 

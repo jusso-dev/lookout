@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Navigate, useLocation } from "react-router";
 import { ErrorState } from "../../components/ErrorState";
 import { Skeleton } from "../../components/Skeleton";
+import { t } from "../../i18n";
 import { useSession } from "./hooks";
 import { SessionContext } from "./session-context";
 import "./auth.css";
@@ -17,7 +18,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   if (session.isPending) {
     return (
       <main className="auth-page">
-        <Skeleton rows={3} label="Checking your session" />
+        <Skeleton rows={3} label={t("auth.checkingSession")} />
       </main>
     );
   }
@@ -25,7 +26,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
     return (
       <main className="auth-page">
         <ErrorState
-          title="Could not reach Lookout"
+          title={t("auth.unreachableTitle")}
           error={session.error}
           onRetry={() => void session.refetch()}
           retrying={session.isFetching}

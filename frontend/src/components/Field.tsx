@@ -1,4 +1,5 @@
 import { useId, type ReactNode } from "react";
+import { t } from "../i18n";
 
 export interface FieldRenderProps {
   id: string;
@@ -28,7 +29,7 @@ export function Field({ label, id, hint, error, required, children, className }:
     <div className={["field", error ? "field-invalid" : "", className ?? ""].join(" ").trim()}>
       <label className="field-label" htmlFor={controlId}>
         {label}
-        {required ? <span className="field-required"> (required)</span> : null}
+        {required ? <span className="field-required"> {t("common.requiredSuffix")}</span> : null}
       </label>
       {hint ? (
         <p className="field-hint" id={hintId}>
@@ -37,7 +38,7 @@ export function Field({ label, id, hint, error, required, children, className }:
       ) : null}
       {error ? (
         <p className="field-error" id={errorId}>
-          <span className="visually-hidden">Error:</span> {error}
+          <span className="visually-hidden">{t("common.errorPrefix")}</span> {error}
         </p>
       ) : null}
       {children({

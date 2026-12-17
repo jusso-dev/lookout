@@ -1,4 +1,5 @@
 import { useContext } from "react";
+import { t } from "../../i18n";
 import { SessionContext } from "./session-context";
 
 /** Shown on every page while `LOOKOUT_AUTH_MODE=none`. */
@@ -8,8 +9,7 @@ export function AuthBanner() {
   return (
     <div className="banner banner-danger auth-off-banner" role="note">
       <p>
-        <strong>Authentication is off.</strong> Anyone who can reach this Lookout can read and
-        change everything. Only run it like this on localhost or a trusted network.
+        <strong>{t("auth.offBannerLead")}</strong> {t("auth.offBannerBody")}
       </p>
     </div>
   );

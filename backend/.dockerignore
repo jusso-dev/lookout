@@ -1,5 +1,6 @@
 # Keep the build context small and free of secrets.
 target/
+fuzz/
 **/*.rs.bk
 .git
 .github

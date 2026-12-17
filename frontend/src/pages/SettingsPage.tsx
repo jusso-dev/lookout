@@ -27,14 +27,15 @@ import {
   useUpdateRetentionSettings,
 } from "../features/retention/hooks";
 import { TagManagerDialog } from "../features/tags/TagManagerDialog";
+import { formatNumber, t, type MessageKey } from "../i18n";
 import { formatBytes } from "../lib/format";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 import { useTheme, type ThemePreference } from "../theme/theme-context";
 
 const THEME_OPTIONS = [
-  { value: "system", label: "Match system" },
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
+  { value: "system", label: t("settings.themeMatchSystem") },
+  { value: "light", label: t("app.themeLight") },
+  { value: "dark", label: t("app.themeDark") },
 ] as const;
 
 type RetentionField = keyof RetentionPolicy;
@@ -49,20 +50,40 @@ interface RetentionDraft {
 
 const RETENTION_FIELDS: {
   key: RetentionField;
-  label: string;
+  labelKey: MessageKey;
   max: number;
-  unit: string;
+  unitKey: MessageKey;
 }[] = [
-  { key: "days", label: "Successful snapshots (days)", max: 36500, unit: "days" },
+  {
+    key: "days",
+    labelKey: "settings.retention.daysLabel",
+    max: 36500,
+    unitKey: "settings.retention.unitDays",
+  },
   {
     key: "snapshots",
-    label: "Successful snapshots per watch (count)",
+    labelKey: "settings.retention.snapshotsLabel",
     max: 1000000,
-    unit: "snapshots",
+    unitKey: "settings.retention.unitSnapshots",
   },
-  { key: "errors_days", label: "Failed checks (days)", max: 36500, unit: "days" },
-  { key: "deliveries_days", label: "Alert deliveries (days)", max: 36500, unit: "days" },
-  { key: "audit_days", label: "Audit entries (days)", max: 36500, unit: "days" },
+  {
+    key: "errors_days",
+    labelKey: "settings.retention.errorsDaysLabel",
+    max: 36500,
+    unitKey: "settings.retention.unitDays",
+  },
+  {
+    key: "deliveries_days",
+    labelKey: "settings.retention.deliveriesDaysLabel",
+    max: 36500,
+    unitKey: "settings.retention.unitDays",
+  },
+  {
+    key: "audit_days",
+    labelKey: "settings.retention.auditDaysLabel",
+    max: 36500,
+    unitKey: "settings.retention.unitDays",
+  },
 ];
 
 function draftFromSettings(s: RetentionSettings): RetentionDraft {
@@ -87,12 +108,20 @@ function previewPolicySentence(draft: RetentionDraft, defaults: RetentionPolicy)
   const errors = resolve("errors_days");
   const deliveries = resolve("deliveries_days");
   const audit = resolve("audit_days");
-  const dText = days === 0 ? "forever" : `for ${days} days`;
-  const sText = snaps === 0 ? "with no count cap" : `and at most ${snaps} snapshots per watch`;
-  const eText = errors === 0 ? "forever" : `for ${errors} days`;
-  const delText = deliveries === 0 ? "forever" : `for ${deliveries} days`;
-  const aText = audit === 0 ? "forever" : `for ${audit} days`;
-  return `Keeps successful snapshots ${dText} ${sText}; failed checks ${eText}; alert deliveries ${delText}; audit entries ${aText}.`;
+  const fmtDays = (n: number) =>
+    n === 0
+      ? t("settings.retention.forever")
+      : t("settings.retention.forDays", { count: formatNumber(n) });
+  return t("settings.retention.policySentence", {
+    days: fmtDays(days),
+    snapshots:
+      snaps === 0
+        ? t("settings.retention.noCountCap")
+        : t("settings.retention.maxSnapshots", { count: formatNumber(snaps) }),
+    errors: fmtDays(errors),
+    deliveries: fmtDays(deliveries),
+    audit: fmtDays(audit),
+  });
 }
 
 function AiStatusSection() {
@@ -101,15 +130,15 @@ function AiStatusSection() {
     <section className="card stack-sm" aria-labelledby="ai-status-h">
       <div className="row section-head">
         <h2 id="ai-status-h" className="section-title">
-          AI change analysis
+          {t("settings.aiHeading")}
         </h2>
-        <ExternalLink href={AI_DOCS_URL}>AI data handling docs</ExternalLink>
+        <ExternalLink href={AI_DOCS_URL}>{t("settings.aiDocsLink")}</ExternalLink>
       </div>
       {ai.isPending ? (
-        <Skeleton rows={3} label="Loading AI status" />
+        <Skeleton rows={3} label={t("settings.loadingAi")} />
       ) : ai.isError ? (
         <ErrorState
-          title="Could not load AI status"
+          title={t("settings.aiErrorTitle")}
           error={ai.error}
           onRetry={() => void ai.refetch()}
         />
@@ -117,35 +146,40 @@ function AiStatusSection() {
         <>
           {ai.data.enabled && (ai.data.budget_exhausted || ai.data.budget_remaining === 0) ? (
             <div className="banner banner-warning" role="status">
-              <strong>Daily AI call budget exhausted.</strong> New changes will not be analysed
-              until the budget resets at 00:00 UTC. Heuristic severity and alerts are unaffected.
+              <strong>{t("settings.aiBudgetExhaustedLead")}</strong>{" "}
+              {t("settings.aiBudgetExhaustedBody")}
             </div>
           ) : null}
           <dl className="dl">
-            <dt>Status</dt>
+            <dt>{t("common.status")}</dt>
             <dd>
               {ai.data.enabled ? (
-                <Badge tone="success">enabled</Badge>
+                <Badge tone="success">{t("common.enabledLower")}</Badge>
               ) : (
-                <Badge tone="neutral">disabled</Badge>
+                <Badge tone="neutral">{t("common.disabledLower")}</Badge>
               )}
             </dd>
-            <dt>Provider</dt>
+            <dt>{t("settings.aiProvider")}</dt>
             <dd className="mono">{ai.data.provider}</dd>
             {ai.data.model ? (
               <>
-                <dt>Model</dt>
+                <dt>{t("settings.aiModel")}</dt>
                 <dd className="mono">{ai.data.model}</dd>
               </>
             ) : null}
-            <dt>Daily call budget</dt>
+            <dt>{t("settings.aiDailyBudget")}</dt>
             <dd>
               <span className="mono">
-                {ai.data.calls_today} / {ai.data.daily_call_budget}
+                {t("settings.aiBudgetUsage", {
+                  used: formatNumber(ai.data.calls_today),
+                  total: formatNumber(ai.data.daily_call_budget),
+                })}
               </span>{" "}
-              ({ai.data.budget_remaining} remaining; resets at 00:00 UTC)
+              {t("settings.aiBudgetRemaining", {
+                remaining: formatNumber(ai.data.budget_remaining),
+              })}
             </dd>
-            <dt>Next reset</dt>
+            <dt>{t("settings.aiNextReset")}</dt>
             <dd>
               <Time value={ai.data.resets_at} mode="absolute" />
             </dd>
@@ -157,18 +191,29 @@ function AiStatusSection() {
 }
 
 function PruneSummary({ report, title }: { report: PruneReport; title: string }) {
+  const params = {
+    snapshots: formatNumber(report.snapshots),
+    errors: formatNumber(report.error_snapshots),
+    changes: formatNumber(report.changes),
+    deliveries: formatNumber(report.deliveries),
+    audit: formatNumber(report.audit_entries),
+    bytes: formatBytes(report.bytes),
+  };
   return (
     <div className="banner banner-info stack-sm" role="status">
       <p>
         <strong>{title}</strong>
       </p>
       <p>
-        {report.dry_run ? "Would remove" : "Removed"} {report.snapshots} snapshots,{" "}
-        {report.error_snapshots} failed checks, {report.changes} changes, {report.deliveries}{" "}
-        deliveries, and {report.audit_entries} audit entries ({formatBytes(report.bytes)}).
+        {report.dry_run
+          ? t("settings.retention.pruneSummaryWould", params)
+          : t("settings.retention.pruneSummaryRemoved", params)}
       </p>
       <p className="muted">
-        Ran <Time value={report.started_at} mode="absolute" /> ({report.duration_ms} ms).
+        {t("settings.retention.pruneRanPrefix")} <Time value={report.started_at} mode="absolute" />{" "}
+        {t("settings.retention.pruneDurationSuffix", {
+          durationMs: formatNumber(report.duration_ms),
+        })}
       </p>
     </div>
   );
@@ -189,9 +234,9 @@ function RetentionSection({ canEdit }: { canEdit: boolean }) {
     return (
       <section className="card stack-sm" aria-labelledby="retention-h">
         <h2 id="retention-h" className="section-title">
-          Retention &amp; pruning
+          {t("settings.retentionHeading")}
         </h2>
-        <Skeleton rows={4} label="Loading retention settings" />
+        <Skeleton rows={4} label={t("settings.loadingRetention")} />
       </section>
     );
   }
@@ -199,10 +244,10 @@ function RetentionSection({ canEdit }: { canEdit: boolean }) {
     return (
       <section className="card stack-sm" aria-labelledby="retention-h">
         <h2 id="retention-h" className="section-title">
-          Retention &amp; pruning
+          {t("settings.retentionHeading")}
         </h2>
         <ErrorState
-          title="Could not load retention settings"
+          title={t("settings.retentionErrorTitle")}
           error={retention.error}
           onRetry={() => void retention.refetch()}
         />
@@ -227,7 +272,7 @@ function RetentionSection({ canEdit }: { canEdit: boolean }) {
       if (raw === "") {
         body[f.key] = null;
       } else if (!/^\d+$/.test(raw) || Number(raw) > f.max) {
-        errs[f.key] = `Must be a whole number from 0 to ${f.max}`;
+        errs[f.key] = t("settings.retention.fieldRangeError", { max: f.max });
       } else {
         body[f.key] = Number(raw);
       }
@@ -238,7 +283,7 @@ function RetentionSection({ canEdit }: { canEdit: boolean }) {
     saveRetention.mutate(body, {
       onSuccess: () => {
         setDraft(null);
-        toast.push({ tone: "success", message: "Retention settings saved." });
+        toast.push({ tone: "success", message: t("settings.retention.savedToast") });
       },
       onError: (err) => {
         if (isApiError(err)) {
@@ -250,7 +295,7 @@ function RetentionSection({ canEdit }: { canEdit: boolean }) {
         }
         toast.push({
           tone: "error",
-          message: `Could not save retention settings: ${err.message}`,
+          message: t("settings.retention.saveFailed", { message: err.message }),
         });
       },
     });
@@ -260,19 +305,19 @@ function RetentionSection({ canEdit }: { canEdit: boolean }) {
     <section className="card stack-sm" aria-labelledby="retention-h">
       <div className="row section-head">
         <h2 id="retention-h" className="section-title">
-          Retention &amp; pruning
+          {t("settings.retentionHeading")}
         </h2>
-        <Link to="/storage">View storage usage</Link>
+        <Link to="/storage">{t("settings.viewStorageUsage")}</Link>
       </div>
 
       <p>{previewPolicySentence(activeDraft, data.defaults)}</p>
 
       {data.last_prune ? (
-        <PruneSummary report={data.last_prune} title="Last prune run" />
+        <PruneSummary report={data.last_prune} title={t("settings.retention.lastPruneTitle")} />
       ) : (
         <div className="banner banner-warning" role="status">
-          <strong>No prune run recorded yet.</strong> Run a dry run below to preview what the
-          retention policy would free, or wait for the worker&apos;s scheduled prune.
+          <strong>{t("settings.retention.noPruneLead")}</strong>{" "}
+          {t("settings.retention.noPruneBody")}
         </div>
       )}
 
@@ -281,8 +326,11 @@ function RetentionSection({ canEdit }: { canEdit: boolean }) {
           {RETENTION_FIELDS.map((f) => (
             <Input
               key={f.key}
-              label={f.label}
-              hint={`Env default: ${data.defaults[f.key]} ${f.unit}. Blank inherits default; 0 means no limit.`}
+              label={t(f.labelKey)}
+              hint={t("settings.retention.fieldHint", {
+                value: formatNumber(data.defaults[f.key]),
+                unit: t(f.unitKey),
+              })}
               inputMode="numeric"
               placeholder={String(data.defaults[f.key])}
               disabled={!canEdit}
@@ -297,7 +345,7 @@ function RetentionSection({ canEdit }: { canEdit: boolean }) {
         {canEdit ? (
           <div className="row">
             <Button type="submit" variant="primary" loading={saveRetention.isPending}>
-              Save retention settings
+              {t("settings.retention.saveButton")}
             </Button>
             <Button
               loading={prune.isPending && !confirmPrune}
@@ -309,13 +357,13 @@ function RetentionSection({ canEdit }: { canEdit: boolean }) {
                   onError: (err) => {
                     toast.push({
                       tone: "error",
-                      message: `Dry run failed: ${err.message}`,
+                      message: t("settings.retention.dryRunFailed", { message: err.message }),
                     });
                   },
                 });
               }}
             >
-              Preview prune (dry run)
+              {t("settings.retention.previewPrune")}
             </Button>
             <Button
               variant="danger"
@@ -323,26 +371,22 @@ function RetentionSection({ canEdit }: { canEdit: boolean }) {
                 setConfirmPrune(true);
               }}
             >
-              Prune now
+              {t("settings.retention.pruneNow")}
             </Button>
           </div>
         ) : null}
       </form>
 
-      {dryRunReport ? <PruneSummary report={dryRunReport} title="Dry run preview" /> : null}
+      {dryRunReport ? (
+        <PruneSummary report={dryRunReport} title={t("settings.retention.dryRunTitle")} />
+      ) : null}
 
       <ConfirmDialog
         open={confirmPrune}
         destructive
-        title="Run prune now?"
-        description={
-          <p>
-            This permanently deletes snapshots, reviewed changes, failed checks, alert deliveries,
-            and audit entries outside the effective retention policy. The latest snapshot, trusted
-            baselines, and unreviewed changes are always kept.
-          </p>
-        }
-        confirmLabel="Prune now"
+        title={t("settings.retention.pruneConfirmTitle")}
+        description={<p>{t("settings.retention.pruneConfirmBody")}</p>}
+        confirmLabel={t("settings.retention.pruneNow")}
         pending={prune.isPending}
         onCancel={() => {
           setConfirmPrune(false);
@@ -354,12 +398,17 @@ function RetentionSection({ canEdit }: { canEdit: boolean }) {
               setDryRunReport(null);
               toast.push({
                 tone: "success",
-                message: `Prune complete: freed ${formatBytes(report.bytes)}.`,
+                message: t("settings.retention.pruneCompleteToast", {
+                  bytes: formatBytes(report.bytes),
+                }),
               });
             },
             onError: (err) => {
               setConfirmPrune(false);
-              toast.push({ tone: "error", message: `Prune failed: ${err.message}` });
+              toast.push({
+                tone: "error",
+                message: t("settings.retention.pruneFailed", { message: err.message }),
+              });
             },
           });
         }}
@@ -369,7 +418,7 @@ function RetentionSection({ canEdit }: { canEdit: boolean }) {
 }
 
 export function SettingsPage() {
-  useDocumentTitle("Settings");
+  useDocumentTitle(t("settings.title"));
   const config = useConfig();
   const session = useContext(SessionContext);
   const { preference, setPreference } = useTheme();
@@ -378,15 +427,15 @@ export function SettingsPage() {
 
   return (
     <>
-      <PageHeader title="Settings" />
+      <PageHeader title={t("settings.title")} />
       <div className="stack">
         <section className="card stack-sm" aria-labelledby="appearance-h">
           <h2 id="appearance-h" className="section-title">
-            Appearance
+            {t("settings.appearanceHeading")}
           </h2>
           <Select
-            label="Theme"
-            hint="Stored in this browser only."
+            label={t("app.themeLabel")}
+            hint={t("settings.themeHint")}
             value={preference}
             options={THEME_OPTIONS}
             onChange={(e) => {
@@ -401,14 +450,14 @@ export function SettingsPage() {
 
         <section className="card stack-sm" aria-labelledby="tools-h">
           <h2 id="tools-h" className="section-title">
-            Workspace tools
+            {t("settings.toolsHeading")}
           </h2>
           <div className="row">
             <Link to="/storage" variant="button">
-              Storage usage
+              {t("settings.storageUsageLink")}
             </Link>
             <Link to="/import-export" variant="button">
-              Import &amp; export
+              {t("settings.importExportLink")}
             </Link>
             {canEdit ? (
               <Button
@@ -416,7 +465,7 @@ export function SettingsPage() {
                   setManageTagsOpen(true);
                 }}
               >
-                Manage tags
+                {t("watches.manageTags")}
               </Button>
             ) : null}
           </div>
@@ -424,16 +473,16 @@ export function SettingsPage() {
 
         <section className="card" aria-labelledby="runtime-h">
           <h2 id="runtime-h" className="section-title">
-            Runtime configuration
+            {t("settings.runtimeHeading")}
           </h2>
           <dl className="dl">
-            <dt>API base</dt>
+            <dt>{t("settings.apiBase")}</dt>
             <dd className="mono">{config.apiBaseUrl}</dd>
-            <dt>Authentication</dt>
+            <dt>{t("settings.authentication")}</dt>
             <dd>{session?.auth_mode ?? config.authMode}</dd>
-            <dt>AI analysis</dt>
-            <dd>{config.aiEnabled ? "Enabled" : "Disabled"}</dd>
-            <dt>UI version</dt>
+            <dt>{t("watchDetail.aiAnalysis")}</dt>
+            <dd>{config.aiEnabled ? t("common.enabled") : t("common.disabled")}</dd>
+            <dt>{t("settings.uiVersion")}</dt>
             <dd className="mono">
               {__APP_VERSION__} ({__BUILD_ID__})
             </dd>
@@ -442,10 +491,11 @@ export function SettingsPage() {
 
         <section className="card stack-sm" aria-labelledby="dev-h">
           <h2 id="dev-h" className="section-title">
-            For contributors
+            {t("settings.contributorsHeading")}
           </h2>
           <p>
-            <Link to="/catalogue">Component catalogue</Link>: every shared component and state.
+            <Link to="/catalogue">{t("settings.catalogueLink")}</Link>
+            {t("settings.catalogueSuffix")}
           </p>
         </section>
       </div>

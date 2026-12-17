@@ -1,18 +1,19 @@
 import { Link } from "../components/Link";
+import { t } from "../i18n";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 
 export function NotFoundPage() {
-  useDocumentTitle("Page not found");
+  useDocumentTitle(t("notFound.title"));
   return (
     <div className="stack">
-      <h1>Page not found</h1>
-      <p>There is nothing at this address. It may have been deleted, or the link may be wrong.</p>
+      <h1>{t("notFound.title")}</h1>
+      <p>{t("notFound.description")}</p>
       <ul>
         <li>
-          <Link to="/">Go to the review queue</Link>
+          <Link to="/">{t("notFound.goQueue")}</Link>
         </li>
         <li>
-          <Link to="/watches">See all watches</Link>
+          <Link to="/watches">{t("notFound.seeWatches")}</Link>
         </li>
       </ul>
     </div>

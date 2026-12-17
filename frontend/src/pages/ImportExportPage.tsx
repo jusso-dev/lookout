@@ -34,6 +34,7 @@ import {
   useImportJobs,
   useRunImport,
 } from "../features/transfer/hooks";
+import { formatNumber, t } from "../i18n";
 import { INTERVAL_PRESETS } from "../lib/interval";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 
@@ -43,43 +44,52 @@ type StatusFilter = "all" | ImportItemStatus;
 
 const SECTION_LABELS: Record<ExportSection, { label: string; hint: string }> = {
   watches: {
-    label: "Watches",
-    hint: "Watch URLs, filters, schedules, and non-secret request options.",
+    label: t("transfer.section.watches.label"),
+    hint: t("transfer.section.watches.hint"),
   },
-  channels: { label: "Alert channels", hint: "Webhook channels without signing secrets." },
-  tags: { label: "Tags", hint: "Tag names and palette colours." },
-  settings: { label: "Retention settings", hint: "Instance retention overrides (admins only)." },
+  channels: {
+    label: t("transfer.section.channels.label"),
+    hint: t("transfer.section.channels.hint"),
+  },
+  tags: {
+    label: t("transfer.section.tags.label"),
+    hint: t("transfer.section.tags.hint"),
+  },
+  settings: {
+    label: t("transfer.section.settings.label"),
+    hint: t("transfer.section.settings.hint"),
+  },
   history: {
-    label: "Change history",
-    hint: "Change metadata and diffs for archival (never re-imported).",
+    label: t("transfer.section.history.label"),
+    hint: t("transfer.section.history.hint"),
   },
 };
 
 const CONFLICT_OPTIONS: { value: ConflictPolicy; label: string }[] = [
-  { value: "skip", label: "Skip existing watches (default)" },
-  { value: "rename", label: 'Create duplicate as "(imported)"' },
-  { value: "overwrite", label: "Overwrite existing watch configuration" },
+  { value: "skip", label: t("transfer.conflict.skip") },
+  { value: "rename", label: t("transfer.conflict.rename") },
+  { value: "overwrite", label: t("transfer.conflict.overwrite") },
 ];
 
 const BULK_FORMAT_OPTIONS: { value: BulkFormat; label: string }[] = [
-  { value: "list", label: "URL list (one per line)" },
-  { value: "csv", label: "CSV (url, name, interval, tags)" },
-  { value: "opml", label: "OPML outline file" },
+  { value: "list", label: t("transfer.bulkFormat.list") },
+  { value: "csv", label: t("transfer.bulkFormat.csv") },
+  { value: "opml", label: t("transfer.bulkFormat.opml") },
 ];
 
 const STATUS_FILTER_OPTIONS: { value: StatusFilter; label: string }[] = [
-  { value: "all", label: "All items" },
-  { value: "mapped", label: "Mapped" },
-  { value: "mapped_with_changes", label: "Mapped with changes" },
-  { value: "skipped", label: "Skipped" },
+  { value: "all", label: t("transfer.statusFilter.all") },
+  { value: "mapped", label: t("transfer.statusFilter.mapped") },
+  { value: "mapped_with_changes", label: t("transfer.statusFilter.mapped_with_changes") },
+  { value: "skipped", label: t("transfer.statusFilter.skipped") },
 ];
 
 const STEP_LABELS: { step: WizardStep; label: string }[] = [
-  { step: 1, label: "1. Source" },
-  { step: 2, label: "2. Upload / Input" },
-  { step: 3, label: "3. Preview" },
-  { step: 4, label: "4. Confirm" },
-  { step: 5, label: "5. Results" },
+  { step: 1, label: t("transfer.step.1") },
+  { step: 2, label: t("transfer.step.2") },
+  { step: 3, label: t("transfer.step.3") },
+  { step: 4, label: t("transfer.step.4") },
+  { step: 5, label: t("transfer.step.5") },
 ];
 
 function statusTone(status: string): BadgeTone {
@@ -89,12 +99,12 @@ function statusTone(status: string): BadgeTone {
 }
 
 function formatImportError(err: unknown): string {
-  if (!isApiError(err)) return "The import request failed.";
+  if (!isApiError(err)) return t("transfer.errorGeneric");
   if (err.status === 413) {
-    return `File is too large: ${err.message}`;
+    return t("transfer.errorTooLarge", { message: err.message });
   }
   if (err.status === 422) {
-    return `Invalid import file: ${err.message}`;
+    return t("transfer.errorInvalid", { message: err.message });
   }
   const fields = err.fieldErrors();
   const fieldMsgs = Object.entries(fields).map(([k, v]) => `${k}: ${v}`);
@@ -110,14 +120,14 @@ function ReportTable({ report }: { report: ImportReport }) {
   const columns: Column<ImportReportItem>[] = [
     {
       key: "kind",
-      label: "Kind",
-      header: "Kind",
+      label: t("channels.colKind"),
+      header: t("channels.colKind"),
       cell: (item) => <code>{item.kind}</code>,
     },
     {
       key: "name",
-      label: "Item",
-      header: "Item",
+      label: t("transfer.colItem"),
+      header: t("transfer.colItem"),
       rowHeader: true,
       cell: (item) => (
         <div className="watch-cell">
@@ -130,24 +140,24 @@ function ReportTable({ report }: { report: ImportReport }) {
     },
     {
       key: "status",
-      label: "Status",
-      header: "Status",
+      label: t("common.status"),
+      header: t("common.status"),
       cell: (item) => (
-        <Badge tone={statusTone(item.status)} srPrefix="Status:">
+        <Badge tone={statusTone(item.status)} srPrefix={t("common.statusPrefix")}>
           {item.status.replaceAll("_", " ")}
         </Badge>
       ),
     },
     {
       key: "action",
-      label: "Action",
-      header: "Action",
+      label: t("transfer.colAction"),
+      header: t("transfer.colAction"),
       cell: (item) => item.action,
     },
     {
       key: "reasons",
-      label: "Notes / reasons",
-      header: "Notes / reasons",
+      label: t("transfer.colReasons"),
+      header: t("transfer.colReasons"),
       cell: (item) =>
         item.reasons.length > 0 ? (
           <ul className="reason-list">
@@ -156,7 +166,7 @@ function ReportTable({ report }: { report: ImportReport }) {
             ))}
           </ul>
         ) : (
-          <span className="muted">-</span>
+          <span className="muted">{t("common.dash")}</span>
         ),
     },
   ];
@@ -164,19 +174,31 @@ function ReportTable({ report }: { report: ImportReport }) {
   return (
     <div className="stack-sm">
       <div className="row summary-chips">
-        <Badge tone="neutral">Total: {report.summary.total}</Badge>
-        <Badge tone="success">Mapped: {report.summary.mapped}</Badge>
-        <Badge tone="warning">Changed: {report.summary.mapped_with_changes}</Badge>
-        <Badge tone="neutral">Skipped: {report.summary.skipped}</Badge>
-        <Badge tone="info">Created: {report.summary.created}</Badge>
+        <Badge tone="neutral">
+          {t("transfer.chipTotal", { count: formatNumber(report.summary.total) })}
+        </Badge>
+        <Badge tone="success">
+          {t("transfer.chipMapped", { count: formatNumber(report.summary.mapped) })}
+        </Badge>
+        <Badge tone="warning">
+          {t("transfer.chipChanged", { count: formatNumber(report.summary.mapped_with_changes) })}
+        </Badge>
+        <Badge tone="neutral">
+          {t("transfer.chipSkipped", { count: formatNumber(report.summary.skipped) })}
+        </Badge>
+        <Badge tone="info">
+          {t("transfer.chipCreated", { count: formatNumber(report.summary.created) })}
+        </Badge>
         {report.summary.overwritten > 0 ? (
-          <Badge tone="info">Overwritten: {report.summary.overwritten}</Badge>
+          <Badge tone="info">
+            {t("transfer.chipOverwritten", { count: formatNumber(report.summary.overwritten) })}
+          </Badge>
         ) : null}
       </div>
 
       {report.report.warnings.length > 0 ? (
         <div className="banner banner-warning stack-sm" role="status">
-          <strong>Warnings</strong>
+          <strong>{t("transfer.warningsHeading")}</strong>
           <ul className="reason-list">
             {report.report.warnings.map((w, i) => (
               <li key={i}>{w}</li>
@@ -186,14 +208,14 @@ function ReportTable({ report }: { report: ImportReport }) {
       ) : null}
 
       {items.length === 0 ? (
-        <EmptyState title="Nothing to import" headingLevel={3}>
-          The uploaded input contained no watches, channels, tags, or settings to import.
+        <EmptyState title={t("transfer.nothingToImportTitle")} headingLevel={3}>
+          {t("transfer.nothingToImportBody")}
         </EmptyState>
       ) : (
         <>
           <div className="filter-bar">
             <Select
-              label="Filter items by status"
+              label={t("transfer.filterByStatus")}
               value={filter}
               options={STATUS_FILTER_OPTIONS}
               onChange={(e) => {
@@ -202,10 +224,10 @@ function ReportTable({ report }: { report: ImportReport }) {
             />
           </div>
           {visible.length === 0 ? (
-            <p className="muted">No items match the selected filter.</p>
+            <p className="muted">{t("transfer.noMatchingItems")}</p>
           ) : (
             <Table
-              caption="Import items"
+              caption={t("transfer.importItemsCaption")}
               captionHidden
               columns={columns}
               rows={visible}
@@ -237,11 +259,11 @@ function ExportPanel() {
   return (
     <section className="card stack-sm" aria-labelledby="export-h">
       <h2 id="export-h" className="section-title">
-        Export workspace
+        {t("transfer.exportHeading")}
       </h2>
       <p className="muted">
-        Download a <code>lookout-export</code> JSON file. Secrets (channel signing keys, request
-        header values, request bodies, passwords, and API tokens) are never exported.
+        {t("transfer.exportIntroPrefix")} <code>lookout-export</code>{" "}
+        {t("transfer.exportIntroSuffix")}
       </p>
       <div className="stack-sm">
         {EXPORT_SECTIONS.map((sec) => (
@@ -264,18 +286,21 @@ function ExportPanel() {
           onClick={() => {
             exportMut.mutate(sections, {
               onSuccess: (filename) => {
-                toast.push({ tone: "success", message: `Export downloaded (${filename}).` });
+                toast.push({
+                  tone: "success",
+                  message: t("transfer.exportSuccess", { filename }),
+                });
               },
               onError: (err) => {
                 toast.push({
                   tone: "error",
-                  message: `Could not export workspace: ${err.message}`,
+                  message: t("transfer.exportFailed", { message: err.message }),
                 });
               },
             });
           }}
         >
-          Download export
+          {t("transfer.downloadExport")}
         </Button>
       </div>
     </section>
@@ -331,9 +356,7 @@ function ImportWizard() {
   function runPreview() {
     if (!hasInput()) {
       setInputError(
-        source === "bulk"
-          ? "Paste URLs, CSV rows, or OPML content before previewing."
-          : "Choose a file or paste export JSON before previewing.",
+        source === "bulk" ? t("transfer.bulkInputRequired") : t("transfer.fileInputRequired"),
       );
       return;
     }
@@ -378,12 +401,17 @@ function ImportWizard() {
           setStep(5);
           toast.push({
             tone: "success",
-            message: `Import finished: ${report.summary.created} created, ${report.summary.overwritten} overwritten, ${report.summary.skipped} skipped.`,
+            message: t("transfer.importFinishedToast", {
+              created: formatNumber(report.summary.created),
+              overwritten: formatNumber(report.summary.overwritten),
+              skipped: formatNumber(report.summary.skipped),
+            }),
           });
         },
         onError: (err) => {
-          setInputError(formatImportError(err));
-          toast.push({ tone: "error", message: `Import failed: ${formatImportError(err)}` });
+          const msg = formatImportError(err);
+          setInputError(msg);
+          toast.push({ tone: "error", message: t("transfer.importFailedToast", { message: msg }) });
         },
       },
     );
@@ -414,10 +442,10 @@ function ImportWizard() {
   return (
     <section className="card stack" aria-labelledby="import-h">
       <h2 id="import-h" className="section-title">
-        Import wizard
+        {t("transfer.wizardHeading")}
       </h2>
 
-      <ol className="stepper" aria-label="Import steps">
+      <ol className="stepper" aria-label={t("transfer.stepsAria")}>
         {STEP_LABELS.map((s) => (
           <li
             key={s.step}
@@ -438,7 +466,7 @@ function ImportWizard() {
       {step === 1 ? (
         <div className="stack-sm">
           <fieldset className="source-fieldset stack-sm">
-            <legend className="field-label">Choose an import source</legend>
+            <legend className="field-label">{t("transfer.chooseSourceLegend")}</legend>
             <label className="source-option">
               <input
                 type="radio"
@@ -450,8 +478,9 @@ function ImportWizard() {
                 }}
               />
               <span>
-                <strong>Lookout export JSON</strong> — restore watches, channels, tags, and
-                retention settings from a <code>lookout-export</code> file.
+                <strong>{t("transfer.sourceLookoutName")}</strong>{" "}
+                {t("transfer.sourceLookoutPrefix")} <code>lookout-export</code>{" "}
+                {t("transfer.sourceLookoutSuffix")}
               </span>
             </label>
             <label className="source-option">
@@ -465,8 +494,8 @@ function ImportWizard() {
                 }}
               />
               <span>
-                <strong>changedetection.io</strong> — import <code>url-watches.json</code> or a
-                changedetection.io backup <code>.zip</code>.
+                <strong>{t("transfer.sourceCdName")}</strong> {t("transfer.sourceCdPrefix")}{" "}
+                <code>url-watches.json</code> {t("transfer.sourceCdMiddle")} <code>.zip</code>.
               </span>
             </label>
             <label className="source-option">
@@ -480,8 +509,7 @@ function ImportWizard() {
                 }}
               />
               <span>
-                <strong>Bulk URLs</strong> — add many watches at once from a plain URL list, CSV, or
-                OPML file.
+                <strong>{t("transfer.sourceBulkName")}</strong> {t("transfer.sourceBulkBody")}
               </span>
             </label>
           </fieldset>
@@ -493,7 +521,7 @@ function ImportWizard() {
                 setStep(2);
               }}
             >
-              Continue
+              {t("common.continue")}
             </Button>
           </div>
         </div>
@@ -510,7 +538,7 @@ function ImportWizard() {
           {source === "bulk" ? (
             <>
               <Select
-                label="Bulk format"
+                label={t("transfer.bulkFormatLabel")}
                 value={bulkFormat}
                 options={BULK_FORMAT_OPTIONS}
                 onChange={(e) => {
@@ -518,7 +546,7 @@ function ImportWizard() {
                 }}
               />
               <Select
-                label="Default check interval"
+                label={t("transfer.defaultIntervalLabel")}
                 value={bulkInterval}
                 options={INTERVAL_PRESETS.map((p) => ({ value: p.value, label: p.label }))}
                 onChange={(e) => {
@@ -526,9 +554,9 @@ function ImportWizard() {
                 }}
               />
               <Input
-                label="Default tags (comma-separated)"
-                hint="Optional. Created automatically if they do not exist yet."
-                placeholder="Production, Imported"
+                label={t("transfer.defaultTagsLabel")}
+                hint={t("transfer.defaultTagsHint")}
+                placeholder={t("transfer.defaultTagsPlaceholder")}
                 value={bulkTags}
                 onChange={(e) => {
                   setBulkTags(e.target.value);
@@ -536,9 +564,9 @@ function ImportWizard() {
               />
               <Field
                 id="bulk-content"
-                label="URLs / CSV / OPML content"
+                label={t("transfer.bulkContentLabel")}
                 required
-                hint="Paste your list, CSV, or OPML document below, or upload a file."
+                hint={t("transfer.bulkContentHint")}
               >
                 {(props) => (
                   <textarea
@@ -554,7 +582,7 @@ function ImportWizard() {
                   />
                 )}
               </Field>
-              <Field id="bulk-file" label="Or load from file">
+              <Field id="bulk-file" label={t("transfer.loadFromFile")}>
                 {(props) => (
                   <input
                     {...props}
@@ -575,8 +603,8 @@ function ImportWizard() {
           ) : (
             <>
               <Select
-                label="Conflict policy"
-                hint="Controls what happens when a watch with the same URL already exists."
+                label={t("transfer.conflictPolicyLabel")}
+                hint={t("transfer.conflictPolicyHint")}
                 value={conflictPolicy}
                 options={CONFLICT_OPTIONS}
                 onChange={(e) => {
@@ -586,9 +614,7 @@ function ImportWizard() {
               <Field
                 id="import-file"
                 label={
-                  source === "lookout"
-                    ? "Lookout export file (.json)"
-                    : "changedetection.io file (url-watches.json or backup .zip)"
+                  source === "lookout" ? t("transfer.lookoutFileLabel") : t("transfer.cdFileLabel")
                 }
               >
                 {(props) => (
@@ -605,8 +631,8 @@ function ImportWizard() {
               </Field>
               <Field
                 id="import-paste"
-                label="Or paste JSON directly"
-                hint="Optional if you selected a file above."
+                label={t("transfer.pasteJsonLabel")}
+                hint={t("transfer.pasteJsonHint")}
               >
                 {(props) => (
                   <textarea
@@ -631,10 +657,10 @@ function ImportWizard() {
                 setStep(1);
               }}
             >
-              Back
+              {t("common.back")}
             </Button>
             <Button variant="primary" loading={runImport.isPending} onClick={runPreview}>
-              Preview import (dry run)
+              {t("transfer.previewButton")}
             </Button>
           </div>
         </div>
@@ -642,10 +668,7 @@ function ImportWizard() {
 
       {step === 3 && previewReport ? (
         <div className="stack-sm">
-          <p className="muted">
-            Dry run complete. Nothing has been created or modified yet. Review the planned actions
-            below before confirming.
-          </p>
+          <p className="muted">{t("transfer.dryRunCompleteNotice")}</p>
           <ReportTable report={previewReport} />
           <div className="row">
             <Button
@@ -653,7 +676,7 @@ function ImportWizard() {
                 setStep(2);
               }}
             >
-              Back
+              {t("common.back")}
             </Button>
             <Button
               variant="primary"
@@ -663,7 +686,7 @@ function ImportWizard() {
                 setStep(4);
               }}
             >
-              Proceed to confirm
+              {t("transfer.proceedToConfirm")}
             </Button>
           </div>
         </div>
@@ -677,12 +700,15 @@ function ImportWizard() {
             </div>
           ) : null}
           <div className="banner banner-warning" role="status">
-            <strong>Confirm import</strong>
+            <strong>{t("transfer.confirmHeading")}</strong>
             <p>
-              This will create {previewReport.summary.created} item(s) and overwrite{" "}
-              {previewReport.summary.overwritten} item(s) ({previewReport.summary.skipped} skipped)
-              using conflict policy <code>{previewReport.conflict_policy}</code>. Imported alert
-              channels start disabled until you set their signing secret.
+              {t("transfer.confirmBodyPrefix", {
+                created: formatNumber(previewReport.summary.created),
+                overwritten: formatNumber(previewReport.summary.overwritten),
+                skipped: formatNumber(previewReport.summary.skipped),
+              })}{" "}
+              <code>{previewReport.conflict_policy}</code>
+              {t("transfer.confirmBodySuffix")}
             </p>
           </div>
           <div className="row">
@@ -692,10 +718,10 @@ function ImportWizard() {
                 setStep(3);
               }}
             >
-              Back to preview
+              {t("transfer.backToPreview")}
             </Button>
             <Button variant="primary" loading={runImport.isPending} onClick={runRealImport}>
-              Run import
+              {t("transfer.runImport")}
             </Button>
           </div>
         </div>
@@ -704,17 +730,18 @@ function ImportWizard() {
       {step === 5 && finalReport ? (
         <div className="stack-sm">
           <div className="banner banner-info" role="status">
-            <strong>Import complete.</strong> Job ID: <code>{finalReport.id}</code>.
+            <strong>{t("transfer.completeLead")}</strong> {t("transfer.jobIdLabel")}{" "}
+            <code>{finalReport.id}</code>.
           </div>
           <ReportTable report={finalReport} />
           <div className="row">
             <Button loading={downloadReport.isPending} onClick={handleDownloadFinal}>
-              Download report
+              {t("transfer.downloadReport")}
             </Button>
             <Link to="/watches" variant="button" className="btn-primary">
-              Go to watches
+              {t("queue.emptyAction")}
             </Link>
-            <Button onClick={resetWizard}>Start another import</Button>
+            <Button onClick={resetWizard}>{t("transfer.startAnother")}</Button>
           </div>
         </div>
       ) : null}
@@ -732,33 +759,41 @@ function RecentImportJobs() {
   const columns: Column<ImportJobSummary>[] = [
     {
       key: "created_at",
-      label: "Date",
-      header: "Date",
+      label: t("transfer.colDate"),
+      header: t("transfer.colDate"),
       rowHeader: true,
       cell: (j) => <Time value={j.created_at} mode="absolute" />,
     },
     {
       key: "source",
-      label: "Source",
-      header: "Source",
+      label: t("transfer.colSource"),
+      header: t("transfer.colSource"),
       cell: (j) => (
         <span className="row">
           <code>{j.source}</code>
-          {j.dry_run ? <Badge tone="neutral">dry run</Badge> : <Badge tone="info">applied</Badge>}
+          {j.dry_run ? (
+            <Badge tone="neutral">{t("transfer.dryRunBadge")}</Badge>
+          ) : (
+            <Badge tone="info">{t("transfer.appliedBadge")}</Badge>
+          )}
         </span>
       ),
     },
     {
       key: "summary",
-      label: "Summary",
-      header: "Summary",
+      label: t("transfer.colSummary"),
+      header: t("transfer.colSummary"),
       cell: (j) =>
-        `${j.summary.created} created, ${j.summary.overwritten} overwritten, ${j.summary.skipped} skipped`,
+        t("transfer.jobSummary", {
+          created: formatNumber(j.summary.created),
+          overwritten: formatNumber(j.summary.overwritten),
+          skipped: formatNumber(j.summary.skipped),
+        }),
     },
     {
       key: "actions",
-      label: "Actions",
-      header: "Actions",
+      label: t("common.actions"),
+      header: t("common.actions"),
       cell: (j) => (
         <span className="row">
           <Button
@@ -767,7 +802,7 @@ function RecentImportJobs() {
               setSelectedJobId(j.id);
             }}
           >
-            View report
+            {t("transfer.viewReport")}
           </Button>
           <Button
             size="sm"
@@ -777,13 +812,13 @@ function RecentImportJobs() {
                 onError: (err) => {
                   toast.push({
                     tone: "error",
-                    message: `Could not download report: ${err.message}`,
+                    message: t("transfer.downloadReportFailed", { message: err.message }),
                   });
                 },
               });
             }}
           >
-            Download
+            {t("common.download")}
           </Button>
         </span>
       ),
@@ -793,21 +828,21 @@ function RecentImportJobs() {
   return (
     <section className="card stack-sm" aria-labelledby="jobs-h">
       <h2 id="jobs-h" className="section-title">
-        Recent import jobs
+        {t("transfer.recentJobsHeading")}
       </h2>
       {jobsQuery.isPending ? (
-        <Skeleton rows={3} label="Loading import jobs" />
+        <Skeleton rows={3} label={t("transfer.loadingJobs")} />
       ) : jobsQuery.isError ? (
         <ErrorState
-          title="Could not load import jobs"
+          title={t("transfer.jobsErrorTitle")}
           error={jobsQuery.error}
           onRetry={() => void jobsQuery.refetch()}
         />
       ) : jobsQuery.data.length === 0 ? (
-        <p className="muted">No import runs recorded yet.</p>
+        <p className="muted">{t("transfer.noJobsYet")}</p>
       ) : (
         <Table
-          caption="Recent import jobs"
+          caption={t("transfer.recentJobsHeading")}
           captionHidden
           columns={columns}
           rows={jobsQuery.data}
@@ -817,7 +852,7 @@ function RecentImportJobs() {
 
       <Dialog
         open={Boolean(selectedJobId)}
-        title="Import job report"
+        title={t("transfer.reportDialogTitle")}
         onClose={() => {
           setSelectedJobId(null);
         }}
@@ -827,15 +862,15 @@ function RecentImportJobs() {
               setSelectedJobId(null);
             }}
           >
-            Close
+            {t("common.close")}
           </Button>
         }
       >
         {jobDetail.isPending ? (
-          <Skeleton rows={4} label="Loading import report" />
+          <Skeleton rows={4} label={t("transfer.loadingReport")} />
         ) : jobDetail.isError ? (
           <ErrorState
-            title="Could not load import report"
+            title={t("transfer.reportErrorTitle")}
             error={jobDetail.error}
             onRetry={() => void jobDetail.refetch()}
           />
@@ -848,16 +883,13 @@ function RecentImportJobs() {
 }
 
 export function ImportExportPage() {
-  useDocumentTitle("Import & export");
+  useDocumentTitle(t("transfer.title"));
   const session = useContext(SessionContext);
   const canEdit = session?.role !== "viewer";
 
   return (
     <>
-      <PageHeader
-        title="Import & export"
-        description="Back up your workspace or import watches from Lookout, changedetection.io, CSV, or OPML."
-      />
+      <PageHeader title={t("transfer.title")} description={t("transfer.description")} />
       <div className="stack">
         <ExportPanel />
         {canEdit ? (
@@ -865,9 +897,9 @@ export function ImportExportPage() {
         ) : (
           <section className="card" aria-labelledby="import-ro-h">
             <h2 id="import-ro-h" className="section-title">
-              Import
+              {t("transfer.importReadOnlyHeading")}
             </h2>
-            <p className="muted">Only workspace editors and owners can import configuration.</p>
+            <p className="muted">{t("transfer.importReadOnlyBody")}</p>
           </section>
         )}
         <RecentImportJobs />

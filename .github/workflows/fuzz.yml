@@ -1,0 +1,161 @@
+name: fuzz
+
+# Scheduled cargo-fuzz runs for untrusted HTML parsing, CSS/XPath filtering and
+# defacement signal rules (#151). Fuzzing itself runs in an isolated job with
+# read-only permissions and no secrets; a separate follow-up job files an issue
+# when a scheduled or manual run finds a crash.
+
+on:
+  schedule:
+    - cron: "17 4 * * 0"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Max total fuzzing time per target in seconds"
+        required: false
+        default: "120"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - html_parse
+          - html_filter
+          - signals_evaluate
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install nightly Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install nightly --profile minimal
+          rustup run nightly rustc --version
+
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        with:
+          tool: cargo-fuzz
+
+      - name: Cache fuzz build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: backend/fuzz
+          shared-key: backend-fuzz
+
+      - name: Run fuzz target
+        env:
+          TARGET: ${{ matrix.target }}
+          FUZZ_SECONDS_RAW: ${{ inputs.seconds || '120' }}
+        run: |
+          set -euo pipefail
+          case "$FUZZ_SECONDS_RAW" in
+            ''|*[!0-9]*)
+              echo "::error::seconds input must be a positive integer"
+              exit 1
+              ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/corpus-$TARGET"
+          cargo +nightly fuzz run "$TARGET" \
+            "$RUNNER_TEMP/corpus-$TARGET" \
+            "fuzz/corpus/$TARGET" \
+            -- \
+            "-max_total_time=$FUZZ_SECONDS_RAW" \
+            -max_len=65536
+
+      - name: Upload crash artefacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: backend/fuzz/artifacts/${{ matrix.target }}
+          retention-days: 30
+          if-no-files-found: ignore
+
+  file-issue:
+    name: file issue on crash
+    needs: fuzz
+    if: failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Download crash artefacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: crash-artefacts
+          pattern: fuzz-crash-*
+        continue-on-error: true
+
+      - name: Create or update crash issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          artefacts="None uploaded (build or runner failure)."
+          if [ -d crash-artefacts ]; then
+            found=$(find crash-artefacts -type f | sort || true)
+            if [ -n "$found" ]; then
+              artefacts="$found"
+            fi
+          fi
+
+          title="fuzz: crash detected in scheduled fuzz run"
+          body=$(cat <<EOF
+          A scheduled or manual fuzz run failed on commit \`${COMMIT_SHA}\`.
+
+          - Workflow run: ${RUN_URL}
+          - Crash artefacts:
+          \`\`\`
+          ${artefacts}
+          \`\`\`
+
+          Download the \`fuzz-crash-*\` artefact from the workflow run and reproduce locally from \`backend/\`:
+
+          \`\`\`bash
+          cargo +nightly fuzz run <target> <path-to-crash-file>
+          \`\`\`
+          EOF
+          )
+
+          existing=$(gh issue list \
+            --repo "$GITHUB_REPOSITORY" \
+            --state open \
+            --search "\"${title}\" in:title" \
+            --json number \
+            --jq '.[0].number // empty')
+
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$title" \
+              --label "security" \
+              --label "testing" \
+              --body "$body"
+          fi

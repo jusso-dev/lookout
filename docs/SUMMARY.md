@@ -31,6 +31,7 @@
 - [Architecture](architecture.md)
 - [Frontend](frontend.md)
 - [Testing strategy](testing.md)
+- [Load testing](load-testing.md)
 - [ADR 0001: API conventions](adr/0001-api-conventions.md)
 - [ADR 0002: Single backend binary](adr/0002-single-binary.md)
 - [ADR 0003: Postgres only](adr/0003-postgres-only.md)

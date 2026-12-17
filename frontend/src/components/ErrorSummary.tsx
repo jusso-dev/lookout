@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { t } from "../i18n";
 
 export interface ErrorSummaryItem {
   /** id of the control to focus. */
@@ -22,7 +23,7 @@ export interface ErrorSummaryProps {
 export function ErrorSummary({
   errors,
   focusKey,
-  title = "There is a problem",
+  title = t("common.errorSummaryTitle"),
   onSelectField,
 }: ErrorSummaryProps) {
   const ref = useRef<HTMLDivElement>(null);

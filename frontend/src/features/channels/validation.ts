@@ -5,6 +5,7 @@ import {
   type ChannelUpdateInput,
   type Severity,
 } from "../../api/types";
+import { t } from "../../i18n";
 import { validateUrl } from "../watches/validation";
 
 export const MIN_SECRET = 16;
@@ -59,23 +60,23 @@ function isEmailAddress(value: string): boolean {
 /** Mirrors the API: URL + secret for webhooks, recipient addresses for email. */
 export function validateChannel(v: ChannelFormValues, needSecret: boolean): ChannelErrors {
   const errors: ChannelErrors = {};
-  if (v.name.trim().length > 200) errors.name = "Name must be 200 characters or fewer";
+  if (v.name.trim().length > 200) errors.name = t("validation.nameTooLong", { max: 200 });
   if (v.kind === "email") {
     const recipients = parseRecipients(v.to);
     if (recipients.length === 0) {
-      errors.to = "Enter at least one recipient email address";
+      errors.to = t("validation.recipientsRequired");
     } else if (recipients.some((addr) => !isEmailAddress(addr))) {
-      errors.to = "Enter valid email addresses separated by commas or new lines";
+      errors.to = t("validation.recipientsInvalid");
     }
     return errors;
   }
   const url = validateUrl(v.url);
   if (url) errors.url = url;
   if (v.secret || needSecret) {
-    if (!v.secret) errors.secret = "Enter a signing secret";
+    if (!v.secret) errors.secret = t("validation.secretRequired");
     else if (v.secret.length < MIN_SECRET || v.secret.length > MAX_SECRET) {
-      errors.secret = `Secret must be ${MIN_SECRET} to ${MAX_SECRET} characters`;
-    } else if (/\s/.test(v.secret)) errors.secret = "Secret must not contain spaces";
+      errors.secret = t("validation.secretLength", { min: MIN_SECRET, max: MAX_SECRET });
+    } else if (/\s/.test(v.secret)) errors.secret = t("validation.secretSpaces");
   }
   return errors;
 }

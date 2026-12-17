@@ -3,6 +3,7 @@ import { useNavigate } from "react-router";
 import { Button } from "../../components/Button";
 import { Link } from "../../components/Link";
 import { useToast } from "../../components/toast-context";
+import { t } from "../../i18n";
 import { describeError } from "../../lib/errors";
 import { useLogout, useMe, useSwitchWorkspace } from "./hooks";
 import { SessionContext } from "./session-context";
@@ -25,7 +26,7 @@ function SignedInMenu() {
     <div className="account-menu">
       {workspaces.length > 1 && me.data ? (
         <label className="theme-menu">
-          <span className="theme-menu-label">Workspace</span>
+          <span className="theme-menu-label">{t("auth.workspace")}</span>
           <select
             className="select select-compact"
             value={me.data.workspace.id}
@@ -33,7 +34,10 @@ function SignedInMenu() {
             onChange={(e) => {
               switchWs.mutate(e.target.value, {
                 onSuccess: (s) => {
-                  toast.push({ tone: "info", message: `Switched to ${s.workspace?.name ?? ""}.` });
+                  toast.push({
+                    tone: "info",
+                    message: t("auth.switchedWorkspace", { name: s.workspace?.name ?? "" }),
+                  });
                   void navigate("/");
                 },
                 onError: (err) => {
@@ -50,7 +54,7 @@ function SignedInMenu() {
           </select>
         </label>
       ) : null}
-      <Link to="/account">Account</Link>
+      <Link to="/account">{t("auth.account")}</Link>
       <Button
         size="sm"
         variant="ghost"
@@ -59,7 +63,7 @@ function SignedInMenu() {
           logout.mutate(undefined, { onSettled: () => void navigate("/login") });
         }}
       >
-        Sign out
+        {t("auth.signOut")}
       </Button>
     </div>
   );

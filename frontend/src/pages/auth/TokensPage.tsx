@@ -17,27 +17,33 @@ import { useToast } from "../../components/toast-context";
 import { useCreateToken, useRevokeToken, useTokens } from "../../features/auth/hooks";
 import { useFormErrors } from "../../features/auth/form";
 import { useCurrentSession } from "../../features/auth/session-context";
+import { t, type MessageKey } from "../../i18n";
 import { describeError } from "../../lib/errors";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
 
 const ROLE_RANK: Record<Role, number> = { viewer: 0, editor: 1, owner: 2 };
+const ROLE_KEY: Record<Role, MessageKey> = {
+  viewer: "role.viewer",
+  editor: "role.editor",
+  owner: "role.owner",
+};
 const EXPIRY_OPTIONS = [
-  { value: "30", label: "30 days" },
-  { value: "90", label: "90 days" },
-  { value: "365", label: "1 year" },
-  { value: "never", label: "Never" },
+  { value: "30", label: t("tokens.expiry30") },
+  { value: "90", label: t("tokens.expiry90") },
+  { value: "365", label: t("tokens.expiry365") },
+  { value: "never", label: t("common.never") },
 ] as const;
 
 export function TokensPage() {
-  useDocumentTitle("API tokens");
+  useDocumentTitle(t("tokens.title"));
   const tokens = useTokens();
   const [created, setCreated] = useState<CreatedToken | null>(null);
   return (
     <>
       <PageHeader
-        title="API tokens"
-        description="Tokens let scripts call the Lookout API as you, in this workspace. Send them as Authorization: Bearer <token>."
-        back={<Link to="/account">Back to account</Link>}
+        title={t("tokens.title")}
+        description={t("tokens.description")}
+        back={<Link to="/account">{t("members.backToAccount")}</Link>}
       />
       <div className="stack">
         {created ? (
@@ -51,10 +57,10 @@ export function TokensPage() {
         <CreateTokenForm onCreated={setCreated} />
         <section aria-labelledby="tokens-h" className="stack-sm">
           <h2 id="tokens-h" className="section-title">
-            Your tokens
+            {t("tokens.yourTokensHeading")}
           </h2>
           {tokens.isPending ? (
-            <Skeleton rows={3} label="Loading tokens" />
+            <Skeleton rows={3} label={t("tokens.loading")} />
           ) : tokens.isError ? (
             <ErrorState
               error={tokens.error}
@@ -62,8 +68,8 @@ export function TokensPage() {
               retrying={tokens.isFetching}
             />
           ) : tokens.data.items.length === 0 ? (
-            <EmptyState title="No tokens yet" headingLevel={3}>
-              Create one above to use the API from scripts or CI.
+            <EmptyState title={t("tokens.emptyTitle")} headingLevel={3}>
+              {t("tokens.emptyBody")}
             </EmptyState>
           ) : (
             <TokenTable tokens={tokens.data.items} />
@@ -79,14 +85,13 @@ function NewTokenNotice({ token, onDone }: { token: CreatedToken; onDone: () => 
   return (
     <section className="banner banner-warning stack-sm" aria-labelledby="new-token-h">
       <h2 id="new-token-h" className="section-title">
-        Copy your new token now
+        {t("tokens.copyHeading")}
       </h2>
       <p>
-        This is the only time <strong>{token.name}</strong> is shown. Lookout keeps only a hash, so
-        it cannot be displayed again.
+        {t("tokens.copyBodyPrefix")} <strong>{token.name}</strong> {t("tokens.copyBodySuffix")}
       </p>
       <Input
-        label="Token"
+        label={t("tokens.tokenLabel")}
         readOnly
         value={token.secret}
         className="mono"
@@ -103,12 +108,12 @@ function NewTokenNotice({ token, onDone }: { token: CreatedToken; onDone: () => 
             });
           }}
         >
-          {copied ? "Copied" : "Copy token"}
+          {copied ? t("tokens.copied") : t("tokens.copyButton")}
         </Button>
-        <Button onClick={onDone}>I have saved it</Button>
+        <Button onClick={onDone}>{t("tokens.savedButton")}</Button>
       </div>
       <p role="status" className="visually-hidden">
-        {copied ? "Token copied to the clipboard" : ""}
+        {copied ? t("tokens.copiedStatus") : ""}
       </p>
     </section>
   );
@@ -128,11 +133,11 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
   });
   const roleOptions = (["viewer", "editor", "owner"] as const)
     .filter((r) => ROLE_RANK[r] <= ROLE_RANK[myRole])
-    .map((r) => ({ value: r, label: r.charAt(0).toUpperCase() + r.slice(1) }));
+    .map((r) => ({ value: r, label: t(ROLE_KEY[r]) }));
 
   const onSubmit = (e: SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!form.check({ name: name.trim() ? undefined : "Enter a name for the token" })) return;
+    if (!form.check({ name: name.trim() ? undefined : t("tokens.nameRequired") })) return;
     create.mutate(
       {
         name: name.trim(),
@@ -140,9 +145,9 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
         ...(expiry === "never" ? {} : { expires_in_days: Number(expiry) }),
       },
       {
-        onSuccess: (t) => {
+        onSuccess: (tok) => {
           setName("");
-          onCreated(t);
+          onCreated(tok);
         },
         onError: form.fail,
       },
@@ -152,14 +157,14 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
   return (
     <section className="card stack-sm" aria-labelledby="create-token-h">
       <h2 id="create-token-h" className="section-title">
-        Create a token
+        {t("tokens.createHeading")}
       </h2>
       <ErrorSummary errors={form.summary} focusKey={form.focusKey} />
       <form className="stack" noValidate onSubmit={onSubmit}>
         <Input
           id="token-name"
-          label="Name"
-          hint="What uses it, for example “CI deploy check”."
+          label={t("account.nameLabel")}
+          hint={t("tokens.nameHint")}
           value={name}
           maxLength={100}
           error={form.errors.name}
@@ -169,8 +174,8 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
         />
         <Select
           id="token-role"
-          label="Access"
-          hint="A token can never do more than your own role."
+          label={t("tokens.accessLabel")}
+          hint={t("tokens.accessHint")}
           value={role}
           options={roleOptions}
           error={form.errors.role}
@@ -180,7 +185,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
         />
         <Select
           id="token-expiry"
-          label="Expires after"
+          label={t("tokens.expiresAfterLabel")}
           value={expiry}
           options={EXPIRY_OPTIONS}
           error={form.errors.expires_in_days}
@@ -190,7 +195,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
         />
         <div>
           <Button type="submit" variant="primary" loading={create.isPending}>
-            Create token
+            {t("tokens.createButton")}
           </Button>
         </div>
       </form>
@@ -198,11 +203,12 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
   );
 }
 
-function tokenStatus(t: ApiToken) {
-  if (t.revoked_at) return <Badge tone="neutral">Revoked</Badge>;
-  if (t.expires_at && new Date(t.expires_at) <= new Date())
-    return <Badge tone="warning">Expired</Badge>;
-  return <Badge tone="success">Active</Badge>;
+function tokenStatus(tok: ApiToken) {
+  if (tok.revoked_at) return <Badge tone="neutral">{t("tokens.statusRevoked")}</Badge>;
+  if (tok.expires_at && new Date(tok.expires_at) <= new Date()) {
+    return <Badge tone="warning">{t("tokens.statusExpired")}</Badge>;
+  }
+  return <Badge tone="success">{t("tokens.statusActive")}</Badge>;
 }
 
 function TokenTable({ tokens }: { tokens: ApiToken[] }) {
@@ -212,47 +218,65 @@ function TokenTable({ tokens }: { tokens: ApiToken[] }) {
   return (
     <>
       <Table<ApiToken>
-        caption="Your API tokens"
+        caption={t("tokens.tableCaption")}
         captionHidden
         rows={tokens}
-        rowKey={(t) => t.id}
+        rowKey={(tok) => tok.id}
         columns={[
-          { key: "name", header: "Name", label: "Name", rowHeader: true, cell: (t) => t.name },
+          {
+            key: "name",
+            header: t("account.nameLabel"),
+            label: t("account.nameLabel"),
+            rowHeader: true,
+            cell: (tok) => tok.name,
+          },
           {
             key: "prefix",
-            header: "Token",
-            label: "Token",
-            cell: (t) => <code>{t.prefix}…</code>,
+            header: t("tokens.tokenLabel"),
+            label: t("tokens.tokenLabel"),
+            cell: (tok) => <code>{tok.prefix}…</code>,
           },
-          { key: "role", header: "Access", label: "Access", cell: (t) => t.role },
+          {
+            key: "role",
+            header: t("tokens.accessLabel"),
+            label: t("tokens.accessLabel"),
+            cell: (tok) => tok.role,
+          },
           {
             key: "used",
-            header: "Last used",
-            label: "Last used",
-            cell: (t) => <Time value={t.last_used_at} />,
+            header: t("tokens.colLastUsed"),
+            label: t("tokens.colLastUsed"),
+            cell: (tok) => <Time value={tok.last_used_at} />,
           },
           {
             key: "expires",
-            header: "Expires",
-            label: "Expires",
-            cell: (t) => <Time value={t.expires_at} empty="Never" mode="absolute" />,
+            header: t("tokens.colExpires"),
+            label: t("tokens.colExpires"),
+            cell: (tok) => (
+              <Time value={tok.expires_at} empty={t("common.never")} mode="absolute" />
+            ),
           },
-          { key: "status", header: "Status", label: "Status", cell: tokenStatus },
+          {
+            key: "status",
+            header: t("common.status"),
+            label: t("common.status"),
+            cell: tokenStatus,
+          },
           {
             key: "actions",
-            header: <span className="visually-hidden">Actions</span>,
-            label: "Actions",
-            cell: (t) =>
-              t.revoked_at ? null : (
+            header: <span className="visually-hidden">{t("common.actions")}</span>,
+            label: t("common.actions"),
+            cell: (tok) =>
+              tok.revoked_at ? null : (
                 <Button
                   size="sm"
                   variant="danger"
-                  aria-label={`Revoke ${t.name}`}
+                  aria-label={t("tokens.revokeAria", { name: tok.name })}
                   onClick={() => {
-                    setConfirm(t);
+                    setConfirm(tok);
                   }}
                 >
-                  Revoke
+                  {t("tokens.revoke")}
                 </Button>
               ),
           },
@@ -260,9 +284,9 @@ function TokenTable({ tokens }: { tokens: ApiToken[] }) {
       />
       <ConfirmDialog
         open={confirm !== null}
-        title={`Revoke ${confirm?.name ?? "token"}?`}
-        description="Anything using this token stops working at once. This cannot be undone."
-        confirmLabel="Revoke token"
+        title={t("tokens.revokeTitle", { target: confirm?.name ?? t("tokens.tokenFallback") })}
+        description={t("tokens.revokeDescription")}
+        confirmLabel={t("tokens.revokeConfirm")}
         destructive
         pending={revoke.isPending}
         onCancel={() => {
@@ -272,7 +296,10 @@ function TokenTable({ tokens }: { tokens: ApiToken[] }) {
           if (!confirm) return;
           revoke.mutate(confirm.id, {
             onSuccess: () => {
-              toast.push({ tone: "success", message: `Revoked ${confirm.name}.` });
+              toast.push({
+                tone: "success",
+                message: t("tokens.revokedToast", { name: confirm.name }),
+              });
               setConfirm(null);
             },
             onError: (err) => {

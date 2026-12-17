@@ -6,14 +6,15 @@ import type { FilterPreview, FilterPreviewInput } from "../../api/types";
 import { Button } from "../../components/Button";
 import { ErrorState } from "../../components/ErrorState";
 import { Spinner } from "../../components/Spinner";
+import { formatNumber, t } from "../../i18n";
 
 /** Characters of preview text drawn at once; the API caps at 100,000. */
 export const PREVIEW_TEXT_CHARS = 20_000;
 
 const KINDS = [
-  { key: "include_selectors", label: "Include" },
-  { key: "exclude_selectors", label: "Exclude" },
-  { key: "ignore_selectors", label: "Ignore" },
+  { key: "include_selectors", labelKey: "filterPreview.kindInclude" },
+  { key: "exclude_selectors", labelKey: "filterPreview.kindExclude" },
+  { key: "ignore_selectors", labelKey: "filterPreview.kindIgnore" },
 ] as const;
 
 export interface FilterPreviewPanelProps {
@@ -34,7 +35,7 @@ export function FilterPreviewPanel({
   input,
   validate,
   headingLevel = 3,
-  buttonLabel = "Preview filters",
+  buttonLabel = t("filterPreview.defaultButton"),
 }: FilterPreviewPanelProps) {
   const api = useApi();
   const controller = useRef<AbortController | null>(null);
@@ -73,10 +74,10 @@ export function FilterPreviewPanel({
     <section className="card stack-sm filter-preview" aria-labelledby="filter-preview-h">
       <div className="row section-head">
         <H id="filter-preview-h" className="section-title">
-          Filter preview
+          {t("filterPreview.heading")}
         </H>
         <Button size="sm" loading={preview.isPending} onClick={run}>
-          {preview.isSuccess || preview.isError ? "Run preview again" : buttonLabel}
+          {preview.isSuccess || preview.isError ? t("filterPreview.runAgain") : buttonLabel}
         </Button>
       </div>
       <div aria-live="polite" className="stack-sm">
@@ -85,13 +86,10 @@ export function FilterPreviewPanel({
             {clientError}
           </p>
         ) : preview.isIdle ? (
-          <p className="muted">
-            Fetches the page once and shows the text this watch would compare, so you can check the
-            selectors before saving.
-          </p>
+          <p className="muted">{t("filterPreview.idleHint")}</p>
         ) : preview.isPending ? (
           <p className="row">
-            <Spinner size="sm" decorative /> Fetching the page...
+            <Spinner size="sm" decorative /> {t("filterPreview.fetching")}
           </p>
         ) : preview.isError ? (
           isAbortError(preview.error) ? null : (
@@ -119,7 +117,7 @@ function PreviewError({ error, onRetry }: { error: unknown; onRetry: () => void 
   if (entries.length > 0) {
     return (
       <div role="alert" className="error-state">
-        <p className="error-title">The preview request is not valid</p>
+        <p className="error-title">{t("filterPreview.invalidRequest")}</p>
         <ul>
           {entries.map(([k, v]) => (
             <li key={k}>
@@ -132,8 +130,8 @@ function PreviewError({ error, onRetry }: { error: unknown; onRetry: () => void 
   }
   const title =
     isApiError(error) && error.status === 429
-      ? "Too many previews are running"
-      : "The preview failed";
+      ? t("filterPreview.rateLimited")
+      : t("filterPreview.failed");
   return <ErrorState title={title} error={error} onRetry={onRetry} />;
 }
 
@@ -152,10 +150,10 @@ function PreviewResult({
 }) {
   const text = data.text;
   const cut = !showAll && text.length > PREVIEW_TEXT_CHARS;
-  const counts = KINDS.flatMap(({ key, label }) =>
+  const counts = KINDS.flatMap(({ key, labelKey }) =>
     (input[key] ?? []).map((selector, i) => ({
       key: `${key}-${i}`,
-      label,
+      label: t(labelKey),
       selector,
       count: data.matches[key][i],
     })),
@@ -164,37 +162,39 @@ function PreviewResult({
     <>
       {stale ? (
         <p className="banner banner-warning">
-          <strong>The selectors changed since this preview.</strong> Run it again to update.
+          <strong>{t("filterPreview.staleLead")}</strong> {t("filterPreview.staleBody")}
         </p>
       ) : null}
       <p className="muted">
-        {data.status_code ? <span className="mono">HTTP {data.status_code}</span> : null}
+        {data.status_code ? (
+          <span className="mono">{t("common.httpStatus", { code: data.status_code })}</span>
+        ) : null}
         {data.final_url && data.final_url !== input.url ? (
           <>
             {" "}
-            from <span className="mono truncate-url">{data.final_url}</span>
+            {t("filterPreview.fromUrl")} <span className="mono truncate-url">{data.final_url}</span>
           </>
         ) : null}{" "}
-        {text.length.toLocaleString()} characters compared.
+        {t("filterPreview.charsCompared", { count: formatNumber(text.length) })}
       </p>
       {data.warnings.length > 0 ? (
         <ul className="preview-warnings">
           {data.warnings.map((w, i) => (
             <li key={i}>
-              <span className="badge badge-warning">warning</span> {w}
+              <span className="badge badge-warning">{t("common.warningBadge")}</span> {w}
             </li>
           ))}
         </ul>
       ) : null}
       {counts.length > 0 ? (
         <table className="table preview-matches">
-          <caption className="visually-hidden">Matches per selector</caption>
+          <caption className="visually-hidden">{t("filterPreview.matchesCaption")}</caption>
           <thead>
             <tr>
-              <th scope="col">Kind</th>
-              <th scope="col">Selector</th>
+              <th scope="col">{t("filterPreview.colKind")}</th>
+              <th scope="col">{t("filterPreview.colSelector")}</th>
               <th scope="col" className="num">
-                Matches
+                {t("filterPreview.colMatches")}
               </th>
             </tr>
           </thead>
@@ -206,7 +206,11 @@ function PreviewResult({
                   <code>{c.selector}</code>
                 </th>
                 <td className="num">
-                  {c.count === undefined ? "-" : c.count === 0 ? "0 (none)" : c.count}
+                  {c.count === undefined
+                    ? t("common.dash")
+                    : c.count === 0
+                      ? t("filterPreview.zeroMatches")
+                      : formatNumber(c.count)}
                 </td>
               </tr>
             ))}
@@ -216,20 +220,20 @@ function PreviewResult({
       {text ? (
         <>
           {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable region */}
-          <pre className="snapshot-text" tabIndex={0} aria-label="Text the watch would compare">
+          <pre className="snapshot-text" tabIndex={0} aria-label={t("filterPreview.textAria")}>
             {cut ? text.slice(0, PREVIEW_TEXT_CHARS) : text}
           </pre>
           {cut ? (
             <div>
               <Button size="sm" onClick={onShowAll}>
-                Show all {text.length.toLocaleString()} characters
+                {t("filterPreview.showAllChars", { count: formatNumber(text.length) })}
               </Button>
             </div>
           ) : null}
         </>
       ) : (
         <p className="muted">
-          <strong>No text.</strong> The include selectors may match nothing, or the page is empty.
+          <strong>{t("filterPreview.noTextLead")}</strong> {t("filterPreview.noTextBody")}
         </p>
       )}
     </>

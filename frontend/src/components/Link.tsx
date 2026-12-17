@@ -1,4 +1,5 @@
 import { Link as RouterLink, type LinkProps as RouterLinkProps } from "react-router";
+import { t } from "../i18n";
 
 export interface LinkProps extends RouterLinkProps {
   variant?: "default" | "button";
@@ -33,7 +34,7 @@ export function ExternalLink({ href, children, className }: ExternalLinkProps) {
   if (!safe) return <span className={className}>{children}</span>;
   return (
     <a href={href} target="_blank" rel="noopener noreferrer" className={className}>
-      {children} <span className="visually-hidden">(opens in a new tab)</span>
+      {children} <span className="visually-hidden">{t("common.opensInNewTab")}</span>
     </a>
   );
 }
