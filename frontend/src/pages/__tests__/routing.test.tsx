@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { seedDefault } from "../../test/db";
 import { server } from "../../test/server";
@@ -61,7 +61,9 @@ describe("app shell and routing", () => {
     await screen.findByRole("heading", { level: 1, name: "Review queue" });
     await user.click(screen.getByRole("link", { name: "Watches" }));
     await screen.findByRole("heading", { level: 1, name: "Watches" });
-    expect(screen.getByRole("main")).toHaveFocus();
+    await waitFor(() => {
+      expect(screen.getByRole("main")).toHaveFocus();
+    });
   });
 
   it("clears a stuck body pointer-events lock on navigation", async () => {
