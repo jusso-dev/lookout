@@ -5,6 +5,3 @@
 #
 # CVE-0000-00000 exp:2027-03-31
 # # reason: not reachable because ...; owner @jusso-dev
-
-CVE-2026-38754 exp:2027-01-31
-# reason: busybox ash ifsbreakup() DoS; Alpine 3.24 CDN currently serves 1.37.0-r32 while SecDB lists 1.37.0-r33. lookout-web runs nginx directly after startup and never passes untrusted input to ash. Remove as soon as 1.37.0-r33 reaches Alpine 3.24 main; owner @jusso-dev

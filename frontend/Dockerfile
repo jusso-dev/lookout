@@ -42,10 +42,16 @@ LABEL org.opencontainers.image.title="lookout-web" \
 USER root
 # Pick up Alpine security fixes released after the base image was built, so
 # the Trivy gate (fixable HIGH/CRITICAL) does not wait on an upstream rebuild.
+# The layer cache keys this step on the base digest and the instruction text
+# only, so without a changing stamp a cached layer keeps stale packages forever
+# (#262). CI passes a per-run APK_UPGRADE_STAMP; locally, pass any new value
+# (for example --build-arg APK_UPGRADE_STAMP="$(date +%s)") to refresh it.
 # Drop the stock site and the stock template hooks: our own render script
 # writes everything under /tmp so the root filesystem can be read-only.
+ARG APK_UPGRADE_STAMP=""
 # hadolint ignore=DL3017
-RUN apk upgrade --no-cache \
+RUN echo "apk upgrade stamp: ${APK_UPGRADE_STAMP:-none}" \
+    && apk upgrade --no-cache \
     && rm -f /etc/nginx/conf.d/default.conf \
           /docker-entrypoint.d/10-listen-on-ipv6-by-default.sh \
           /docker-entrypoint.d/20-envsubst-on-templates.sh
