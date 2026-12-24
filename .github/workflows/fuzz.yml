@@ -3,7 +3,7 @@ name: fuzz
 # Scheduled cargo-fuzz runs for untrusted HTML parsing, CSS/XPath filtering and
 # defacement signal rules (#151). Fuzzing itself runs in an isolated job with
 # read-only permissions and no secrets; a separate follow-up job files an issue
-# when a scheduled or manual run finds a crash.
+# when a scheduled or manual run finds a crash, or fails before it can fuzz.
 
 on:
   schedule:
@@ -30,6 +30,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      # The prebuilt cargo-fuzz binary is a musl build and defaults to fuzzing
+      # its own target, but sanitizers cannot link a static libc (#253).
+      FUZZ_TRIPLE: x86_64-unknown-linux-gnu
     strategy:
       fail-fast: false
       matrix:
@@ -63,6 +67,11 @@ jobs:
           workspaces: backend/fuzz
           shared-key: backend-fuzz
 
+      - name: Build fuzz target
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo +nightly fuzz build --target "$FUZZ_TRIPLE" "$TARGET"
+
       - name: Run fuzz target
         env:
           TARGET: ${{ matrix.target }}
@@ -74,7 +83,7 @@ jobs:
             exit 1
           fi
           mkdir -p "$RUNNER_TEMP/corpus-$TARGET"
-          cargo +nightly fuzz run "$TARGET" \
+          cargo +nightly fuzz run --target "$FUZZ_TRIPLE" "$TARGET" \
             "$RUNNER_TEMP/corpus-$TARGET" \
             "fuzz/corpus/$TARGET" \
             -- \
@@ -91,7 +100,7 @@ jobs:
           if-no-files-found: ignore
 
   file-issue:
-    name: file issue on crash
+    name: file issue on failure
     needs: fuzz
     if: failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
@@ -107,29 +116,27 @@ jobs:
           pattern: fuzz-crash-*
         continue-on-error: true
 
-      - name: Create or update crash issue
+      - name: Create or update fuzz issue
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          artefacts="None uploaded (build or runner failure)."
+          found=""
           if [ -d crash-artefacts ]; then
-            found=$(find crash-artefacts -type f | sort || true)
-            if [ -n "$found" ]; then
-              artefacts="$found"
-            fi
+            found=$(find crash-artefacts -type f | sort)
           fi
 
-          title="fuzz: crash detected in scheduled fuzz run"
-          body=$(cat <<EOF
-          A scheduled or manual fuzz run failed on commit \`${COMMIT_SHA}\`.
+          if [ -n "$found" ]; then
+            title="fuzz: crash detected in scheduled fuzz run"
+            body=$(cat <<EOF
+          A scheduled or manual fuzz run found a crash on commit \`${COMMIT_SHA}\`.
 
           - Workflow run: ${RUN_URL}
           - Crash artefacts:
           \`\`\`
-          ${artefacts}
+          ${found}
           \`\`\`
 
           Download the \`fuzz-crash-*\` artefact from the workflow run and reproduce locally from \`backend/\`:
@@ -139,6 +146,15 @@ jobs:
           \`\`\`
           EOF
           )
+          else
+            title="fuzz: scheduled fuzz run failed without a crash"
+            body=$(cat <<EOF
+          A scheduled or manual fuzz run failed on commit \`${COMMIT_SHA}\` without producing a crash artefact. This is usually a toolchain, build or runner failure, and the affected targets were not fuzzed.
+
+          - Workflow run: ${RUN_URL}
+          EOF
+          )
+          fi
 
           existing=$(gh issue list \
             --repo "$GITHUB_REPOSITORY" \
