@@ -1,9 +1,11 @@
 //! One check: fetch, compare with the previous version (and the trusted
 //! baseline, if set), and record the outcome.
 
+use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use futures_util::FutureExt;
 use sqlx::PgPool;
 use url::Url;
 
@@ -325,9 +327,17 @@ fn next_check(context: &Context, watch: &Claimed) -> Option<DateTime<Utc>> {
     }
 }
 
+/// The output of `work`, or `None` if it panicked. The panic hook has already
+/// logged the message and location by then.
+async fn contain_panic<F: Future>(work: F) -> Option<F::Output> {
+    AssertUnwindSafe(work).catch_unwind().await.ok()
+}
+
 /// Run the comparison pipeline (selectors, extraction, ignore options and
 /// normalisation). A page it cannot handle becomes a failed fetch, so its
 /// error is recorded instead of a change built from the unfiltered page.
+/// That includes a parser panicking on it: an escaped panic would end the
+/// check unrecorded, and the watch would be retried forever without an error.
 /// Also returns whether the include selectors matched nothing.
 async fn compare(
     mut page: Page,
@@ -352,16 +362,23 @@ async fn compare(
         ignore_case: c.ignore_case,
     };
     let raw_bytes = page.raw_bytes.take();
-    match pipeline::run_async(
+    let Some(result) = contain_panic(pipeline::run_async(
         &page.text,
         raw_bytes,
         page.content_type.as_deref(),
         &options,
         &context.analysis.html,
         context.analysis.pdf,
-    )
+    ))
     .await
-    {
+    else {
+        tracing::error!(watch_id = %watch.id, "comparison pipeline panicked");
+        return Err(FetchError::unusable(
+            &page,
+            "could not extract content: internal error while processing the page".into(),
+        ));
+    };
+    match result {
         Ok(out) => {
             if out.include_matched_nothing {
                 tracing::warn!(
@@ -1171,4 +1188,19 @@ async fn record_error(
         );
     }
     Ok(Outcome::Error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_panic_is_contained() {
+        assert_eq!(contain_panic(async { 1 }).await, Some(1));
+        let page = String::from("page");
+        let panics = async {
+            assert!(page.is_empty(), "parser bug");
+        };
+        assert_eq!(contain_panic(panics).await, None);
+    }
 }

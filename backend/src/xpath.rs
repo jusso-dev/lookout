@@ -36,7 +36,9 @@ const SLOW_AXES: &[&str] = &[
 /// Compile an XPath expression, refusing the constructs that make
 /// evaluation slow on large pages: paths inside predicates (`//a[.//b]`,
 /// `//a[count(//b) > 1]`), which run once per candidate node, and the
-/// `following`, `preceding` and other scanning axes. Anything inside string
+/// `following`, `preceding` and other scanning axes. Namespace prefixes are
+/// refused too: the copied page has no namespaces, so they could never match,
+/// and `sxd-xpath` panics on a prefix it does not know. Anything inside string
 /// literals is ignored by these checks.
 pub fn parse(expression: &str) -> Result<XPath, String> {
     let expr = expression.trim();
@@ -53,6 +55,11 @@ pub fn parse(expression: &str) -> Result<XPath, String> {
     }
     if has_nested_path(expr) {
         return Err("uses a path inside a predicate, which is not supported".into());
+    }
+    if has_namespace_prefix(expr) {
+        return Err(
+            "uses a namespace prefix, which is not supported (use the name without it)".into(),
+        );
     }
     Factory::new()
         .build(expr)
@@ -116,6 +123,12 @@ fn has_nested_path(expr: &str) -> bool {
         }
     }
     false
+}
+
+/// A `prefix:name` outside string literals: any `:` that is not part of the
+/// `::` after an axis.
+fn has_namespace_prefix(expr: &str) -> bool {
+    unquoted(expr).replace("::", " ").contains(':')
 }
 
 /// Evaluate `xpaths` against `html`, returning the matched elements of each
@@ -260,6 +273,10 @@ mod tests {
             ("//a/following::b", "following"),
             ("//div[following-sibling::div]", "following-sibling"),
             ("//p/ancestor::div", "ancestor"),
+            ("//svg:path", "namespace prefix"),
+            ("//svg:*", "namespace prefix"),
+            ("//a[@xlink:href='/x']", "namespace prefix"),
+            ("//child::svg:path", "namespace prefix"),
             ("//a[", "not a valid"),
             ("", "empty"),
         ] {
@@ -269,8 +286,15 @@ mod tests {
         // Slashes and axis names inside string literals are fine.
         assert!(parse("//a[@href='/x/y']").is_ok());
         assert!(parse("//a[@title='preceding::']").is_ok());
+        assert!(parse("//a[@href='https://example.com']").is_ok());
         assert!(parse("//p/parent::div | //b/child::i").is_ok());
         assert!(parse("//div[@class='x']/p[2]").is_ok());
+    }
+
+    #[test]
+    fn svg_elements_are_selected_without_a_prefix() {
+        let page = "<svg><path d=M0></path></svg>";
+        assert_eq!(run(page, "//svg/path"), ["<path d=\"M0\"></path>"]);
     }
 
     #[test]

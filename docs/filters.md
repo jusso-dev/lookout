@@ -115,6 +115,8 @@ evaluation never touches the network.
 - Paths inside predicates (`//a[.//b]`, `//a[count(//b) > 1]`) and the
   `following::`/`preceding::` axes are refused when saved: they scan the
   page once per candidate node, which is too slow on large pages.
+- Namespace prefixes (`//svg:path`) are refused when saved. HTML elements
+  have no prefix, so write `//svg/path` instead.
 
 ## Trigger conditions
 
