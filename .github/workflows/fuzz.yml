@@ -70,7 +70,10 @@ jobs:
       - name: Build fuzz target
         env:
           TARGET: ${{ matrix.target }}
-        run: cargo +nightly fuzz build --target "$FUZZ_TRIPLE" "$TARGET"
+        run: |
+          # Fuzz the dependency versions we ship, not the latest compatible ones.
+          cp Cargo.lock fuzz/Cargo.lock
+          cargo +nightly fuzz build --target "$FUZZ_TRIPLE" "$TARGET"
 
       - name: Run fuzz target
         env:

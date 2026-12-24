@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 use libfuzzer_sys::fuzz_target;
 use lookout::html::HtmlLimits;
 use lookout::signals::{self, Comparison, Config, Document, Meta, Overrides};
+use lookout::visual::DEFAULT_VISUAL_THRESHOLD_PCT;
 use url::Url;
 
 static DEFAULT_CONFIG: LazyLock<Config> = LazyLock::new(Config::default);
@@ -70,6 +71,8 @@ fuzz_target!(|data: &[u8]| {
     } else {
         (Some(200), Some(200))
     };
+    // Bit 4 supplies a screenshot diff; bits 5 to 7 scale it over 0..=100%.
+    let visual_change_pct = ((flags & 0b1_0000) != 0).then(|| f32::from(flags >> 5) * 100.0 / 7.0);
 
     let meta = Meta {
         url: after_url,
@@ -80,6 +83,8 @@ fuzz_target!(|data: &[u8]| {
         status,
         script_allowlist: &allowlist,
         compared_to: Comparison::Previous,
+        visual_change_pct,
+        visual_threshold_pct: DEFAULT_VISUAL_THRESHOLD_PCT,
     };
 
     let found = signals::evaluate(&before, &after, &meta, &DEFAULT_CONFIG);

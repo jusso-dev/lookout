@@ -67,6 +67,14 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      # The fuzz crate is its own workspace, so the steps above never build it.
+      # Without this, API changes break fuzz.yml unnoticed (#253). Its lockfile
+      # is not committed; start from ours so dependencies stay pinned.
+      - name: Fuzz targets compile
+        run: |
+          cp Cargo.lock fuzz/Cargo.lock
+          cargo check --manifest-path fuzz/Cargo.toml --target-dir target
+
       - name: cargo test
         run: cargo test --locked
 
